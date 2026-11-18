@@ -7,6 +7,8 @@ to defaults — the config file is entirely optional.
 
 from __future__ import annotations
 
+import math
+import os
 import warnings
 from pathlib import Path
 from typing import Any, Optional
@@ -209,6 +211,9 @@ def get_locale_instructions(config: dict[str, Any]) -> Optional[str]:
 
 _DEFAULT_REQUEST_LIMIT = 100
 _DEFAULT_SQL_TIMEOUT_SECONDS = 60
+_DEFAULT_MODEL_TIMEOUT_SECONDS = 120
+_DEFAULT_MODEL_TIMEOUT_RETRIES = 1
+_MAX_MODEL_TIMEOUT_RETRIES = 3
 _DEFAULT_DISCOVERY_CACHE_TTL_SECONDS = 300
 
 
@@ -242,6 +247,97 @@ def get_sql_timeout_seconds(config: dict[str, Any]) -> int:
         return timeout if timeout >= 0 else _DEFAULT_SQL_TIMEOUT_SECONDS
     except (TypeError, ValueError):
         return _DEFAULT_SQL_TIMEOUT_SECONDS
+
+
+def get_model_timeout_seconds(config: dict[str, Any]) -> int | float:
+    """Return the per-request LLM model timeout in seconds, or the default (120).
+
+    Precedence:
+    1. ``SEEKNAL_ASK_MODEL_TIMEOUT_SECONDS`` environment variable
+    2. Top-level ``model_timeout_seconds`` in ``seeknal_agent.yml``
+    3. Default ``120``
+
+    Set ``0`` to disable the timeout (unbounded). Positive ints, finite
+    positive floats, and numeric strings are accepted; negative, non-finite,
+    boolean, or unparseable values fall back to the default.
+    """
+    env_value = os.environ.get("SEEKNAL_ASK_MODEL_TIMEOUT_SECONDS")
+    value = (
+        env_value
+        if env_value is not None
+        else (
+            config.get("model_timeout_seconds")
+            if isinstance(config, dict)
+            else None
+        )
+    )
+    if value is None or isinstance(value, bool):
+        return _DEFAULT_MODEL_TIMEOUT_SECONDS
+    if isinstance(value, int):
+        return value if value >= 0 else _DEFAULT_MODEL_TIMEOUT_SECONDS
+    if isinstance(value, float):
+        if not math.isfinite(value) or value < 0:
+            return _DEFAULT_MODEL_TIMEOUT_SECONDS
+        if value == 0:
+            return 0
+        return int(value) if value.is_integer() else value
+    if isinstance(value, str):
+        try:
+            parsed = float(value.strip())
+        except (TypeError, ValueError, OverflowError):
+            return _DEFAULT_MODEL_TIMEOUT_SECONDS
+        if not math.isfinite(parsed) or parsed < 0:
+            return _DEFAULT_MODEL_TIMEOUT_SECONDS
+        if parsed == 0:
+            return 0
+        return int(parsed) if parsed.is_integer() else parsed
+    return _DEFAULT_MODEL_TIMEOUT_SECONDS
+
+
+def get_model_timeout_retries(config: dict[str, Any]) -> int:
+    """Return the bounded retry count for timed-out model requests (default 1, clamped 0..3).
+
+    Precedence:
+    1. ``SEEKNAL_ASK_MODEL_TIMEOUT_RETRIES`` environment variable
+    2. Top-level ``model_timeout_retries`` in ``seeknal_agent.yml``
+    3. Default ``1``
+    """
+    env_value = os.environ.get("SEEKNAL_ASK_MODEL_TIMEOUT_RETRIES")
+    value = (
+        env_value
+        if env_value is not None
+        else (
+            config.get("model_timeout_retries")
+            if isinstance(config, dict)
+            else None
+        )
+    )
+    if value is None or isinstance(value, bool):
+        return _DEFAULT_MODEL_TIMEOUT_RETRIES
+    if isinstance(value, int):
+        parsed = value
+    elif isinstance(value, float):
+        if not math.isfinite(value) or not value.is_integer():
+            return _DEFAULT_MODEL_TIMEOUT_RETRIES
+        parsed = int(value)
+    elif isinstance(value, str):
+        stripped = value.strip()
+        try:
+            parsed = int(stripped)
+        except (TypeError, ValueError, OverflowError):
+            try:
+                as_float = float(stripped)
+            except (TypeError, ValueError, OverflowError):
+                return _DEFAULT_MODEL_TIMEOUT_RETRIES
+            if not math.isfinite(as_float) or not as_float.is_integer():
+                return _DEFAULT_MODEL_TIMEOUT_RETRIES
+            parsed = int(as_float)
+    else:
+        return _DEFAULT_MODEL_TIMEOUT_RETRIES
+
+    if parsed < 0:
+        return _DEFAULT_MODEL_TIMEOUT_RETRIES
+    return max(0, min(parsed, _MAX_MODEL_TIMEOUT_RETRIES))
 
 
 def get_discovery_cache_ttl_seconds(config: dict[str, Any]) -> int:

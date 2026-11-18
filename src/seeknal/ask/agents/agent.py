@@ -229,6 +229,8 @@ def create_agent(
         load_agent_config,
         get_request_limit,
         get_sql_timeout_seconds,
+        get_model_timeout_seconds,
+        get_model_timeout_retries,
         get_discovery_cache_ttl_seconds,
         get_background_threshold,
         get_context_budget,
@@ -479,8 +481,20 @@ evidence-backed finding that cites every Intel document used.
         )
         instructions = instructions + _pref_block
 
-    # Resolve model string
+    # Resolve model string and apply per-request timeout wrapper when enabled
     model_string = get_model_string(provider=provider, model=model, api_key=api_key)
+    model_timeout_seconds = get_model_timeout_seconds(agent_config)
+    model_timeout_retries = get_model_timeout_retries(agent_config)
+    if model_timeout_seconds > 0:
+        from seeknal.ask.agents.model_timeout import TimeoutModel
+
+        effective_model = TimeoutModel(
+            model_string,
+            timeout_seconds=model_timeout_seconds,
+            max_retries=model_timeout_retries,
+        )
+    else:
+        effective_model = model_string
 
     # Build toolsets: ask tools + dynamic project context injection
     context_budget = get_context_budget(agent_config)
@@ -748,7 +762,7 @@ evidence-backed finding that cites every Intel document used.
 
     # Create pydantic-deep agent with full feature set
     agent = create_deep_agent(
-        model=model_string,
+        model=effective_model,
         instructions=instructions,
         toolsets=toolsets_list,
         hooks=get_ask_hooks(hooks_config),

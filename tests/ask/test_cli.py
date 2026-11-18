@@ -130,3 +130,39 @@ class TestLoadProjectEnv:
         assert os.environ.get("GOOGLE_API_KEY") == "test_google_key"
         assert os.environ.get("SEEKNAL_ASK_LLM_PROVIDER") == "google"
         assert os.environ.get("SEEKNAL_ASK_MODEL") == "gemini-2.5-flash"
+
+
+class TestOneshotModelTimeoutCLI:
+    """Verify one-shot CLI catches ModelRequestTimeoutError and exits 1 without traceback."""
+
+    def test_oneshot_prints_timeout_message_and_exits_1(self, tmp_path):
+        from unittest.mock import MagicMock, patch
+
+        from seeknal.ask.agents.model_timeout import ModelRequestTimeoutError
+        from seeknal.cli.ask import ask_app
+
+        timeout_err = ModelRequestTimeoutError(
+            "google-gla:gemini-2.5-pro", 120, 2
+        )
+
+        async def _fail_stream(*_args, **_kwargs):
+            raise timeout_err
+
+        with (
+            patch(
+                "seeknal.ask.agents.agent.create_agent",
+                return_value=(MagicMock(), MagicMock(), [], {}),
+            ),
+            patch("seeknal.ask.streaming.stream_ask", side_effect=_fail_stream),
+        ):
+            result = runner.invoke(
+                ask_app,
+                ["--project", str(tmp_path), "how many customers?"],
+            )
+
+        assert result.exit_code == 1
+        assert "google-gla:gemini-2.5-pro" in result.output
+        assert "120s" in result.output
+        assert "2 attempts" in result.output
+        assert "SEEKNAL_ASK_MODEL_TIMEOUT_SECONDS" in result.output
+        assert "Traceback" not in result.output

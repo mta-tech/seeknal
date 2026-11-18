@@ -154,12 +154,16 @@ def _run_oneshot(
 
     # Stream the answer with step-by-step visibility
     import asyncio
+    from seeknal.ask.agents.model_timeout import ModelRequestTimeoutError
     from seeknal.ask.streaming import stream_ask
 
     try:
         answer = asyncio.run(
             stream_ask(agent, deps, message_history, question, console, quiet=quiet)
         )
+    except ModelRequestTimeoutError as exc:
+        typer.echo(typer.style(str(exc), fg=typer.colors.RED))
+        raise typer.Exit(1)
     except KeyboardInterrupt:
         console.print("\n[text.dim]Cancelled.[/]")
         raise typer.Exit(0)

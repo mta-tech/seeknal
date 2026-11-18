@@ -13,6 +13,8 @@ from seeknal.ask.config import (
     get_discovery_cache_ttl_seconds,
     get_hooks_config,
     get_locale_instructions,
+    get_model_timeout_retries,
+    get_model_timeout_seconds,
     get_plan_config,
     get_stuck_loop_config,
     get_sql_timeout_seconds,
@@ -164,6 +166,48 @@ def test_performance_defaults_and_overrides():
         {"discovery_cache_ttl_seconds": "15"}
     ) == 15
 
+
+def test_model_timeout_seconds_default_yaml_env_and_invalid(monkeypatch):
+    monkeypatch.delenv("SEEKNAL_ASK_MODEL_TIMEOUT_SECONDS", raising=False)
+
+    assert get_model_timeout_seconds({}) == 120
+    assert get_model_timeout_seconds({"model_timeout_seconds": 0}) == 0
+    assert get_model_timeout_seconds({"model_timeout_seconds": "0"}) == 0
+    assert get_model_timeout_seconds({"model_timeout_seconds": 45}) == 45
+    assert get_model_timeout_seconds({"model_timeout_seconds": 0.25}) == 0.25
+    assert get_model_timeout_seconds({"model_timeout_seconds": "12.5"}) == 12.5
+
+    # Env overrides YAML
+    monkeypatch.setenv("SEEKNAL_ASK_MODEL_TIMEOUT_SECONDS", "30")
+    assert get_model_timeout_seconds({"model_timeout_seconds": 45}) == 30
+    monkeypatch.setenv("SEEKNAL_ASK_MODEL_TIMEOUT_SECONDS", "0")
+    assert get_model_timeout_seconds({"model_timeout_seconds": 45}) == 0
+    monkeypatch.delenv("SEEKNAL_ASK_MODEL_TIMEOUT_SECONDS")
+
+    # Invalid values fall back to default (120)
+    for bad in (-1, -0.1, True, False, "abc", "", float("inf"), float("-inf"), float("nan"), "inf", "nan"):
+        assert get_model_timeout_seconds({"model_timeout_seconds": bad}) == 120
+
+
+def test_model_timeout_retries_default_yaml_env_clamp_and_invalid(monkeypatch):
+    monkeypatch.delenv("SEEKNAL_ASK_MODEL_TIMEOUT_RETRIES", raising=False)
+
+    assert get_model_timeout_retries({}) == 1
+    assert get_model_timeout_retries({"model_timeout_retries": 0}) == 0
+    assert get_model_timeout_retries({"model_timeout_retries": "2"}) == 2
+    assert get_model_timeout_retries({"model_timeout_retries": 3}) == 3
+    assert get_model_timeout_retries({"model_timeout_retries": 10}) == 3
+
+    # Env overrides YAML and is clamped
+    monkeypatch.setenv("SEEKNAL_ASK_MODEL_TIMEOUT_RETRIES", "0")
+    assert get_model_timeout_retries({"model_timeout_retries": 2}) == 0
+    monkeypatch.setenv("SEEKNAL_ASK_MODEL_TIMEOUT_RETRIES", "7")
+    assert get_model_timeout_retries({"model_timeout_retries": 0}) == 3
+    monkeypatch.delenv("SEEKNAL_ASK_MODEL_TIMEOUT_RETRIES")
+
+    # Invalid values fall back to default (1)
+    for bad in (-1, "-3", True, False, "abc", 1.5, float("inf"), float("nan")):
+        assert get_model_timeout_retries({"model_timeout_retries": bad}) == 1
 
 def test_agent_harness_defaults_preserve_current_ask_behavior():
     auto = get_auto_summarization_config({})
