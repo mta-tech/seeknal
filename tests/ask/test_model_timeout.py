@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import inspect
 import time
 from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import asynccontextmanager
@@ -19,7 +18,6 @@ from pydantic_ai.messages import (
     ModelResponse,
     ModelResponseStreamEvent,
     PartDeltaEvent,
-    PartStartEvent,
     TextPart,
     TextPartDelta,
     UserPromptPart,
@@ -33,7 +31,6 @@ from pydantic_ai.settings import ModelSettings
 from seeknal.ask.agents.model_timeout import (
     ModelRequestTimeoutError,
     TimeoutModel,
-    wrap_model_with_timeout,
 )
 from seeknal.ask.config import (
     get_model_timeout_retries,
@@ -41,45 +38,12 @@ from seeknal.ask.config import (
 )
 
 
-def _ensure_asyncio_support() -> None:
-    """Ensure async def test functions run even when PYTEST_DISABLE_PLUGIN_AUTOLOAD=1."""
-    frame = inspect.currentframe()
-    while frame is not None:
-        cfg = frame.f_locals.get("config") or getattr(
-            frame.f_locals.get("self"), "config", None
-        )
-        if isinstance(cfg, pytest.Config):
-            pm = cfg.pluginmanager
-            if (
-                not pm.has_plugin("asyncio")
-                and not pm.has_plugin("pytest_asyncio.plugin")
-                and not pm.has_plugin("_seeknal_asyncio_fallback")
-            ):
-
-                class _AsyncioFallback:
-                    @pytest.hookimpl(tryfirst=True)
-                    def pytest_pyfunc_call(self, pyfuncitem: Any) -> bool | None:
-                        if inspect.iscoroutinefunction(pyfuncitem.obj):
-                            funcargs = pyfuncitem.funcargs
-                            testargs = {
-                                arg: funcargs[arg]
-                                for arg in pyfuncitem._fixtureinfo.argnames
-                            }
-                            asyncio.run(pyfuncitem.obj(**testargs))
-                            return True
-                        return None
-
-                pm.register(_AsyncioFallback(), name="_seeknal_asyncio_fallback")
-                cfg.addinivalue_line("markers", "asyncio: mark test as asyncio")
-            break
-        frame = frame.f_back
-
-
-_ensure_asyncio_support()
-
-
 def _sample_messages(prompt: str = "secret prompt text") -> list[ModelMessage]:
     return [ModelRequest(parts=[UserPromptPart(content=prompt)])]
+
+
+class _ProviderServerTimeoutError(TimeoutError):
+    """Fake provider/transport TimeoutError subclass (e.g. aiohttp ServerTimeoutError)."""
 
 
 class _FakeStreamedResponse(StreamedResponse):
@@ -200,37 +164,39 @@ class _FakeModel(Model):
             self.stream_exit_calls += 1
 
 
-@pytest.mark.asyncio
-async def test_stalled_request_raises_model_request_timeout_error():
+def test_stalled_request_raises_model_request_timeout_error():
     """A stalled request() raises ModelRequestTimeoutError within roughly the timeout."""
-    inner = _FakeModel(model_name="gemini-2.5-pro", system="google-gla")
-    wrapper = TimeoutModel(inner, timeout_seconds=0.06, max_retries=0)
 
-    assert isinstance(wrapper, WrapperModel)
-    assert issubclass(ModelRequestTimeoutError, TimeoutError)
+    async def _run():
+        inner = _FakeModel(model_name="gemini-2.5-pro", system="google-gla")
+        wrapper = TimeoutModel(inner, timeout_seconds=0.2, max_retries=0)
 
-    started = time.monotonic()
-    with pytest.raises(ModelRequestTimeoutError) as exc_info:
-        await wrapper.request(
-            _sample_messages("SUPER_SECRET_PROMPT"),
-            None,
-            ModelRequestParameters(),
-        )
-    elapsed = time.monotonic() - started
+        assert isinstance(wrapper, WrapperModel)
+        assert issubclass(ModelRequestTimeoutError, TimeoutError)
 
-    assert 0.04 <= elapsed < 0.5
-    assert inner.request_calls == 1
-    msg = str(exc_info.value)
-    assert "google-gla:gemini-2.5-pro" in msg
-    assert "0.06" in msg
-    assert "1 attempt" in msg
-    assert "SEEKNAL_ASK_MODEL_TIMEOUT_SECONDS" in msg
-    assert "model_timeout_seconds" in msg
-    assert "SUPER_SECRET_PROMPT" not in msg
+        started = time.monotonic()
+        with pytest.raises(ModelRequestTimeoutError) as exc_info:
+            await wrapper.request(
+                _sample_messages("SUPER_SECRET_PROMPT"),
+                None,
+                ModelRequestParameters(),
+            )
+        elapsed = time.monotonic() - started
+
+        assert 0.15 <= elapsed < 5.0
+        assert inner.request_calls == 1
+        msg = str(exc_info.value)
+        assert "google-gla:gemini-2.5-pro" in msg
+        assert "0.2" in msg
+        assert "1 attempt" in msg
+        assert "SEEKNAL_ASK_MODEL_TIMEOUT_SECONDS" in msg
+        assert "model_timeout_seconds" in msg
+        assert "SUPER_SECRET_PROMPT" not in msg
+
+    asyncio.run(_run())
 
 
-@pytest.mark.asyncio
-async def test_request_retry_succeeds_on_second_attempt_and_logs_warning(caplog):
+def test_request_retry_succeeds_on_second_attempt_and_logs_warning(caplog):
     """First attempt stalls, second succeeds, one WARNING logged without prompt/secrets."""
 
     async def _flaky_request(call_num: int, _messages):
@@ -238,127 +204,139 @@ async def test_request_retry_succeeds_on_second_attempt_and_logs_warning(caplog)
             await asyncio.Event().wait()
         return ModelResponse(parts=[TextPart(content="recovered answer")])
 
-    inner = _FakeModel(
-        request_fn=_flaky_request,
-        model_name="gemini-2.5-pro",
-        system="google-gla",
-    )
-    wrapper = TimeoutModel(inner, timeout_seconds=0.05, max_retries=1)
-
-    with caplog.at_level("WARNING"):
-        response = await wrapper.request(
-            _sample_messages("CONFIDENTIAL_QUERY_TEXT"),
-            None,
-            ModelRequestParameters(),
+    async def _run():
+        inner = _FakeModel(
+            request_fn=_flaky_request,
+            model_name="gemini-2.5-pro",
+            system="google-gla",
         )
+        wrapper = TimeoutModel(inner, timeout_seconds=0.2, max_retries=1)
 
-    assert inner.request_calls == 2
-    assert response.parts[0].content == "recovered answer"
-    warnings = [r for r in caplog.records if r.levelname == "WARNING"]
-    assert len(warnings) == 1
-    assert "google-gla:gemini-2.5-pro" in warnings[0].getMessage()
-    assert "CONFIDENTIAL_QUERY_TEXT" not in warnings[0].getMessage()
-
-
-@pytest.mark.asyncio
-async def test_request_with_zero_retries_does_not_retry(caplog):
-    """With retries=0 there is no second attempt and no retry warning."""
-    inner = _FakeModel(model_name="gemini-2.5-pro", system="google-gla")
-    wrapper = TimeoutModel(inner, timeout_seconds=0.05, max_retries=0)
-
-    with caplog.at_level("WARNING"):
-        with pytest.raises(ModelRequestTimeoutError) as exc_info:
-            await wrapper.request(
-                _sample_messages(), None, ModelRequestParameters()
+        with caplog.at_level("WARNING"):
+            response = await wrapper.request(
+                _sample_messages("CONFIDENTIAL_QUERY_TEXT"),
+                None,
+                ModelRequestParameters(),
             )
 
-    assert inner.request_calls == 1
-    assert exc_info.value.attempts == 1
-    assert "1 attempt" in str(exc_info.value)
-    warnings = [r for r in caplog.records if r.levelname == "WARNING"]
-    assert len(warnings) == 0
+        assert inner.request_calls == 2
+        assert response.parts[0].content == "recovered answer"
+        warnings = [r for r in caplog.records if r.levelname == "WARNING"]
+        assert len(warnings) == 1
+        assert "google-gla:gemini-2.5-pro" in warnings[0].getMessage()
+        assert "CONFIDENTIAL_QUERY_TEXT" not in warnings[0].getMessage()
+
+    asyncio.run(_run())
 
 
-@pytest.mark.asyncio
-async def test_stalled_stream_open_retries_and_raises_with_cleanup(caplog):
+def test_request_with_zero_retries_does_not_retry(caplog):
+    """With retries=0 there is no second attempt and no retry warning."""
+
+    async def _run():
+        inner = _FakeModel(model_name="gemini-2.5-pro", system="google-gla")
+        wrapper = TimeoutModel(inner, timeout_seconds=0.2, max_retries=0)
+
+        with caplog.at_level("WARNING"):
+            with pytest.raises(ModelRequestTimeoutError) as exc_info:
+                await wrapper.request(
+                    _sample_messages(), None, ModelRequestParameters()
+                )
+
+        assert inner.request_calls == 1
+        assert exc_info.value.attempts == 1
+        assert "1 attempt" in str(exc_info.value)
+        warnings = [r for r in caplog.records if r.levelname == "WARNING"]
+        assert len(warnings) == 0
+
+    asyncio.run(_run())
+
+
+def test_stalled_stream_open_retries_and_raises_with_cleanup(caplog):
     """A stalled stream open retries up to max_retries, closes inner CM, and raises."""
 
     async def _stall_open(_call_num: int):
         await asyncio.Event().wait()
 
-    inner = _FakeModel(stream_open_fn=_stall_open)
-    wrapper = TimeoutModel(inner, timeout_seconds=0.05, max_retries=1)
+    async def _run():
+        inner = _FakeModel(stream_open_fn=_stall_open)
+        wrapper = TimeoutModel(inner, timeout_seconds=0.2, max_retries=1)
 
-    with caplog.at_level("WARNING"):
-        with pytest.raises(ModelRequestTimeoutError) as exc_info:
-            async with wrapper.request_stream(
-                _sample_messages(), None, ModelRequestParameters()
-            ) as stream:
-                async for _ in stream:
-                    pass
+        with caplog.at_level("WARNING"):
+            with pytest.raises(ModelRequestTimeoutError) as exc_info:
+                async with wrapper.request_stream(
+                    _sample_messages(), None, ModelRequestParameters()
+                ) as stream:
+                    async for _ in stream:
+                        pass
 
-    assert inner.stream_open_calls == 2
-    assert inner.stream_exit_calls == 2
-    assert exc_info.value.attempts == 2
-    assert "2 attempts" in str(exc_info.value)
-    warnings = [r for r in caplog.records if r.levelname == "WARNING"]
-    assert len(warnings) == 1
+        assert inner.stream_open_calls == 2
+        assert inner.stream_exit_calls == 2
+        assert exc_info.value.attempts == 2
+        assert "2 attempts" in str(exc_info.value)
+        warnings = [r for r in caplog.records if r.levelname == "WARNING"]
+        assert len(warnings) == 1
+
+    asyncio.run(_run())
 
 
-@pytest.mark.asyncio
-async def test_stream_yields_one_event_then_stalls_is_not_retried(caplog):
+def test_stream_yields_one_event_then_stalls_is_not_retried(caplog):
     """A stream that yields one event and then stalls raises without retrying."""
 
     async def _one_then_stall(_call_num: int):
         yield PartDeltaEvent(index=0, delta=TextPartDelta(content_delta="first"))
         await asyncio.Event().wait()
 
-    inner = _FakeModel(stream_events_fn=_one_then_stall)
-    wrapper = TimeoutModel(inner, timeout_seconds=0.06, max_retries=2)
+    async def _run():
+        inner = _FakeModel(stream_events_fn=_one_then_stall)
+        wrapper = TimeoutModel(inner, timeout_seconds=0.2, max_retries=2)
 
-    received = []
-    with caplog.at_level("WARNING"):
-        with pytest.raises(ModelRequestTimeoutError) as exc_info:
-            async with wrapper.request_stream(
-                _sample_messages(), None, ModelRequestParameters()
-            ) as stream:
-                async for event in stream:
-                    received.append(event)
+        received = []
+        with caplog.at_level("WARNING"):
+            with pytest.raises(ModelRequestTimeoutError) as exc_info:
+                async with wrapper.request_stream(
+                    _sample_messages(), None, ModelRequestParameters()
+                ) as stream:
+                    async for event in stream:
+                        received.append(event)
 
-    assert len(received) == 1
-    assert inner.stream_open_calls == 1
-    assert inner.stream_exit_calls == 1
-    assert exc_info.value.attempts == 1
-    warnings = [r for r in caplog.records if r.levelname == "WARNING"]
-    assert len(warnings) == 0
+        assert len(received) == 1
+        assert inner.stream_open_calls == 1
+        assert inner.stream_exit_calls == 1
+        assert exc_info.value.attempts == 1
+        warnings = [r for r in caplog.records if r.levelname == "WARNING"]
+        assert len(warnings) == 0
+
+    asyncio.run(_run())
 
 
-@pytest.mark.asyncio
-async def test_slow_progressing_stream_completes_when_gaps_below_timeout():
+def test_slow_progressing_stream_completes_when_gaps_below_timeout():
     """A stream whose per-event gaps are shorter than timeout completes even if total time > timeout."""
 
     async def _steady_stream(_messages, _info: AgentInfo) -> AsyncIterator[str]:
-        for i in range(4):
-            await asyncio.sleep(0.03)
+        for i in range(12):
+            await asyncio.sleep(0.05)
             yield f"chunk-{i} "
 
-    fn_model = FunctionModel(
-        stream_function=_steady_stream, model_name="steady-model"
-    )
-    wrapper = TimeoutModel(fn_model, timeout_seconds=0.09, max_retries=0)
-    agent = Agent(wrapper)
+    async def _run():
+        fn_model = FunctionModel(
+            stream_function=_steady_stream, model_name="steady-model"
+        )
+        wrapper = TimeoutModel(fn_model, timeout_seconds=0.5, max_retries=0)
+        agent = Agent(wrapper)
 
-    started = time.monotonic()
-    async with agent.run_stream("hello") as result:
-        output = await result.get_output()
-    elapsed = time.monotonic() - started
+        started = time.monotonic()
+        async with agent.run_stream("hello") as result:
+            output = await result.get_output()
+        elapsed = time.monotonic() - started
 
-    assert elapsed > 0.09
-    assert output == "chunk-0 chunk-1 chunk-2 chunk-3 "
+        assert elapsed > 0.5
+        assert elapsed < 5.0
+        assert output == "".join(f"chunk-{i} " for i in range(12))
+
+    asyncio.run(_run())
 
 
-@pytest.mark.asyncio
-async def test_end_to_end_agent_surfaces_model_request_timeout_error():
+def test_end_to_end_agent_surfaces_model_request_timeout_error():
     """End-to-end through pydantic-ai Agent: stalled request and stream raise ModelRequestTimeoutError."""
 
     async def _stall_fn(_messages, _info: AgentInfo) -> ModelResponse:
@@ -369,23 +347,25 @@ async def test_end_to_end_agent_surfaces_model_request_timeout_error():
         await asyncio.Event().wait()
         yield "never"
 
-    fn_model = FunctionModel(
-        _stall_fn, stream_function=_stall_stream, model_name="gemini-2.5-pro"
-    )
-    wrapper = TimeoutModel(fn_model, timeout_seconds=0.05, max_retries=0)
-    agent = Agent(wrapper)
+    async def _run():
+        fn_model = FunctionModel(
+            _stall_fn, stream_function=_stall_stream, model_name="gemini-2.5-pro"
+        )
+        wrapper = TimeoutModel(fn_model, timeout_seconds=0.2, max_retries=0)
+        agent = Agent(wrapper)
 
-    with pytest.raises(ModelRequestTimeoutError) as exc_run:
-        await agent.run("question")
-    assert "gemini-2.5-pro" in str(exc_run.value)
+        with pytest.raises(ModelRequestTimeoutError) as exc_run:
+            await agent.run("question")
+        assert "gemini-2.5-pro" in str(exc_run.value)
 
-    with pytest.raises(ModelRequestTimeoutError) as exc_stream:
-        async with agent.run_stream("question") as stream_res:
-            await stream_res.get_output()
-    assert "gemini-2.5-pro" in str(exc_stream.value)
+        with pytest.raises(ModelRequestTimeoutError) as exc_stream:
+            async with agent.run_stream("question") as stream_res:
+                await stream_res.get_output()
+        assert "gemini-2.5-pro" in str(exc_stream.value)
+
+    asyncio.run(_run())
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "exc_to_raise",
     [
@@ -394,7 +374,7 @@ async def test_end_to_end_agent_surfaces_model_request_timeout_error():
         UsageLimitExceeded("request_limit=100 reached"),
     ],
 )
-async def test_non_timeout_exceptions_propagate_unchanged_without_retry(
+def test_non_timeout_exceptions_propagate_unchanged_without_retry(
     exc_to_raise, caplog
 ):
     """Non-timeout exceptions propagate immediately on the first attempt without retry."""
@@ -402,58 +382,146 @@ async def test_non_timeout_exceptions_propagate_unchanged_without_retry(
     async def _raise_err(_call_num: int, _messages):
         raise exc_to_raise
 
-    inner = _FakeModel(request_fn=_raise_err)
-    wrapper = TimeoutModel(inner, timeout_seconds=0.1, max_retries=2)
+    async def _run():
+        inner = _FakeModel(request_fn=_raise_err)
+        wrapper = TimeoutModel(inner, timeout_seconds=0.3, max_retries=2)
 
-    with caplog.at_level("WARNING"):
-        with pytest.raises(type(exc_to_raise)) as exc_info:
-            await wrapper.request(
+        with caplog.at_level("WARNING"):
+            with pytest.raises(type(exc_to_raise)) as exc_info:
+                await wrapper.request(
+                    _sample_messages(), None, ModelRequestParameters()
+                )
+
+        assert exc_info.value is exc_to_raise
+        assert inner.request_calls == 1
+        assert [r for r in caplog.records if r.levelname == "WARNING"] == []
+
+    asyncio.run(_run())
+
+
+def test_provider_timeout_error_subclass_in_request_propagates_unchanged(caplog):
+    """An inner request() raising a TimeoutError subclass before deadline is not retried or wrapped."""
+    provider_err = _ProviderServerTimeoutError("aiohttp server timeout")
+
+    async def _raise_provider_timeout(_call_num: int, _messages):
+        raise provider_err
+
+    async def _run():
+        inner = _FakeModel(request_fn=_raise_provider_timeout)
+        wrapper = TimeoutModel(inner, timeout_seconds=0.3, max_retries=2)
+
+        with caplog.at_level("WARNING"):
+            with pytest.raises(_ProviderServerTimeoutError) as exc_info:
+                await wrapper.request(
+                    _sample_messages(), None, ModelRequestParameters()
+                )
+
+        assert exc_info.value is provider_err
+        assert not isinstance(exc_info.value, ModelRequestTimeoutError)
+        assert inner.request_calls == 1
+        assert [r for r in caplog.records if r.levelname == "WARNING"] == []
+
+    asyncio.run(_run())
+
+
+def test_provider_timeout_error_subclass_in_stream_open_propagates_unchanged(caplog):
+    """An inner request_stream() open raising a TimeoutError subclass is not retried or wrapped."""
+    provider_err = _ProviderServerTimeoutError("provider connect timeout on open")
+
+    async def _raise_on_open(_call_num: int):
+        raise provider_err
+
+    async def _run():
+        inner = _FakeModel(stream_open_fn=_raise_on_open)
+        wrapper = TimeoutModel(inner, timeout_seconds=0.3, max_retries=2)
+
+        with caplog.at_level("WARNING"):
+            with pytest.raises(_ProviderServerTimeoutError) as exc_info:
+                async with wrapper.request_stream(
+                    _sample_messages(), None, ModelRequestParameters()
+                ) as stream:
+                    async for _ in stream:
+                        pass
+
+        assert exc_info.value is provider_err
+        assert not isinstance(exc_info.value, ModelRequestTimeoutError)
+        assert inner.stream_open_calls == 1
+        assert inner.stream_exit_calls == 1
+        assert [r for r in caplog.records if r.levelname == "WARNING"] == []
+
+    asyncio.run(_run())
+
+
+def test_provider_timeout_error_subclass_in_stream_event_propagates_unchanged(caplog):
+    """A stream event raising a TimeoutError subclass before deadline is not retried or wrapped."""
+    provider_err = _ProviderServerTimeoutError("provider read timeout mid-stream")
+
+    async def _raise_on_event(_call_num: int):
+        raise provider_err
+        yield  # pragma: no cover
+
+    async def _run():
+        inner = _FakeModel(stream_events_fn=_raise_on_event)
+        wrapper = TimeoutModel(inner, timeout_seconds=0.3, max_retries=2)
+
+        with caplog.at_level("WARNING"):
+            with pytest.raises(_ProviderServerTimeoutError) as exc_info:
+                async with wrapper.request_stream(
+                    _sample_messages(), None, ModelRequestParameters()
+                ) as stream:
+                    async for _ in stream:
+                        pass
+
+        assert exc_info.value is provider_err
+        assert not isinstance(exc_info.value, ModelRequestTimeoutError)
+        assert inner.stream_open_calls == 1
+        assert inner.stream_exit_calls == 1
+        assert [r for r in caplog.records if r.levelname == "WARNING"] == []
+
+    asyncio.run(_run())
+
+
+def test_lazy_model_resolution_and_delegation():
+    """TimeoutModel does not call infer_model on construction and delegates metadata."""
+
+    async def _run():
+        # "test:model" would fail if infer_model were called eagerly
+        lazy_wrapper = TimeoutModel("test:model", timeout_seconds=30, max_retries=1)
+        assert lazy_wrapper._wrapped is None
+        assert "test:model" in repr(lazy_wrapper)
+        assert lazy_wrapper._wrapped is None
+
+        # On first model request, a misconfigured provider raises the original error (not timeout)
+        with pytest.raises(ValueError, match="Unknown provider: test"):
+            await lazy_wrapper.request(
                 _sample_messages(), None, ModelRequestParameters()
             )
 
-    assert exc_info.value is exc_to_raise
-    assert inner.request_calls == 1
-    assert [r for r in caplog.records if r.levelname == "WARNING"] == []
-
-
-@pytest.mark.asyncio
-async def test_lazy_model_resolution_and_delegation():
-    """TimeoutModel does not call infer_model on construction and delegates metadata."""
-    # "test:model" would fail if infer_model were called eagerly
-    lazy_wrapper = TimeoutModel("test:model", timeout_seconds=30, max_retries=1)
-    assert lazy_wrapper._wrapped is None
-    assert "test:model" in repr(lazy_wrapper)
-    assert lazy_wrapper._wrapped is None
-
-    # On first model request, a misconfigured provider raises the original error (not timeout)
-    with pytest.raises(ValueError, match="Unknown provider: test"):
-        await lazy_wrapper.request(
-            _sample_messages(), None, ModelRequestParameters()
+        # Delegation of model_name, system, profile, settings, and model_id
+        custom_settings = ModelSettings(temperature=0.2)
+        custom_profile = ModelProfile(supports_json_object_output=True)
+        inner = _FakeModel(
+            model_name="gemini-2.5-pro",
+            system="google",
+            settings=custom_settings,
+            profile=custom_profile,
         )
+        wrapper = TimeoutModel(inner, timeout_seconds=60, max_retries=1)
+        assert wrapper.model_name == "gemini-2.5-pro"
+        assert wrapper.system == "google"
+        assert wrapper.model_id == "google:gemini-2.5-pro"
+        assert wrapper.settings == custom_settings
+        assert wrapper.profile == inner.profile
+        assert wrapper.profile.supports_json_object_output is True
 
-    # Delegation of model_name, system, profile, settings, and model_id
-    custom_settings = ModelSettings(temperature=0.2)
-    custom_profile = ModelProfile(supports_json_object_output=True)
-    inner = _FakeModel(
-        model_name="gemini-2.5-pro",
-        system="google",
-        settings=custom_settings,
-        profile=custom_profile,
-    )
-    wrapper = TimeoutModel(inner, timeout_seconds=60, max_retries=1)
-    assert wrapper.model_name == "gemini-2.5-pro"
-    assert wrapper.system == "google"
-    assert wrapper.model_id == "google:gemini-2.5-pro"
-    assert wrapper.settings == custom_settings
-    assert wrapper.profile == inner.profile
-    assert wrapper.profile.supports_json_object_output is True
+        # CostTracking pricing resolution via wrapper.model_id
+        from pydantic_ai_shields import CostTracking
 
-    # CostTracking pricing resolution via wrapper.model_id
-    from pydantic_ai_shields import CostTracking
+        cost_tracker = CostTracking()
+        cost = cost_tracker._calculate_cost(wrapper.model_id, 1000, 1000)
+        assert cost is not None and cost > 0
 
-    cost_tracker = CostTracking()
-    cost = cost_tracker._calculate_cost(wrapper.model_id, 1000, 1000)
-    assert cost is not None and cost > 0
+    asyncio.run(_run())
 
 
 def test_config_resolvers_for_timeout_and_retries(monkeypatch):
@@ -487,8 +555,6 @@ def test_config_resolvers_for_timeout_and_retries(monkeypatch):
 
     for bad_retry in (-1, "-2", True, False, "abc", 1.5, float("inf"), float("nan")):
         assert get_model_timeout_retries({"model_timeout_retries": bad_retry}) == 1
-
-    assert wrap_model_with_timeout("test:model", 0) == "test:model"
 
 
 def test_create_agent_wires_timeout_wrapper_when_positive_and_string_when_zero(

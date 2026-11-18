@@ -169,12 +169,14 @@ class _TimeoutStreamedResponse(StreamedResponse):
         try:
             while True:
                 try:
-                    async with asyncio.timeout(self._model_wrapper.timeout_seconds):
+                    async with asyncio.timeout(
+                        self._model_wrapper.timeout_seconds
+                    ) as deadline:
                         event = await anext(it)
                 except StopAsyncIteration:
                     return
                 except TimeoutError as exc:
-                    if isinstance(exc, ModelRequestTimeoutError):
+                    if not deadline.expired():
                         raise
                     if hasattr(it, "aclose"):
                         with suppress(BaseException):
@@ -258,18 +260,8 @@ class TimeoutModel(WrapperModel):
         self,
         wrapped: Model | KnownModelName | str,
         timeout_seconds: float | int = 120,
-        max_retries: int | None = None,
-        *,
-        timeout: float | int | None = None,
-        retries: int | None = None,
+        max_retries: int = 1,
     ) -> None:
-        if timeout is not None:
-            timeout_seconds = timeout
-        if retries is not None:
-            max_retries = retries
-        if max_retries is None:
-            max_retries = 1
-
         self._wrapped: Model | None = (
             wrapped if isinstance(wrapped, Model) else None
         )
@@ -281,14 +273,6 @@ class TimeoutModel(WrapperModel):
         )
         self.max_retries: int = max(0, min(int(max_retries), 3))
         Model.__init__(self)
-
-    @property
-    def timeout(self) -> float | int:
-        return self.timeout_seconds
-
-    @property
-    def retries(self) -> int:
-        return self.max_retries
 
     @property
     def wrapped(self) -> Model:
@@ -336,12 +320,12 @@ class TimeoutModel(WrapperModel):
         total_attempts = 1 + self.max_retries
         for attempt in range(1, total_attempts + 1):
             try:
-                async with asyncio.timeout(self.timeout_seconds):
+                async with asyncio.timeout(self.timeout_seconds) as deadline:
                     return await inner.request(
                         messages, model_settings, model_request_parameters
                     )
             except TimeoutError as exc:
-                if isinstance(exc, ModelRequestTimeoutError):
+                if not deadline.expired():
                     raise
                 if attempt < total_attempts:
                     self._log_retry(attempt, total_attempts)
@@ -384,14 +368,14 @@ class TimeoutModel(WrapperModel):
                     messages, model_settings, model_request_parameters, run_context
                 )
                 try:
-                    async with asyncio.timeout(self.timeout_seconds):
+                    async with asyncio.timeout(self.timeout_seconds) as deadline:
                         inner_stream = await stack.enter_async_context(cm)
                     break
                 except TimeoutError as exc:
-                    if isinstance(exc, ModelRequestTimeoutError):
-                        raise
                     await _cleanup_unentered_cm(cm, exc)
                     await stack.aclose()
+                    if not deadline.expired():
+                        raise
                     if attempt < total_attempts:
                         self._log_retry(attempt, total_attempts)
                         continue
@@ -415,13 +399,15 @@ class TimeoutModel(WrapperModel):
                         run_context,
                     )
                     try:
-                        async with asyncio.timeout(self.timeout_seconds):
+                        async with asyncio.timeout(
+                            self.timeout_seconds
+                        ) as deadline:
                             return await stack.enter_async_context(cm)
                     except TimeoutError as exc:
-                        if isinstance(exc, ModelRequestTimeoutError):
-                            raise
                         await _cleanup_unentered_cm(cm, exc)
                         await stack.aclose()
+                        if not deadline.expired():
+                            raise
                         if attempt < total_attempts:
                             self._log_retry(attempt, total_attempts)
                             continue
@@ -457,36 +443,3 @@ class TimeoutModel(WrapperModel):
             f"timeout_seconds={self.timeout_seconds!r}, "
             f"max_retries={self.max_retries!r})"
         )
-
-    def __eq__(self, other: object) -> bool:
-        if not isinstance(other, TimeoutModel):
-            return NotImplemented
-        self_target = (
-            self._wrapped if self._wrapped is not None else self._model_spec
-        )
-        other_target = (
-            other._wrapped if other._wrapped is not None else other._model_spec
-        )
-        return (
-            self_target == other_target
-            and self.timeout_seconds == other.timeout_seconds
-            and self.max_retries == other.max_retries
-        )
-
-
-ModelTimeoutWrapper = TimeoutModel
-
-
-def wrap_model_with_timeout(
-    model: Model | KnownModelName | str,
-    timeout_seconds: float | int,
-    max_retries: int = 1,
-) -> Model | str:
-    """Wrap *model* with :class:`TimeoutModel` when *timeout_seconds* > 0."""
-    if timeout_seconds <= 0:
-        return model
-    return TimeoutModel(
-        model,
-        timeout_seconds=timeout_seconds,
-        max_retries=max_retries,
-    )
