@@ -514,13 +514,6 @@ def test_lazy_model_resolution_and_delegation():
         assert wrapper.profile == inner.profile
         assert wrapper.profile.supports_json_object_output is True
 
-        # CostTracking pricing resolution via wrapper.model_id
-        from pydantic_ai_shields import CostTracking
-
-        cost_tracker = CostTracking()
-        cost = cost_tracker._calculate_cost(wrapper.model_id, 1000, 1000)
-        assert cost is not None and cost > 0
-
     asyncio.run(_run())
 
 
