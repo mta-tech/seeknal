@@ -37,16 +37,17 @@ COPY src/ ./src/
 # dependencies that often require platform-specific Rust builds.
 RUN <<'EOF'
 set -eux
-uv export --frozen --no-dev --extra temporal --no-emit-project \
+uv export --locked --no-dev --extra temporal --no-emit-project \
   --no-emit-package libsql-experimental --no-emit-package sqlalchemy-libsql \
   -o /tmp/seeknal-worker-requirements.txt
 uv pip install --system -r /tmp/seeknal-worker-requirements.txt
 uv pip install --system --no-deps .
+uv pip check --system
 rm -rf /root/.cache /tmp/*
 EOF
 
 COPY docker/check_worker_env.py /tmp/check_worker_env.py
-RUN python /tmp/check_worker_env.py /opt/seeknal/uv.lock --expect pydantic-ai-slim==1.107.4 \
+RUN python /tmp/check_worker_env.py /opt/seeknal/uv.lock \
     && rm -f /tmp/check_worker_env.py
 
 RUN mkdir -p /app/project

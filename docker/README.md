@@ -2,7 +2,7 @@
 
 This directory contains the Dockerfiles that are maintained with the Seeknal
 repository. Build commands should use the repository root as the Docker build
-context so the Dockerfiles can copy `pyproject.toml`, `README.md`, and `src/`.
+context so the Dockerfiles can copy `pyproject.toml`, `README.md`, `uv.lock`, and `src/`.
 
 ## Images
 
@@ -55,7 +55,7 @@ docker run --rm -p 8000:8000 seeknal-gateway:local --project /app/project --port
 
 ## Run worker locally
 
-The worker image pins the `uv` base image version and installs dependencies directly from `uv.lock` (including the `temporal` extra, without the libsql packages).
+The worker image pins the `uv` base image version, exports dependencies from `uv.lock` with `uv export --locked` (including the `temporal` extra, without the libsql packages), installs the project with `uv pip install --system --no-deps .`, runs `uv pip check --system`, and verifies installed packages against `uv.lock` with `docker/check_worker_env.py`.
 
 ```bash
 docker run --rm \

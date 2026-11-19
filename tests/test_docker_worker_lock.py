@@ -46,22 +46,31 @@ def test_dockerfile_pins_uv_base_image() -> None:
     assert "uv:python3.11-bookworm-slim" not in content
 
 
-def test_dockerfile_copies_uv_lock_and_installs_from_frozen_lock() -> None:
+def test_dockerfile_copies_uv_lock_and_installs_from_locked_export() -> None:
     content = DOCKERFILE_WORKER.read_text(encoding="utf-8")
 
-    # uv.lock must be copied into the build context
+    # uv.lock must be copied into the build context, and docs/cli must not be required
     assert re.search(r"^COPY\s+.*\buv\.lock\b", content, re.MULTILINE)
+    assert "docs/cli" not in content
 
-    # Install uses uv export --frozen with temporal extra and libsql exclusions
-    assert "uv export --frozen" in content
+    # Install uses uv export --locked with temporal extra and libsql exclusions
+    assert "uv export --locked" in content
+    assert "--frozen" not in content
+    assert "uv sync" not in content
     assert "--no-dev" in content
     assert "--extra temporal" in content
     assert "--no-emit-project" in content
     assert "--no-emit-package libsql-experimental" in content
     assert "--no-emit-package sqlalchemy-libsql" in content
     assert "--no-hashes" not in content
-    assert "uv pip install --system -r /tmp/seeknal-worker-requirements.txt" in content
-    assert "uv pip install --system --no-deps ." in content
+
+    req_install = "uv pip install --system -r /tmp/seeknal-worker-requirements.txt"
+    proj_install = "uv pip install --system --no-deps ."
+    pip_check = "uv pip check --system"
+    assert req_install in content
+    assert proj_install in content
+    assert pip_check in content
+    assert content.index(req_install) < content.index(proj_install) < content.index(pip_check)
 
     # Old unpinned resolution block must be gone
     assert "importlib.metadata.requires" not in content
@@ -70,10 +79,10 @@ def test_dockerfile_copies_uv_lock_and_installs_from_frozen_lock() -> None:
     assert "aiohttp>=3.9.0" not in content
 
 
-def test_dockerfile_runs_check_worker_env_with_expected_pydantic_ai_slim() -> None:
+def test_dockerfile_runs_check_worker_env_without_expect() -> None:
     content = DOCKERFILE_WORKER.read_text(encoding="utf-8")
-    assert "check_worker_env.py" in content
-    assert "--expect pydantic-ai-slim==1.107.4" in content
+    assert "python /tmp/check_worker_env.py /opt/seeknal/uv.lock" in content
+    assert "--expect" not in content
 
 
 def test_check_script_parses_real_uv_lock() -> None:
@@ -82,9 +91,58 @@ def test_check_script_parses_real_uv_lock() -> None:
 
     assert locked["pydantic-ai-slim"] == {"1.107.4"}
     assert locked["pydantic-graph"] == {"1.107.4"}
+    assert locked["pyiceberg"] == {"0.11.1"}
     assert "temporalio" in locked
     for pkg in mod.KEY_PACKAGES:
         assert pkg in locked and locked[pkg], f"Expected key package {pkg} in uv.lock"
+
+
+def test_pep503_name_normalisation(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    mod = _load_check_worker_env_module()
+
+    assert mod.normalize_package_name("Pydantic_AI.Slim") == "pydantic-ai-slim"
+    assert mod.normalize_package_name("pydantic--ai__slim..test") == "pydantic-ai-slim-test"
+
+    # Non-normalized lock names, installed names, and --expect names all normalize via PEP 503
+    custom_lock = tmp_path / "uv.lock"
+    raw_names = {
+        "pydantic-ai-slim": "Pydantic_AI.Slim",
+        "pydantic-graph": "Pydantic.Graph",
+        "pydantic-deep": "pydantic_deep",
+        "google-genai": "Google__GenAI",
+        "openai": "OpenAI",
+        "temporalio": "TemporalIO",
+    }
+    base_locked = mod.load_locked_versions(UV_LOCK_PATH)
+    lines = ["version = 1", "revision = 5"]
+    for pkg in mod.KEY_PACKAGES:
+        ver = _single_version(base_locked[pkg])
+        lines.extend(["[[package]]", f'name = "{raw_names[pkg]}"', f'version = "{ver}"'])
+    custom_lock.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    parsed = mod.load_locked_versions(custom_lock)
+    assert parsed["pydantic-ai-slim"] == {"1.107.4"}
+
+    unnormalized_installed = {
+        raw_names[pkg]: _single_version(base_locked[pkg])
+        for pkg in mod.KEY_PACKAGES
+    }
+
+    errors = mod.check_worker_environment(
+        parsed,
+        installed_versions=unnormalized_installed,
+        expected=["Pydantic_AI.Slim==1.107.4"],
+    )
+    assert errors == []
+
+    rc = mod.main(
+        [str(custom_lock), "--expect", "Pydantic_AI.Slim==1.107.4"],
+        installed_versions=unnormalized_installed,
+    )
+    assert rc == 0
+    assert "pydantic-ai-slim==1.107.4" in capsys.readouterr().out
 
 
 def test_check_script_passes_on_synthetic_match(capsys: pytest.CaptureFixture[str]) -> None:

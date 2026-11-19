@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import importlib.metadata
+import re
 import sys
 import tomllib
 from pathlib import Path
@@ -22,8 +23,13 @@ KEY_PACKAGES: tuple[str, ...] = (
 FORBIDDEN_PACKAGES: tuple[str, ...] = ("libsql-experimental",)
 
 
+def normalize_package_name(name: str) -> str:
+    """Normalize a package name according to PEP 503."""
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
 def load_locked_versions(lock_path: str | Path) -> dict[str, set[str]]:
-    """Parse uv.lock with tomllib and return {package_name: {versions...}}."""
+    """Parse uv.lock with tomllib and return {normalized_package_name: {versions...}}."""
     path = Path(lock_path)
     with path.open("rb") as fh:
         data = tomllib.load(fh)
@@ -33,7 +39,8 @@ def load_locked_versions(lock_path: str | Path) -> dict[str, set[str]]:
         name = pkg.get("name")
         version = pkg.get("version")
         if isinstance(name, str) and isinstance(version, str):
-            locked.setdefault(name, set()).add(version)
+            norm_name = normalize_package_name(name)
+            locked.setdefault(norm_name, set()).add(version)
     return locked
 
 
@@ -41,12 +48,16 @@ def _get_locked_set(
     locked_versions: Mapping[str, str | Iterable[str]],
     package: str,
 ) -> set[str]:
-    raw = locked_versions.get(package)
-    if raw is None:
-        return set()
-    if isinstance(raw, str):
-        return {raw}
-    return {v for v in raw if isinstance(v, str)}
+    target = normalize_package_name(package)
+    versions: set[str] = set()
+    for key, raw in locked_versions.items():
+        if normalize_package_name(key) != target or raw is None:
+            continue
+        if isinstance(raw, str):
+            versions.add(raw)
+        else:
+            versions.update(v for v in raw if isinstance(v, str))
+    return versions
 
 
 def parse_expectation(spec: str) -> tuple[str, str]:
@@ -56,7 +67,7 @@ def parse_expectation(spec: str) -> tuple[str, str]:
             f"Invalid --expect value {spec!r}; expected '<package>==<version>'"
         )
     name, version = spec.split("==", 1)
-    name = name.strip()
+    name = normalize_package_name(name.strip())
     version = version.strip()
     if not name or not version:
         raise ValueError(
@@ -67,8 +78,9 @@ def parse_expectation(spec: str) -> tuple[str, str]:
 
 def get_installed_version(package: str) -> str | None:
     """Return the installed package version, or None if not installed."""
+    normalized = normalize_package_name(package)
     try:
-        return importlib.metadata.version(package)
+        return importlib.metadata.version(normalized)
     except importlib.metadata.PackageNotFoundError:
         return None
 
@@ -96,13 +108,22 @@ def check_worker_environment(
     if installed_versions is None:
         lookup: Callable[[str], str | None] = get_installed_version
     elif callable(installed_versions):
-        lookup = installed_versions
+        def lookup(pkg: str) -> str | None:
+            norm = normalize_package_name(pkg)
+            ver = installed_versions(norm)
+            if ver is None and norm != pkg:
+                ver = installed_versions(pkg)
+            return ver
     else:
-        lookup = installed_versions.get
+        normalized_installed = {
+            normalize_package_name(k): v for k, v in installed_versions.items()
+        }
+        lookup = lambda pkg: normalized_installed.get(normalize_package_name(pkg))
 
     errors: list[str] = []
 
-    for pkg in key_packages:
+    for raw_pkg in key_packages:
+        pkg = normalize_package_name(raw_pkg)
         locked_set = _get_locked_set(locked_versions, pkg)
         if not locked_set:
             errors.append(f"Required package {pkg!r} is not present in uv.lock")
@@ -137,7 +158,8 @@ def check_worker_environment(
                 f"Expected {pkg}=={expected_ver}, but installed version is {installed_ver!r}"
             )
 
-    for pkg in forbidden_packages:
+    for raw_pkg in forbidden_packages:
+        pkg = normalize_package_name(raw_pkg)
         installed_ver = lookup(pkg)
         if installed_ver is not None:
             errors.append(
