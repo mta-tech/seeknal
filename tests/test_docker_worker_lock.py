@@ -66,11 +66,12 @@ def test_dockerfile_copies_uv_lock_and_installs_from_locked_export() -> None:
 
     req_install = "uv pip install --system -r /tmp/seeknal-worker-requirements.txt"
     proj_install = "uv pip install --system --no-deps ."
-    pip_check = "uv pip check --system"
+    filtered_check = "python /tmp/check_worker_env.py /opt/seeknal/uv.lock --pip-check"
     assert req_install in content
     assert proj_install in content
-    assert pip_check in content
-    assert content.index(req_install) < content.index(proj_install) < content.index(pip_check)
+    assert filtered_check in content
+    assert "uv pip check" not in content
+    assert content.index(req_install) < content.index(proj_install) < content.index(filtered_check)
 
     # Old unpinned resolution block must be gone
     assert "importlib.metadata.requires" not in content
@@ -81,7 +82,7 @@ def test_dockerfile_copies_uv_lock_and_installs_from_locked_export() -> None:
 
 def test_dockerfile_runs_check_worker_env_without_expect() -> None:
     content = DOCKERFILE_WORKER.read_text(encoding="utf-8")
-    assert "python /tmp/check_worker_env.py /opt/seeknal/uv.lock" in content
+    assert "python /tmp/check_worker_env.py /opt/seeknal/uv.lock --pip-check" in content
     assert "--expect" not in content
 
 
@@ -324,6 +325,97 @@ def test_check_script_fails_when_libsql_experimental_is_installed(
     assert rc != 0
     captured = capsys.readouterr()
     assert "libsql-experimental" in captured.err
+
+
+def test_pip_check_filtering(capsys: pytest.CaptureFixture[str]) -> None:
+    mod = _load_check_worker_env_module()
+    locked = mod.load_locked_versions(UV_LOCK_PATH)
+    fake_installed = {pkg: _single_version(locked[pkg]) for pkg in mod.KEY_PACKAGES}
+
+    allowed_only_output = (
+        "Checked 162 packages in 8ms\n"
+        "Found 2 incompatibilities\n"
+        "The package `seeknal` requires `libsql-experimental>=0.0.41`, but it's not installed\n"
+        "The package `seeknal` requires `sqlalchemy-libsql>=0.1.0`, but it's not installed\n"
+    )
+    assert mod.check_pip_check_output(allowed_only_output) == []
+    assert (
+        mod.check_worker_environment(
+            locked,
+            installed_versions=fake_installed,
+            pip_check=True,
+            pip_check_output=allowed_only_output,
+        )
+        == []
+    )
+    rc_allowed = mod.main(
+        [str(UV_LOCK_PATH), "--pip-check"],
+        installed_versions=fake_installed,
+        pip_check_output=allowed_only_output,
+    )
+    assert rc_allowed == 0
+    capsys.readouterr()
+
+    # Normalised package name matching (not version text)
+    normalized_variant_output = (
+        "The package `Seeknal` requires `LibSQL_Experimental>=99.0`, but it's not installed\n"
+        "The package `seeknal` requires `SQLAlchemy.LibSQL~=0.9.0`, but it's not installed\n"
+    )
+    assert mod.check_pip_check_output(normalized_variant_output) == []
+
+    # Empty output -> pass
+    assert mod.check_pip_check_output("") == []
+    rc_empty = mod.main(
+        [str(UV_LOCK_PATH), "--pip-check"],
+        installed_versions=fake_installed,
+        pip_check_output="",
+    )
+    assert rc_empty == 0
+    capsys.readouterr()
+
+    # Allowed lines plus another missing dependency -> fail
+    extra_missing_output = (
+        allowed_only_output
+        + "The package `seeknal` requires `pydantic>=2.0.0`, but it's not installed\n"
+    )
+    missing_problems = mod.check_pip_check_output(extra_missing_output)
+    assert len(missing_problems) == 1
+    assert "pydantic>=2.0.0" in missing_problems[0]
+    rc_missing = mod.main(
+        [str(UV_LOCK_PATH), "--pip-check"],
+        installed_versions=fake_installed,
+        pip_check_output=extra_missing_output,
+    )
+    assert rc_missing != 0
+    assert "pydantic>=2.0.0" in capsys.readouterr().err
+
+    # Allowed lines plus a version conflict -> fail
+    conflict_output = (
+        allowed_only_output
+        + "The package `pydantic-ai-slim` requires `pydantic-graph==1.107.4`, but `1.100.0` is installed\n"
+    )
+    conflict_problems = mod.check_pip_check_output(conflict_output)
+    assert len(conflict_problems) == 1
+    assert "pydantic-graph==1.107.4" in conflict_problems[0]
+    rc_conflict = mod.main(
+        [str(UV_LOCK_PATH), "--pip-check"],
+        installed_versions=fake_installed,
+        pip_check_output=conflict_output,
+    )
+    assert rc_conflict != 0
+    assert "pydantic-graph==1.107.4" in capsys.readouterr().err
+
+    # Version conflict on an excluded package (installed with wrong version instead of not installed) -> fail
+    libsql_conflict_output = (
+        "The package `seeknal` requires `libsql-experimental>=0.0.41`, but `0.0.30` is installed\n"
+    )
+    assert len(mod.check_pip_check_output(libsql_conflict_output)) == 1
+
+    # Different package requiring libsql-experimental -> fail
+    other_pkg_missing_libsql = (
+        "The package `other-package` requires `libsql-experimental>=0.0.41`, but it's not installed\n"
+    )
+    assert len(mod.check_pip_check_output(other_pkg_missing_libsql)) == 1
 
 
 def test_workflow_triggers_on_uv_lock_changes() -> None:

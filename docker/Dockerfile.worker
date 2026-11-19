@@ -42,12 +42,11 @@ uv export --locked --no-dev --extra temporal --no-emit-project \
   -o /tmp/seeknal-worker-requirements.txt
 uv pip install --system -r /tmp/seeknal-worker-requirements.txt
 uv pip install --system --no-deps .
-uv pip check --system
 rm -rf /root/.cache /tmp/*
 EOF
 
 COPY docker/check_worker_env.py /tmp/check_worker_env.py
-RUN python /tmp/check_worker_env.py /opt/seeknal/uv.lock \
+RUN python /tmp/check_worker_env.py /opt/seeknal/uv.lock --pip-check \
     && rm -f /tmp/check_worker_env.py
 
 RUN mkdir -p /app/project

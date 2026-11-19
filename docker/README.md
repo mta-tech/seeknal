@@ -55,7 +55,7 @@ docker run --rm -p 8000:8000 seeknal-gateway:local --project /app/project --port
 
 ## Run worker locally
 
-The worker image pins the `uv` base image version, exports dependencies from `uv.lock` with `uv export --locked` (including the `temporal` extra, without the libsql packages), installs the project with `uv pip install --system --no-deps .`, runs `uv pip check --system`, and verifies installed packages against `uv.lock` with `docker/check_worker_env.py`.
+The worker image pins the `uv` base image version, exports dependencies from `uv.lock` with `uv export --locked` (including the `temporal` extra, without the libsql packages), installs the project with `uv pip install --system --no-deps .`, and runs `docker/check_worker_env.py --pip-check` (which runs `uv pip check --system` while allowing the intentional libsql exclusions and verifies installed packages against `uv.lock`).
 
 ```bash
 docker run --rm \
