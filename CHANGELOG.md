@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - Fall through blank or invalid model timeout environment variables to `seeknal_agent.yml`, preserve task cancellation during timeout cleanup, avoid deprecated `StreamedResponse.usage()` calls, and keep streamed model retry open/close lifecycles in the same task.
+- Time-bound streamed model cleanup awaits (`aclose()` and context-manager `__aexit__`) to `min(timeout_seconds, 10)` so blocked provider closes cannot hang past a fired request timeout while preserving task cancellation and original errors.
 
 ## [2.11.1] - 2026-08-28
 

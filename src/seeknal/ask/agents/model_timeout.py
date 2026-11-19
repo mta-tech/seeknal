@@ -29,6 +29,8 @@ from pydantic_ai.usage import RequestUsage
 
 logger = logging.getLogger(__name__)
 
+_CLEANUP_TIMEOUT_CAP_SECONDS = 10
+
 
 def _format_timeout_display(timeout_seconds: float | int) -> int | float:
     if isinstance(timeout_seconds, float) and timeout_seconds.is_integer():
@@ -64,18 +66,63 @@ class ModelRequestTimeoutError(TimeoutError):
         super().__init__(message)
 
 
-async def _cleanup_unentered_cm(cm: Any, exc: BaseException) -> None:
+async def _bounded_cleanup(
+    awaitable_factory: Any,
+    *,
+    timeout: float | int,
+    suppress_errors: bool = True,
+    model_id: str | None = None,
+) -> Any:
+    """Await a cleanup coroutine with a bounded deadline."""
+    try:
+        async with asyncio.timeout(timeout) as deadline:
+            return await awaitable_factory()
+    except TimeoutError:
+        if deadline.expired():
+            timeout_display = _format_timeout_display(timeout)
+            if model_id is not None:
+                logger.warning(
+                    "Model stream cleanup for '%s' timed out after %ss; continuing",
+                    model_id,
+                    timeout_display,
+                )
+            else:
+                logger.warning(
+                    "Model stream cleanup timed out after %ss; continuing",
+                    timeout_display,
+                )
+            return None
+        if not suppress_errors:
+            raise
+        return None
+    except Exception:
+        if not suppress_errors:
+            raise
+        return None
+
+
+async def _cleanup_unentered_cm(
+    cm: Any,
+    exc: BaseException,
+    *,
+    timeout: float | int,
+    model_id: str | None = None,
+) -> None:
     """Clean up an async context manager whose ``__aenter__`` was interrupted."""
     gen = getattr(cm, "gen", None)
     if gen is not None:
         if getattr(gen, "ag_frame", None) is not None:
-            with suppress(Exception):
-                await gen.aclose()
+            await _bounded_cleanup(
+                gen.aclose, timeout=timeout, model_id=model_id
+            )
         return
     aexit = getattr(cm, "__aexit__", None)
     if aexit is not None:
-        with suppress(Exception):
-            await aexit(type(exc), exc, exc.__traceback__)
+        await _bounded_cleanup(
+            lambda: aexit(type(exc), exc, exc.__traceback__),
+            timeout=timeout,
+            model_id=model_id,
+        )
 
 
 class _TimeoutStreamedResponse(StreamedResponse):
@@ -202,8 +249,11 @@ class _TimeoutStreamedResponse(StreamedResponse):
                     if not deadline.expired():
                         raise
                     if hasattr(it, "aclose"):
-                        with suppress(Exception):
-                            await it.aclose()
+                        await _bounded_cleanup(
+                            it.aclose,
+                            timeout=self._model_wrapper._cleanup_timeout_seconds(),
+                            model_id=self._model_wrapper._resolve_model_id(),
+                        )
                     raise ModelRequestTimeoutError(
                         self._model_wrapper._resolve_model_id(),
                         self._model_wrapper.timeout_seconds,
@@ -212,8 +262,11 @@ class _TimeoutStreamedResponse(StreamedResponse):
                 yield event
         finally:
             if hasattr(it, "aclose"):
-                with suppress(Exception):
-                    await it.aclose()
+                await _bounded_cleanup(
+                    it.aclose,
+                    timeout=self._model_wrapper._cleanup_timeout_seconds(),
+                    model_id=self._model_wrapper._resolve_model_id(),
+                )
 
     def get(self) -> ModelResponse:
         response = self._inner.get()
@@ -225,12 +278,22 @@ class _TimeoutStreamedResponse(StreamedResponse):
         self._cancelled = True
         cancel_fn = getattr(self._inner, "cancel", None)
         if cancel_fn is not None:
-            await cancel_fn()
+            await _bounded_cleanup(
+                cancel_fn,
+                timeout=self._model_wrapper._cleanup_timeout_seconds(),
+                suppress_errors=False,
+                model_id=self._model_wrapper._resolve_model_id(),
+            )
 
     async def close_stream(self) -> None:
         close_fn = getattr(self._inner, "close_stream", None)
         if close_fn is not None:
-            await close_fn()
+            await _bounded_cleanup(
+                close_fn,
+                timeout=self._model_wrapper._cleanup_timeout_seconds(),
+                suppress_errors=False,
+                model_id=self._model_wrapper._resolve_model_id(),
+            )
 
     def get_stream_cancel_errors(self) -> tuple[type[BaseException], ...]:
         fn = getattr(self._inner, "get_stream_cancel_errors", None)
@@ -312,6 +375,9 @@ class TimeoutModel(WrapperModel):
         with suppress(Exception):
             return self.model_id
         return str(self._model_spec)
+
+    def _cleanup_timeout_seconds(self) -> float | int:
+        return min(self.timeout_seconds, _CLEANUP_TIMEOUT_CAP_SECONDS)
 
     def _log_retry(self, attempt: int, total_attempts: int) -> None:
         logger.warning(
@@ -406,35 +472,55 @@ class TimeoutModel(WrapperModel):
                 inner_iterator = it
                 break
             except TimeoutError as exc:
+                cleanup_timeout = self._cleanup_timeout_seconds()
+                model_id = self._resolve_model_id()
                 if it is not None and hasattr(it, "aclose"):
-                    with suppress(Exception):
-                        await it.aclose()
-                if not entered:
-                    await _cleanup_unentered_cm(cm, exc)
-                with suppress(Exception):
-                    await attempt_stack.__aexit__(
-                        type(exc), exc, exc.__traceback__
+                    await _bounded_cleanup(
+                        it.aclose,
+                        timeout=cleanup_timeout,
+                        model_id=model_id,
                     )
+                if not entered:
+                    await _cleanup_unentered_cm(
+                        cm, exc, timeout=cleanup_timeout, model_id=model_id
+                    )
+                await _bounded_cleanup(
+                    lambda: attempt_stack.__aexit__(
+                        type(exc), exc, exc.__traceback__
+                    ),
+                    timeout=cleanup_timeout,
+                    model_id=model_id,
+                )
                 if not deadline.expired():
                     raise
                 if attempt < total_attempts:
                     self._log_retry(attempt, total_attempts)
                     continue
                 raise ModelRequestTimeoutError(
-                    self._resolve_model_id(),
+                    model_id,
                     self.timeout_seconds,
                     total_attempts,
                 ) from exc
             except BaseException as exc:
+                cleanup_timeout = self._cleanup_timeout_seconds()
+                model_id = self._resolve_model_id()
                 if it is not None and hasattr(it, "aclose"):
-                    with suppress(Exception):
-                        await it.aclose()
-                if not entered:
-                    await _cleanup_unentered_cm(cm, exc)
-                with suppress(Exception):
-                    await attempt_stack.__aexit__(
-                        type(exc), exc, exc.__traceback__
+                    await _bounded_cleanup(
+                        it.aclose,
+                        timeout=cleanup_timeout,
+                        model_id=model_id,
                     )
+                if not entered:
+                    await _cleanup_unentered_cm(
+                        cm, exc, timeout=cleanup_timeout, model_id=model_id
+                    )
+                await _bounded_cleanup(
+                    lambda: attempt_stack.__aexit__(
+                        type(exc), exc, exc.__traceback__
+                    ),
+                    timeout=cleanup_timeout,
+                    model_id=model_id,
+                )
                 raise
 
         assert stack is not None
@@ -456,16 +542,29 @@ class TimeoutModel(WrapperModel):
             body_exc = exc
             raise
         finally:
+            cleanup_timeout = self._cleanup_timeout_seconds()
+            model_id = self._resolve_model_id()
             if hasattr(inner_iterator, "aclose"):
-                with suppress(Exception):
-                    await inner_iterator.aclose()
+                await _bounded_cleanup(
+                    inner_iterator.aclose,
+                    timeout=cleanup_timeout,
+                    model_id=model_id,
+                )
             if body_exc is not None:
-                with suppress(Exception):
-                    await stack.__aexit__(
+                await _bounded_cleanup(
+                    lambda: stack.__aexit__(
                         type(body_exc), body_exc, body_exc.__traceback__
-                    )
+                    ),
+                    timeout=cleanup_timeout,
+                    model_id=model_id,
+                )
             else:
-                await stack.__aexit__(None, None, None)
+                await _bounded_cleanup(
+                    lambda: stack.__aexit__(None, None, None),
+                    timeout=cleanup_timeout,
+                    suppress_errors=False,
+                    model_id=model_id,
+                )
 
     def __getattr__(self, item: str) -> Any:
         if item in {"_wrapped", "_model_spec", "wrapped"}:

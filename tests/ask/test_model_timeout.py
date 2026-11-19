@@ -1339,3 +1339,430 @@ def test_cancel_on_stream_skips_pending_first_event_replay():
             assert stream.get().parts == []
 
     asyncio.run(_run())
+
+
+def test_blocked_close_on_timeout_retries_and_raises_within_bound(caplog):
+    """When stream stalls before first event and CM __aexit__ blocks forever, retries and raises ModelRequestTimeoutError in bounded time."""
+
+    async def _run():
+        open_calls = 0
+        exit_calls = 0
+
+        class _BlockedExitCM:
+            async def __aenter__(self) -> StreamedResponse:
+                nonlocal open_calls
+                open_calls += 1
+
+                async def _stall_events():
+                    await asyncio.Event().wait()
+                    if False:
+                        yield  # pragma: no cover
+
+                return _FakeStreamedResponse(
+                    model_request_parameters=ModelRequestParameters(),
+                    events_fn=_stall_events,
+                )
+
+            async def __aexit__(self, exc_type, exc_val, exc_tb) -> bool:
+                nonlocal exit_calls
+                exit_calls += 1
+                await asyncio.Event().wait()
+                return False
+
+        class _BlockedExitModel(_FakeModel):
+            def request_stream(
+                self,
+                messages: list[ModelMessage],
+                model_settings: ModelSettings | None,
+                model_request_parameters: ModelRequestParameters,
+                run_context=None,
+            ):
+                return _BlockedExitCM()
+
+        inner = _BlockedExitModel(
+            model_name="gemini-2.5-pro", system="google-gla"
+        )
+        wrapper = TimeoutModel(inner, timeout_seconds=0.25, max_retries=1)
+
+        async def _consume():
+            async with wrapper.request_stream(
+                _sample_messages("SECRET_BLOCKED_CLOSE_PROMPT"),
+                None,
+                ModelRequestParameters(),
+            ) as stream:
+                async for _ in stream:
+                    pass
+
+        started = time.monotonic()
+        with caplog.at_level("WARNING"):
+            with pytest.raises(ModelRequestTimeoutError) as exc_info:
+                await asyncio.wait_for(_consume(), timeout=4.0)
+        elapsed = time.monotonic() - started
+
+        assert elapsed < 4.0
+        assert open_calls == 2
+        assert exit_calls == 2
+        assert exc_info.value.attempts == 2
+
+        warning_msgs = [
+            r.getMessage() for r in caplog.records if r.levelname == "WARNING"
+        ]
+        # Two close-timeout warnings (one per attempt) plus one retry warning
+        cleanup_warnings = [
+            m for m in warning_msgs if "cleanup" in m.lower()
+        ]
+        assert len(cleanup_warnings) == 2
+        for msg in warning_msgs:
+            assert "SECRET_BLOCKED_CLOSE_PROMPT" not in msg
+
+    asyncio.run(_run())
+
+
+def test_blocked_iterator_aclose_and_unentered_cm_on_timeout_bounded(caplog):
+    """Blocked iterator aclose() (mid-stream timeout) and blocked unentered CM cleanup are both time-bounded."""
+
+    async def _run():
+        # 1. Mid-stream stall with blocked iterator aclose()
+        aclose_called = 0
+
+        class _BlockedAcloseIterator:
+            def __init__(self) -> None:
+                self._yielded = False
+
+            def __aiter__(self):
+                return self
+
+            async def __anext__(self) -> ModelResponseStreamEvent:
+                if not self._yielded:
+                    self._yielded = True
+                    return PartDeltaEvent(
+                        index=0, delta=TextPartDelta(content_delta="chunk")
+                    )
+                await asyncio.Event().wait()
+                raise StopAsyncIteration
+
+            async def aclose(self) -> None:
+                nonlocal aclose_called
+                aclose_called += 1
+                await asyncio.Event().wait()
+
+        class _BlockedAcloseStream(_FakeStreamedResponse):
+            def __aiter__(self) -> AsyncIterator[ModelResponseStreamEvent]:
+                return _BlockedAcloseIterator()
+
+        class _MidStreamBlockedAcloseModel(_FakeModel):
+            @asynccontextmanager
+            async def request_stream(
+                self,
+                messages: list[ModelMessage],
+                model_settings: ModelSettings | None,
+                model_request_parameters: ModelRequestParameters,
+                run_context=None,
+            ) -> AsyncGenerator[StreamedResponse]:
+                yield _BlockedAcloseStream(
+                    model_request_parameters=model_request_parameters,
+                    events_fn=lambda: None,
+                )
+
+        wrapper = TimeoutModel(
+            _MidStreamBlockedAcloseModel(), timeout_seconds=0.2, max_retries=0
+        )
+
+        async def _consume_mid():
+            async with wrapper.request_stream(
+                _sample_messages("SECRET_MID_STREAM"),
+                None,
+                ModelRequestParameters(),
+            ) as stream:
+                async for _ in stream:
+                    pass
+
+        with caplog.at_level("WARNING"):
+            with pytest.raises(ModelRequestTimeoutError):
+                await asyncio.wait_for(_consume_mid(), timeout=4.0)
+
+        assert aclose_called >= 1
+        cleanup_warnings = [
+            r.getMessage()
+            for r in caplog.records
+            if r.levelname == "WARNING" and "cleanup" in r.getMessage().lower()
+        ]
+        assert len(cleanup_warnings) >= 1
+        assert all("SECRET_MID_STREAM" not in m for m in cleanup_warnings)
+
+        # 2. Unentered CM (stalls in __aenter__ and blocks in cleanup)
+        unentered_exit_called = 0
+
+        class _BlockedUnenteredCM:
+            async def __aenter__(self) -> StreamedResponse:
+                await asyncio.Event().wait()
+                raise AssertionError("unreachable")
+
+            async def __aexit__(self, exc_type, exc_val, exc_tb) -> bool:
+                nonlocal unentered_exit_called
+                unentered_exit_called += 1
+                await asyncio.Event().wait()
+                return False
+
+        class _BlockedUnenteredModel(_FakeModel):
+            def request_stream(
+                self,
+                messages: list[ModelMessage],
+                model_settings: ModelSettings | None,
+                model_request_parameters: ModelRequestParameters,
+                run_context=None,
+            ):
+                return _BlockedUnenteredCM()
+
+        unentered_wrapper = TimeoutModel(
+            _BlockedUnenteredModel(), timeout_seconds=0.2, max_retries=0
+        )
+
+        async def _consume_unentered():
+            async with unentered_wrapper.request_stream(
+                _sample_messages(), None, ModelRequestParameters()
+            ) as stream:
+                async for _ in stream:
+                    pass
+
+        with pytest.raises(ModelRequestTimeoutError):
+            await asyncio.wait_for(_consume_unentered(), timeout=3.0)
+        assert unentered_exit_called == 1
+
+    asyncio.run(_run())
+
+
+def test_blocked_close_on_normal_completion_returns_within_bound(caplog):
+    """A stream that completes normally but whose exit blocks still returns within the cleanup bound and logs a warning."""
+
+    async def _run():
+        exit_called = 0
+
+        class _NormalThenBlockedExitCM:
+            async def __aenter__(self) -> StreamedResponse:
+                async def _events():
+                    yield PartDeltaEvent(
+                        index=0, delta=TextPartDelta(content_delta="hello")
+                    )
+
+                return _FakeStreamedResponse(
+                    model_request_parameters=ModelRequestParameters(),
+                    events_fn=_events,
+                )
+
+            async def __aexit__(self, exc_type, exc_val, exc_tb) -> bool:
+                nonlocal exit_called
+                exit_called += 1
+                await asyncio.Event().wait()
+                return False
+
+        class _NormalThenBlockedExitModel(_FakeModel):
+            def request_stream(
+                self,
+                messages: list[ModelMessage],
+                model_settings: ModelSettings | None,
+                model_request_parameters: ModelRequestParameters,
+                run_context=None,
+            ):
+                return _NormalThenBlockedExitCM()
+
+        wrapper = TimeoutModel(
+            _NormalThenBlockedExitModel(), timeout_seconds=0.25, max_retries=1
+        )
+        received: list[ModelResponseStreamEvent] = []
+
+        async def _consume():
+            async with wrapper.request_stream(
+                _sample_messages("SECRET_NORMAL_CLOSE_PROMPT"),
+                None,
+                ModelRequestParameters(),
+            ) as stream:
+                async for ev in stream:
+                    received.append(ev)
+
+        started = time.monotonic()
+        with caplog.at_level("WARNING"):
+            await asyncio.wait_for(_consume(), timeout=4.0)
+        elapsed = time.monotonic() - started
+
+        assert elapsed < 4.0
+        assert len(received) == 1
+        assert exit_called == 1
+        warning_msgs = [
+            r.getMessage() for r in caplog.records if r.levelname == "WARNING"
+        ]
+        assert len(warning_msgs) == 1
+        assert "cleanup" in warning_msgs[0].lower()
+        assert "SECRET_NORMAL_CLOSE_PROMPT" not in warning_msgs[0]
+
+    asyncio.run(_run())
+
+
+def test_cancellation_during_bounded_close_propagates_without_retry(caplog):
+    """Cancelling the task while waiting on a bounded close raises CancelledError with no retry and no further open."""
+
+    async def _run():
+        cleanup_started = asyncio.Event()
+        open_calls = 0
+
+        class _BlockedExitCM:
+            async def __aenter__(self) -> StreamedResponse:
+                nonlocal open_calls
+                open_calls += 1
+
+                async def _stall_events():
+                    await asyncio.Event().wait()
+                    if False:
+                        yield  # pragma: no cover
+
+                return _FakeStreamedResponse(
+                    model_request_parameters=ModelRequestParameters(),
+                    events_fn=_stall_events,
+                )
+
+            async def __aexit__(self, exc_type, exc_val, exc_tb) -> bool:
+                cleanup_started.set()
+                await asyncio.Event().wait()
+                return False
+
+        class _BlockedExitModel(_FakeModel):
+            def request_stream(
+                self,
+                messages: list[ModelMessage],
+                model_settings: ModelSettings | None,
+                model_request_parameters: ModelRequestParameters,
+                run_context=None,
+            ):
+                return _BlockedExitCM()
+
+        # Use timeout_seconds=0.2 so first-event wait times out quickly and enters bounded cleanup,
+        # then cancel before the 0.2s cleanup deadline expires.
+        wrapper = TimeoutModel(
+            _BlockedExitModel(), timeout_seconds=0.25, max_retries=2
+        )
+
+        async def _consume():
+            async with wrapper.request_stream(
+                _sample_messages(), None, ModelRequestParameters()
+            ) as stream:
+                async for _ in stream:
+                    pass
+
+        with caplog.at_level("WARNING"):
+            task = asyncio.create_task(_consume())
+            await asyncio.wait_for(cleanup_started.wait(), timeout=3.0)
+            await asyncio.sleep(0.02)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(task, timeout=3.0)
+
+        assert open_calls == 1
+        warnings_logged = [r for r in caplog.records if r.levelname == "WARNING"]
+        assert warnings_logged == []
+
+    asyncio.run(_run())
+
+
+def test_close_error_kept_on_error_paths_and_propagates_on_normal_exit(caplog):
+    """A fast close error is suppressed on error/timeout paths so the original error wins, and propagates on normal exit."""
+
+    async def _run():
+        class _FailingCloseCM:
+            def __init__(self, *, stall: bool, fail_open: Exception | None = None):
+                self._stall = stall
+                self._fail_open = fail_open
+
+            async def __aenter__(self) -> StreamedResponse:
+                if self._fail_open is not None:
+                    raise self._fail_open
+
+                async def _events():
+                    if self._stall:
+                        await asyncio.Event().wait()
+                    yield PartDeltaEvent(
+                        index=0, delta=TextPartDelta(content_delta="ok")
+                    )
+
+                return _FakeStreamedResponse(
+                    model_request_parameters=ModelRequestParameters(),
+                    events_fn=_events,
+                )
+
+            async def __aexit__(self, exc_type, exc_val, exc_tb) -> bool:
+                raise RuntimeError("fast close failure")
+
+        # 1. Non-timeout error during body / open keeps original error
+        domain_err = ValueError("original body failure")
+
+        class _NormalOpenFailingCloseModel(_FakeModel):
+            def request_stream(
+                self,
+                messages: list[ModelMessage],
+                model_settings: ModelSettings | None,
+                model_request_parameters: ModelRequestParameters,
+                run_context=None,
+            ):
+                return _FailingCloseCM(stall=False)
+
+        wrapper_err = TimeoutModel(
+            _NormalOpenFailingCloseModel(), timeout_seconds=0.3, max_retries=1
+        )
+        with pytest.raises(ValueError) as exc_body:
+            async with wrapper_err.request_stream(
+                _sample_messages(), None, ModelRequestParameters()
+            ) as _stream:
+                raise domain_err
+        assert exc_body.value is domain_err
+
+        # 2. Timeout path keeps ModelRequestTimeoutError
+        class _StallOpenFailingCloseModel(_FakeModel):
+            def request_stream(
+                self,
+                messages: list[ModelMessage],
+                model_settings: ModelSettings | None,
+                model_request_parameters: ModelRequestParameters,
+                run_context=None,
+            ):
+                return _FailingCloseCM(stall=True)
+
+        wrapper_timeout = TimeoutModel(
+            _StallOpenFailingCloseModel(), timeout_seconds=0.2, max_retries=1
+        )
+        with pytest.raises(ModelRequestTimeoutError) as exc_timeout:
+            async with wrapper_timeout.request_stream(
+                _sample_messages(), None, ModelRequestParameters()
+            ) as stream:
+                async for _ in stream:
+                    pass
+        assert exc_timeout.value.attempts == 2
+
+        # 3. Normal exit path propagates the close RuntimeError
+        with caplog.at_level("WARNING"):
+            with pytest.raises(RuntimeError, match="fast close failure"):
+                async with wrapper_err.request_stream(
+                    _sample_messages(), None, ModelRequestParameters()
+                ) as stream:
+                    async for _ in stream:
+                        pass
+
+        # 4. Cleanup timeout is capped at _CLEANUP_TIMEOUT_CAP_SECONDS (10s)
+        from seeknal.ask.agents.model_timeout import (
+            _CLEANUP_TIMEOUT_CAP_SECONDS,
+        )
+
+        assert _CLEANUP_TIMEOUT_CAP_SECONDS == 10
+        assert (
+            TimeoutModel(
+                _FakeModel(), timeout_seconds=120
+            )._cleanup_timeout_seconds()
+            == 10
+        )
+        assert (
+            TimeoutModel(
+                _FakeModel(), timeout_seconds=0.3
+            )._cleanup_timeout_seconds()
+            == 0.3
+        )
+
+    asyncio.run(_run())
+
