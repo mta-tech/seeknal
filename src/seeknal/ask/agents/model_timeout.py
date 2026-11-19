@@ -29,6 +29,14 @@ from pydantic_ai.usage import RequestUsage
 
 logger = logging.getLogger(__name__)
 
+# Per-await cleanup deadline cap (min(timeout_seconds, 10)).
+# The cap applies to each cleanup await individually rather than the entire
+# cleanup sequence: with up to three bounded awaits per attempt (iterator
+# aclose, unentered context-manager cleanup, and stack exit), worst-case
+# cleanup overhead before ModelRequestTimeoutError is approximately
+# (1 + max_retries) * 3 * min(timeout_seconds, 10) seconds. The bound is
+# best-effort: cleanup code that swallows the first cancellation and awaits
+# again, or uses shielded teardown, can run past it.
 _CLEANUP_TIMEOUT_CAP_SECONDS = 10
 
 
@@ -66,36 +74,95 @@ class ModelRequestTimeoutError(TimeoutError):
         super().__init__(message)
 
 
+class ModelStreamCloseTimeoutError(ModelRequestTimeoutError):
+    """Raised when an explicit stream cancel() or close_stream() call exceeds the cleanup deadline."""
+
+    def __init__(
+        self,
+        model_id: str,
+        operation: str,
+        timeout_seconds: float | int,
+        message: str | None = None,
+    ) -> None:
+        self.operation = operation
+        if message is None:
+            timeout_display = _format_timeout_display(timeout_seconds)
+            message = (
+                f"Model stream {operation} for '{model_id}' timed out after "
+                f"{timeout_display}s."
+            )
+        super().__init__(
+            model_id=model_id,
+            timeout_seconds=timeout_seconds,
+            attempts=None,
+            message=message,
+        )
+
+
+def _handle_cleanup_timeout(
+    *,
+    timeout: float | int,
+    model_id: str | None,
+    operation: str | None,
+    raise_on_timeout: bool,
+    cause: BaseException,
+) -> None:
+    if raise_on_timeout:
+        raise ModelStreamCloseTimeoutError(
+            model_id=model_id or "unknown",
+            operation=operation or "close_stream",
+            timeout_seconds=timeout,
+        ) from cause
+    timeout_display = _format_timeout_display(timeout)
+    if model_id is not None:
+        logger.warning(
+            "Model stream cleanup for '%s' timed out after %ss; continuing",
+            model_id,
+            timeout_display,
+        )
+    else:
+        logger.warning(
+            "Model stream cleanup timed out after %ss; continuing",
+            timeout_display,
+        )
+
+
 async def _bounded_cleanup(
     awaitable_factory: Any,
     *,
     timeout: float | int,
     suppress_errors: bool = True,
     model_id: str | None = None,
+    operation: str | None = None,
+    raise_on_timeout: bool = False,
 ) -> Any:
     """Await a cleanup coroutine with a bounded deadline."""
     try:
         async with asyncio.timeout(timeout) as deadline:
             return await awaitable_factory()
-    except TimeoutError:
+    except TimeoutError as exc:
         if deadline.expired():
-            timeout_display = _format_timeout_display(timeout)
-            if model_id is not None:
-                logger.warning(
-                    "Model stream cleanup for '%s' timed out after %ss; continuing",
-                    model_id,
-                    timeout_display,
-                )
-            else:
-                logger.warning(
-                    "Model stream cleanup timed out after %ss; continuing",
-                    timeout_display,
-                )
+            _handle_cleanup_timeout(
+                timeout=timeout,
+                model_id=model_id,
+                operation=operation,
+                raise_on_timeout=raise_on_timeout,
+                cause=exc,
+            )
             return None
         if not suppress_errors:
             raise
         return None
-    except Exception:
+    except Exception as exc:
+        if deadline.expired():
+            _handle_cleanup_timeout(
+                timeout=timeout,
+                model_id=model_id,
+                operation=operation,
+                raise_on_timeout=raise_on_timeout,
+                cause=exc,
+            )
+            return None
         if not suppress_errors:
             raise
         return None
@@ -283,6 +350,8 @@ class _TimeoutStreamedResponse(StreamedResponse):
                 timeout=self._model_wrapper._cleanup_timeout_seconds(),
                 suppress_errors=False,
                 model_id=self._model_wrapper._resolve_model_id(),
+                operation="cancel",
+                raise_on_timeout=True,
             )
 
     async def close_stream(self) -> None:
@@ -293,6 +362,8 @@ class _TimeoutStreamedResponse(StreamedResponse):
                 timeout=self._model_wrapper._cleanup_timeout_seconds(),
                 suppress_errors=False,
                 model_id=self._model_wrapper._resolve_model_id(),
+                operation="close_stream",
+                raise_on_timeout=True,
             )
 
     def get_stream_cancel_errors(self) -> tuple[type[BaseException], ...]:
@@ -334,7 +405,17 @@ class _TimeoutStreamedResponse(StreamedResponse):
 
 
 class TimeoutModel(WrapperModel):
-    """WrapperModel that enforces a per-request timeout and bounded retry."""
+    """WrapperModel that enforces a per-request timeout and bounded retry.
+
+    Stream cleanup awaits are bounded by ``min(timeout_seconds, 10)`` per await
+    rather than across the whole cleanup sequence. With up to three bounded
+    cleanup awaits per attempt (iterator ``aclose``, unentered context-manager
+    cleanup, and ``AsyncExitStack.__aexit__``), the worst-case cleanup time
+    added before ``ModelRequestTimeoutError`` is approximately
+    ``(1 + max_retries) * 3 * min(timeout_seconds, 10)`` seconds. This bound is
+    best-effort: cleanup coroutines that swallow the first cancellation and
+    await again, or use shielded teardown, can run past it.
+    """
 
     def __init__(
         self,

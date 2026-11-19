@@ -34,6 +34,7 @@ from pydantic_ai.settings import ModelSettings
 
 from seeknal.ask.agents.model_timeout import (
     ModelRequestTimeoutError,
+    ModelStreamCloseTimeoutError,
     TimeoutModel,
 )
 from seeknal.ask.config import (
@@ -1366,7 +1367,7 @@ def test_blocked_close_on_timeout_retries_and_raises_within_bound(caplog):
             async def __aexit__(self, exc_type, exc_val, exc_tb) -> bool:
                 nonlocal exit_calls
                 exit_calls += 1
-                await asyncio.Event().wait()
+                await asyncio.sleep(5.0)
                 return False
 
         class _BlockedExitModel(_FakeModel):
@@ -1396,10 +1397,10 @@ def test_blocked_close_on_timeout_retries_and_raises_within_bound(caplog):
         started = time.monotonic()
         with caplog.at_level("WARNING"):
             with pytest.raises(ModelRequestTimeoutError) as exc_info:
-                await asyncio.wait_for(_consume(), timeout=4.0)
+                await asyncio.wait_for(_consume(), timeout=3.0)
         elapsed = time.monotonic() - started
 
-        assert elapsed < 4.0
+        assert elapsed < 3.0
         assert open_calls == 2
         assert exit_calls == 2
         assert exc_info.value.attempts == 2
@@ -1444,7 +1445,7 @@ def test_blocked_iterator_aclose_and_unentered_cm_on_timeout_bounded(caplog):
             async def aclose(self) -> None:
                 nonlocal aclose_called
                 aclose_called += 1
-                await asyncio.Event().wait()
+                await asyncio.sleep(5.0)
 
         class _BlockedAcloseStream(_FakeStreamedResponse):
             def __aiter__(self) -> AsyncIterator[ModelResponseStreamEvent]:
@@ -1477,9 +1478,11 @@ def test_blocked_iterator_aclose_and_unentered_cm_on_timeout_bounded(caplog):
                 async for _ in stream:
                     pass
 
+        started_mid = time.monotonic()
         with caplog.at_level("WARNING"):
             with pytest.raises(ModelRequestTimeoutError):
-                await asyncio.wait_for(_consume_mid(), timeout=4.0)
+                await asyncio.wait_for(_consume_mid(), timeout=2.0)
+        assert time.monotonic() - started_mid < 2.0
 
         assert aclose_called >= 1
         cleanup_warnings = [
@@ -1501,7 +1504,7 @@ def test_blocked_iterator_aclose_and_unentered_cm_on_timeout_bounded(caplog):
             async def __aexit__(self, exc_type, exc_val, exc_tb) -> bool:
                 nonlocal unentered_exit_called
                 unentered_exit_called += 1
-                await asyncio.Event().wait()
+                await asyncio.sleep(5.0)
                 return False
 
         class _BlockedUnenteredModel(_FakeModel):
@@ -1525,8 +1528,10 @@ def test_blocked_iterator_aclose_and_unentered_cm_on_timeout_bounded(caplog):
                 async for _ in stream:
                     pass
 
+        started_unentered = time.monotonic()
         with pytest.raises(ModelRequestTimeoutError):
-            await asyncio.wait_for(_consume_unentered(), timeout=3.0)
+            await asyncio.wait_for(_consume_unentered(), timeout=2.0)
+        assert time.monotonic() - started_unentered < 2.0
         assert unentered_exit_called == 1
 
     asyncio.run(_run())
@@ -1553,7 +1558,7 @@ def test_blocked_close_on_normal_completion_returns_within_bound(caplog):
             async def __aexit__(self, exc_type, exc_val, exc_tb) -> bool:
                 nonlocal exit_called
                 exit_called += 1
-                await asyncio.Event().wait()
+                await asyncio.sleep(5.0)
                 return False
 
         class _NormalThenBlockedExitModel(_FakeModel):
@@ -1582,10 +1587,10 @@ def test_blocked_close_on_normal_completion_returns_within_bound(caplog):
 
         started = time.monotonic()
         with caplog.at_level("WARNING"):
-            await asyncio.wait_for(_consume(), timeout=4.0)
+            await asyncio.wait_for(_consume(), timeout=2.0)
         elapsed = time.monotonic() - started
 
-        assert elapsed < 4.0
+        assert elapsed < 2.0
         assert len(received) == 1
         assert exit_called == 1
         warning_msgs = [
@@ -1765,4 +1770,196 @@ def test_close_error_kept_on_error_paths_and_propagates_on_normal_exit(caplog):
         )
 
     asyncio.run(_run())
+
+
+def test_cancel_and_close_stream_timeout_and_fast_and_outer_cancel():
+    """Blocked cancel() / close_stream() raise ModelStreamCloseTimeoutError; fast close returns None; outer cancel raises CancelledError."""
+
+    async def _run():
+        assert issubclass(ModelStreamCloseTimeoutError, ModelRequestTimeoutError)
+        close_started = asyncio.Event()
+        fast_close_called = 0
+
+        class _BlockingCancelStream(_FakeStreamedResponse):
+            async def close_stream(self) -> None:
+                close_started.set()
+                await asyncio.sleep(5.0)
+
+        class _FastCloseStream(_FakeStreamedResponse):
+            async def close_stream(self) -> None:
+                nonlocal fast_close_called
+                fast_close_called += 1
+
+        async def _one_event():
+            yield PartDeltaEvent(
+                index=0, delta=TextPartDelta(content_delta="chunk")
+            )
+
+        class _CustomStreamModel(_FakeModel):
+            def __init__(self, stream_cls):
+                super().__init__(
+                    model_name="gemini-2.5-pro", system="google-gla"
+                )
+                self._stream_cls = stream_cls
+
+            @asynccontextmanager
+            async def request_stream(
+                self,
+                messages: list[ModelMessage],
+                model_settings: ModelSettings | None,
+                model_request_parameters: ModelRequestParameters,
+                run_context=None,
+            ) -> AsyncGenerator[StreamedResponse]:
+                yield self._stream_cls(
+                    model_request_parameters=model_request_parameters,
+                    events_fn=_one_event,
+                    model_name=self.model_name,
+                )
+
+        # 1. Blocked cancel() raises ModelStreamCloseTimeoutError and marks cancelled=True
+        wrapper_blocking = TimeoutModel(
+            _CustomStreamModel(_BlockingCancelStream),
+            timeout_seconds=0.2,
+            max_retries=0,
+        )
+        async with wrapper_blocking.request_stream(
+            _sample_messages("SECRET_CANCEL_PROMPT"),
+            None,
+            ModelRequestParameters(),
+        ) as stream:
+            started = time.monotonic()
+            with pytest.raises(ModelStreamCloseTimeoutError) as exc_cancel:
+                await asyncio.wait_for(stream.cancel(), timeout=2.0)
+            elapsed = time.monotonic() - started
+            assert elapsed < 2.0
+            assert stream.cancelled is True
+            msg = str(exc_cancel.value)
+            assert "google-gla:gemini-2.5-pro" in msg
+            assert "cancel" in msg
+            assert "0.2" in msg
+            assert "SECRET_CANCEL_PROMPT" not in msg
+
+            # 2. Blocked close_stream() raises ModelStreamCloseTimeoutError naming close_stream
+            with pytest.raises(ModelStreamCloseTimeoutError) as exc_close:
+                await asyncio.wait_for(stream.close_stream(), timeout=2.0)
+            msg_close = str(exc_close.value)
+            assert "google-gla:gemini-2.5-pro" in msg_close
+            assert "close_stream" in msg_close
+            assert "0.2" in msg_close
+            assert "SECRET_CANCEL_PROMPT" not in msg_close
+
+        # 3. Fast close_stream() returns None
+        wrapper_fast = TimeoutModel(
+            _CustomStreamModel(_FastCloseStream),
+            timeout_seconds=0.3,
+            max_retries=0,
+        )
+        async with wrapper_fast.request_stream(
+            _sample_messages(), None, ModelRequestParameters()
+        ) as fast_stream:
+            result = await fast_stream.close_stream()
+            assert result is None
+            assert fast_close_called == 1
+
+        # 4. Cancelling the task while bounded close_stream/cancel is waiting raises CancelledError
+        close_started.clear()
+        wrapper_outer_cancel = TimeoutModel(
+            _CustomStreamModel(_BlockingCancelStream),
+            timeout_seconds=0.5,
+            max_retries=0,
+        )
+        async with wrapper_outer_cancel.request_stream(
+            _sample_messages(), None, ModelRequestParameters()
+        ) as cancel_stream:
+            task = asyncio.create_task(cancel_stream.cancel())
+            await asyncio.wait_for(close_started.wait(), timeout=2.0)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(task, timeout=2.0)
+            assert cancel_stream.cancelled is True
+
+    asyncio.run(_run())
+
+
+def test_cleanup_converting_cancellation_to_exception_is_classified_as_close_timeout(
+    caplog,
+):
+    """Cleanup that catches CancelledError on deadline expiry and raises RuntimeError is treated as a close-timeout."""
+
+    async def _run():
+        async def _one_event():
+            yield PartDeltaEvent(
+                index=0, delta=TextPartDelta(content_delta="chunk")
+            )
+
+        class _ConvertCancelStream(_FakeStreamedResponse):
+            async def close_stream(self) -> None:
+                try:
+                    await asyncio.sleep(5.0)
+                except asyncio.CancelledError as exc:
+                    raise RuntimeError(
+                        "cleanup converted CancelledError to RuntimeError"
+                    ) from exc
+
+        class _ConvertCancelCM:
+            async def __aenter__(self) -> StreamedResponse:
+                return _ConvertCancelStream(
+                    model_request_parameters=ModelRequestParameters(),
+                    events_fn=_one_event,
+                )
+
+            async def __aexit__(self, exc_type, exc_val, exc_tb) -> bool:
+                try:
+                    await asyncio.sleep(5.0)
+                except asyncio.CancelledError as exc:
+                    raise RuntimeError(
+                        "__aexit__ converted CancelledError to RuntimeError"
+                    ) from exc
+                return False
+
+        class _ConvertCancelModel(_FakeModel):
+            def request_stream(
+                self,
+                messages: list[ModelMessage],
+                model_settings: ModelSettings | None,
+                model_request_parameters: ModelRequestParameters,
+                run_context=None,
+            ):
+                return _ConvertCancelCM()
+
+        wrapper = TimeoutModel(
+            _ConvertCancelModel(
+                model_name="gemini-2.5-pro", system="google-gla"
+            ),
+            timeout_seconds=0.2,
+            max_retries=0,
+        )
+
+        # 1. Public cancel() raises ModelStreamCloseTimeoutError (not RuntimeError)
+        # 2. Normal exit of request_stream logs a close-timeout WARNING and returns cleanly (not RuntimeError)
+        received: list[ModelResponseStreamEvent] = []
+        with caplog.at_level("WARNING"):
+            async with wrapper.request_stream(
+                _sample_messages("SECRET_CONVERTED_CANCEL"),
+                None,
+                ModelRequestParameters(),
+            ) as stream:
+                async for ev in stream:
+                    received.append(ev)
+                with pytest.raises(ModelStreamCloseTimeoutError) as exc_info:
+                    await asyncio.wait_for(stream.cancel(), timeout=2.0)
+                assert isinstance(exc_info.value.__cause__, RuntimeError)
+                assert stream.cancelled is True
+
+        assert len(received) == 1
+        cleanup_warnings = [
+            r.getMessage()
+            for r in caplog.records
+            if r.levelname == "WARNING" and "cleanup" in r.getMessage().lower()
+        ]
+        assert len(cleanup_warnings) == 1
+        assert "SECRET_CONVERTED_CANCEL" not in cleanup_warnings[0]
+
+    asyncio.run(_run())
+
 
