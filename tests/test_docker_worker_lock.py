@@ -26,6 +26,11 @@ def _load_check_worker_env_module():
     return module
 
 
+def _single_version(versions: set[str]) -> str:
+    assert len(versions) == 1
+    return next(iter(versions))
+
+
 def test_dockerfile_pins_uv_base_image() -> None:
     content = DOCKERFILE_WORKER.read_text(encoding="utf-8")
     from_lines = [
@@ -75,17 +80,17 @@ def test_check_script_parses_real_uv_lock() -> None:
     mod = _load_check_worker_env_module()
     locked = mod.load_locked_versions(UV_LOCK_PATH)
 
-    assert locked["pydantic-ai-slim"] == "1.107.4"
-    assert locked["pydantic-graph"] == "1.107.4"
+    assert locked["pydantic-ai-slim"] == {"1.107.4"}
+    assert locked["pydantic-graph"] == {"1.107.4"}
     assert "temporalio" in locked
     for pkg in mod.KEY_PACKAGES:
-        assert pkg in locked, f"Expected key package {pkg} in uv.lock"
+        assert pkg in locked and locked[pkg], f"Expected key package {pkg} in uv.lock"
 
 
 def test_check_script_passes_on_synthetic_match(capsys: pytest.CaptureFixture[str]) -> None:
     mod = _load_check_worker_env_module()
     locked = mod.load_locked_versions(UV_LOCK_PATH)
-    fake_installed = {pkg: locked[pkg] for pkg in mod.KEY_PACKAGES}
+    fake_installed = {pkg: _single_version(locked[pkg]) for pkg in mod.KEY_PACKAGES}
 
     errors = mod.check_worker_environment(
         locked,
@@ -108,7 +113,7 @@ def test_check_script_fails_on_synthetic_version_mismatch(
 ) -> None:
     mod = _load_check_worker_env_module()
     locked = mod.load_locked_versions(UV_LOCK_PATH)
-    fake_installed = {pkg: locked[pkg] for pkg in mod.KEY_PACKAGES}
+    fake_installed = {pkg: _single_version(locked[pkg]) for pkg in mod.KEY_PACKAGES}
     fake_installed["pydantic-ai-slim"] = "1.108.0"
 
     errors = mod.check_worker_environment(
@@ -128,12 +133,122 @@ def test_check_script_fails_on_synthetic_version_mismatch(
     assert "pydantic-ai-slim" in captured.err
 
 
+def test_expect_fails_when_lock_or_installed_differs(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    mod = _load_check_worker_env_module()
+    locked = mod.load_locked_versions(UV_LOCK_PATH)
+
+    # Case 1: lock and installed both have a newer version (e.g. 1.200.0),
+    # but --expect pydantic-ai-slim==1.107.4 is passed -> must fail.
+    bumped_lock = tmp_path / "uv.lock"
+    lines = ["version = 1", "revision = 5"]
+    for pkg in mod.KEY_PACKAGES:
+        ver = "1.200.0" if pkg == "pydantic-ai-slim" else _single_version(locked[pkg])
+        lines.extend(["[[package]]", f'name = "{pkg}"', f'version = "{ver}"'])
+    bumped_lock.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    bumped_installed = {
+        pkg: ("1.200.0" if pkg == "pydantic-ai-slim" else _single_version(locked[pkg]))
+        for pkg in mod.KEY_PACKAGES
+    }
+
+    rc_lock_differs = mod.main(
+        [str(bumped_lock), "--expect", "pydantic-ai-slim==1.107.4"],
+        installed_versions=bumped_installed,
+    )
+    assert rc_lock_differs != 0
+    err_lock = capsys.readouterr().err
+    assert "pydantic-ai-slim" in err_lock and "1.107.4" in err_lock
+
+    # Case 2: lock has 1.107.4, installed has 1.200.0, --expect pydantic-ai-slim==1.107.4 -> must fail.
+    rc_installed_differs = mod.main(
+        [str(UV_LOCK_PATH), "--expect", "pydantic-ai-slim==1.107.4"],
+        installed_versions=bumped_installed,
+    )
+    assert rc_installed_differs != 0
+    err_installed = capsys.readouterr().err
+    assert "pydantic-ai-slim" in err_installed and "1.200.0" in err_installed
+
+
+def test_without_expect_different_but_matching_lock_and_installed_passes(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    mod = _load_check_worker_env_module()
+    assert not hasattr(mod, "DEFAULT_EXPECTATIONS")
+
+    locked = mod.load_locked_versions(UV_LOCK_PATH)
+    bumped_lock = tmp_path / "uv.lock"
+    lines = ["version = 1", "revision = 5"]
+    for pkg in mod.KEY_PACKAGES:
+        ver = "1.200.0" if pkg == "pydantic-ai-slim" else _single_version(locked[pkg])
+        lines.extend(["[[package]]", f'name = "{pkg}"', f'version = "{ver}"'])
+    bumped_lock.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    bumped_installed = {
+        pkg: ("1.200.0" if pkg == "pydantic-ai-slim" else _single_version(locked[pkg]))
+        for pkg in mod.KEY_PACKAGES
+    }
+
+    errors = mod.check_worker_environment(
+        mod.load_locked_versions(bumped_lock),
+        installed_versions=bumped_installed,
+    )
+    assert errors == []
+
+    rc = mod.main([str(bumped_lock)], installed_versions=bumped_installed)
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "pydantic-ai-slim==1.200.0" in out
+
+
+def test_multi_version_package_entries_in_uv_lock(tmp_path: Path) -> None:
+    mod = _load_check_worker_env_module()
+    base_locked = mod.load_locked_versions(UV_LOCK_PATH)
+
+    multi_lock = tmp_path / "uv.lock"
+    lines = ["version = 1", "revision = 5"]
+    for pkg in mod.KEY_PACKAGES:
+        if pkg == "openai":
+            for ver in ("2.31.0", "2.32.0"):
+                lines.extend(["[[package]]", f'name = "{pkg}"', f'version = "{ver}"'])
+        else:
+            ver = _single_version(base_locked[pkg])
+            lines.extend(["[[package]]", f'name = "{pkg}"', f'version = "{ver}"'])
+    multi_lock.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    parsed = mod.load_locked_versions(multi_lock)
+    assert parsed["openai"] == {"2.31.0", "2.32.0"}
+
+    # Installed version matching the first locked entry is accepted
+    installed_first = {
+        pkg: ("2.31.0" if pkg == "openai" else _single_version(base_locked[pkg]))
+        for pkg in mod.KEY_PACKAGES
+    }
+    assert mod.check_worker_environment(parsed, installed_versions=installed_first) == []
+
+    # Installed version matching the second locked entry is accepted
+    installed_second = {
+        pkg: ("2.32.0" if pkg == "openai" else _single_version(base_locked[pkg]))
+        for pkg in mod.KEY_PACKAGES
+    }
+    assert mod.check_worker_environment(parsed, installed_versions=installed_second) == []
+
+    # Installed version matching neither locked entry is rejected
+    installed_other = {
+        pkg: ("2.99.0" if pkg == "openai" else _single_version(base_locked[pkg]))
+        for pkg in mod.KEY_PACKAGES
+    }
+    errors = mod.check_worker_environment(parsed, installed_versions=installed_other)
+    assert any("openai" in err and "2.99.0" in err for err in errors)
+
+
 def test_check_script_fails_when_libsql_experimental_is_installed(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     mod = _load_check_worker_env_module()
     locked = mod.load_locked_versions(UV_LOCK_PATH)
-    fake_installed = {pkg: locked[pkg] for pkg in mod.KEY_PACKAGES}
+    fake_installed = {pkg: _single_version(locked[pkg]) for pkg in mod.KEY_PACKAGES}
     fake_installed["libsql-experimental"] = "0.0.55"
 
     errors = mod.check_worker_environment(

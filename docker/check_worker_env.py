@@ -8,7 +8,7 @@ import importlib.metadata
 import sys
 import tomllib
 from pathlib import Path
-from typing import Callable, Mapping, Sequence
+from typing import Callable, Iterable, Mapping, Sequence
 
 KEY_PACKAGES: tuple[str, ...] = (
     "pydantic-ai-slim",
@@ -21,22 +21,32 @@ KEY_PACKAGES: tuple[str, ...] = (
 
 FORBIDDEN_PACKAGES: tuple[str, ...] = ("libsql-experimental",)
 
-DEFAULT_EXPECTATIONS: tuple[str, ...] = ("pydantic-ai-slim==1.107.4",)
 
-
-def load_locked_versions(lock_path: str | Path) -> dict[str, str]:
-    """Parse uv.lock with tomllib and return {package_name: version}."""
+def load_locked_versions(lock_path: str | Path) -> dict[str, set[str]]:
+    """Parse uv.lock with tomllib and return {package_name: {versions...}}."""
     path = Path(lock_path)
     with path.open("rb") as fh:
         data = tomllib.load(fh)
 
-    locked: dict[str, str] = {}
+    locked: dict[str, set[str]] = {}
     for pkg in data.get("package", []):
         name = pkg.get("name")
         version = pkg.get("version")
         if isinstance(name, str) and isinstance(version, str):
-            locked[name] = version
+            locked.setdefault(name, set()).add(version)
     return locked
+
+
+def _get_locked_set(
+    locked_versions: Mapping[str, str | Iterable[str]],
+    package: str,
+) -> set[str]:
+    raw = locked_versions.get(package)
+    if raw is None:
+        return set()
+    if isinstance(raw, str):
+        return {raw}
+    return {v for v in raw if isinstance(v, str)}
 
 
 def parse_expectation(spec: str) -> tuple[str, str]:
@@ -65,9 +75,6 @@ def get_installed_version(package: str) -> str | None:
 
 def _resolve_expectations(expected: Sequence[str] | None) -> dict[str, str]:
     resolved: dict[str, str] = {}
-    for spec in DEFAULT_EXPECTATIONS:
-        pkg, ver = parse_expectation(spec)
-        resolved[pkg] = ver
     for spec in expected or ():
         pkg, ver = parse_expectation(spec)
         resolved[pkg] = ver
@@ -75,7 +82,7 @@ def _resolve_expectations(expected: Sequence[str] | None) -> dict[str, str]:
 
 
 def check_worker_environment(
-    locked_versions: Mapping[str, str],
+    locked_versions: Mapping[str, str | Iterable[str]],
     installed_versions: Mapping[str, str | None] | Callable[[str], str | None] | None = None,
     *,
     expected: Sequence[str] | None = None,
@@ -96,18 +103,19 @@ def check_worker_environment(
     errors: list[str] = []
 
     for pkg in key_packages:
-        locked_ver = locked_versions.get(pkg)
-        if locked_ver is None:
+        locked_set = _get_locked_set(locked_versions, pkg)
+        if not locked_set:
             errors.append(f"Required package {pkg!r} is not present in uv.lock")
             continue
+        locked_display = ", ".join(sorted(locked_set))
         installed_ver = lookup(pkg)
         if installed_ver is None:
             errors.append(
-                f"Required package {pkg!r} is not installed (expected locked version {locked_ver})"
+                f"Required package {pkg!r} is not installed (expected locked version {locked_display})"
             )
-        elif installed_ver != locked_ver:
+        elif installed_ver not in locked_set:
             errors.append(
-                f"Version mismatch for {pkg!r}: installed {installed_ver}, locked {locked_ver}"
+                f"Version mismatch for {pkg!r}: installed {installed_ver}, locked {locked_display}"
             )
 
     try:
@@ -117,10 +125,11 @@ def check_worker_environment(
         expectations = {}
 
     for pkg, expected_ver in expectations.items():
-        locked_ver = locked_versions.get(pkg)
-        if locked_ver != expected_ver:
+        locked_set = _get_locked_set(locked_versions, pkg)
+        if expected_ver not in locked_set:
+            locked_display = ", ".join(sorted(locked_set)) if locked_set else "<missing>"
             errors.append(
-                f"Locked version mismatch for {pkg!r}: uv.lock has {locked_ver!r}, expected {expected_ver!r}"
+                f"Locked version mismatch for {pkg!r}: uv.lock has {locked_display}, expected {expected_ver!r}"
             )
         installed_ver = lookup(pkg)
         if installed_ver != expected_ver:
@@ -181,7 +190,10 @@ def main(
             print(f"ERROR: {err}", file=sys.stderr)
         return 1
 
-    summary = ", ".join(f"{pkg}=={locked_versions[pkg]}" for pkg in KEY_PACKAGES)
+    summary = ", ".join(
+        f"{pkg}=={'/'.join(sorted(_get_locked_set(locked_versions, pkg)))}"
+        for pkg in KEY_PACKAGES
+    )
     print(f"Worker environment matches uv.lock ({summary}).")
     return 0
 
