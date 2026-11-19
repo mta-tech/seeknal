@@ -10,6 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - Per-request LLM model timeout (`model_timeout_seconds` / `SEEKNAL_ASK_MODEL_TIMEOUT_SECONDS`, default `120`s, `0` disables) and bounded timeout retries (`model_timeout_retries` / `SEEKNAL_ASK_MODEL_TIMEOUT_RETRIES`, default `1`, clamped `0..3`) in Seeknal Ask, raising `ModelRequestTimeoutError` on final timeout.
 
+### Fixed
+- Fall through blank or invalid model timeout environment variables to `seeknal_agent.yml`, preserve task cancellation during timeout cleanup, avoid deprecated `StreamedResponse.usage()` calls, and keep streamed model retry open/close lifecycles in the same task.
+
 ## [2.11.1] - 2026-08-28
 
 ### Changed

@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import AsyncGenerator, AsyncIterator
+import warnings
+from collections.abc import AsyncGenerator, AsyncIterator, Sequence
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -18,6 +21,7 @@ from pydantic_ai.messages import (
     ModelResponse,
     ModelResponseStreamEvent,
     PartDeltaEvent,
+    PartStartEvent,
     TextPart,
     TextPartDelta,
     UserPromptPart,
@@ -590,3 +594,347 @@ def test_create_agent_wires_timeout_wrapper_when_positive_and_string_when_zero(
     (tmp_path / "seeknal_agent.yml").write_text("model_timeout_seconds: 0\n")
     passed_zero = _run_create_agent(tmp_path)
     assert passed_zero == "test:model"
+
+
+class _ContextVarStreamModel(Model):
+    """Fake Model that sets/resets a ContextVar in request_stream enter/exit and records tasks."""
+
+    def __init__(
+        self,
+        *,
+        stall_attempts: set[int],
+        chunks: Sequence[str] = ("second ", "attempt ", "answer"),
+        model_name: str = "gemini-2.5-pro",
+        system: str = "google-gla",
+    ) -> None:
+        super().__init__(
+            profile=ModelProfile(
+                supports_json_schema_output=True,
+                supports_json_object_output=True,
+            ),
+        )
+        self._stall_attempts = set(stall_attempts)
+        self._chunks = tuple(chunks)
+        self._model_name = model_name
+        self._system = system
+        self._ctx_var: ContextVar[str] = ContextVar(
+            "stream_attempt_ctx", default="unset"
+        )
+        self.stream_open_calls = 0
+        self.stream_exit_calls = 0
+        self.enter_tasks: list[asyncio.Task[Any] | None] = []
+        self.exit_tasks: list[asyncio.Task[Any] | None] = []
+
+        async def _stream_fn(_messages, _info: AgentInfo) -> AsyncIterator[str]:
+            for chunk in self._chunks:
+                yield chunk
+
+        self._delegate = FunctionModel(
+            stream_function=_stream_fn, model_name=model_name
+        )
+
+    @property
+    def model_name(self) -> str:
+        return self._model_name
+
+    @property
+    def system(self) -> str:
+        return self._system
+
+    async def request(
+        self,
+        messages: list[ModelMessage],
+        model_settings: ModelSettings | None,
+        model_request_parameters: ModelRequestParameters,
+    ) -> ModelResponse:
+        return ModelResponse(parts=[TextPart(content="".join(self._chunks))])
+
+    @asynccontextmanager
+    async def request_stream(
+        self,
+        messages: list[ModelMessage],
+        model_settings: ModelSettings | None,
+        model_request_parameters: ModelRequestParameters,
+        run_context=None,
+    ) -> AsyncGenerator[StreamedResponse]:
+        self.stream_open_calls += 1
+        call_num = self.stream_open_calls
+        self.enter_tasks.append(asyncio.current_task())
+        token = self._ctx_var.set(f"attempt-{call_num}")
+        try:
+            if call_num in self._stall_attempts:
+                async def _stall_before_first_event():
+                    await asyncio.Event().wait()
+                    if False:
+                        yield  # pragma: no cover
+
+                yield _FakeStreamedResponse(
+                    model_request_parameters=model_request_parameters,
+                    events_fn=_stall_before_first_event,
+                    model_name=self._model_name,
+                )
+            else:
+                async with self._delegate.request_stream(
+                    messages,
+                    model_settings,
+                    model_request_parameters,
+                    run_context,
+                ) as inner_resp:
+                    yield inner_resp
+        finally:
+            self._ctx_var.reset(token)
+            self.exit_tasks.append(asyncio.current_task())
+            self.stream_exit_calls += 1
+
+
+def test_cancel_during_stalled_request_propagates_without_retry(caplog):
+    """Cancelling a stalled non-streaming request() with retries > 0 raises CancelledError after one call."""
+
+    async def _run():
+        inner = _FakeModel(model_name="gemini-2.5-pro", system="google-gla")
+        wrapper = TimeoutModel(inner, timeout_seconds=0.5, max_retries=2)
+
+        task = asyncio.create_task(
+            wrapper.request(_sample_messages(), None, ModelRequestParameters())
+        )
+        await asyncio.sleep(0.05)
+        task.cancel()
+
+        with caplog.at_level("WARNING"):
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+        assert inner.request_calls == 1
+        warnings_logged = [r for r in caplog.records if r.levelname == "WARNING"]
+        assert warnings_logged == []
+
+    asyncio.run(_run())
+
+
+def test_cancel_task_consuming_stalled_stream_propagates_and_exits_once(caplog):
+    """Cancelling the task consuming a stalled stream raises CancelledError with 1 open, 1 exit, and no retry."""
+
+    async def _stall_events(_call_num: int):
+        await asyncio.Event().wait()
+        if False:
+            yield  # pragma: no cover
+
+    async def _run():
+        inner = _FakeModel(stream_events_fn=_stall_events)
+        wrapper = TimeoutModel(inner, timeout_seconds=0.5, max_retries=2)
+
+        async def _consume():
+            async with wrapper.request_stream(
+                _sample_messages(), None, ModelRequestParameters()
+            ) as stream:
+                async for _ in stream:
+                    pass
+
+        with caplog.at_level("WARNING"):
+            task = asyncio.create_task(_consume())
+            await asyncio.sleep(0.05)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+        assert inner.stream_open_calls == 1
+        assert inner.stream_exit_calls == 1
+        warnings_logged = [r for r in caplog.records if r.levelname == "WARNING"]
+        assert warnings_logged == []
+
+    asyncio.run(_run())
+
+
+def test_cancel_task_consuming_mid_stream_stall_propagates_and_exits_once(caplog):
+    """Cancelling a task consuming a stream that stalls after the first event raises CancelledError cleanly."""
+
+    async def _one_then_stall(_call_num: int):
+        yield PartDeltaEvent(index=0, delta=TextPartDelta(content_delta="first"))
+        await asyncio.Event().wait()
+
+    async def _run():
+        inner = _FakeModel(stream_events_fn=_one_then_stall)
+        wrapper = TimeoutModel(inner, timeout_seconds=0.5, max_retries=2)
+        received: list[ModelResponseStreamEvent] = []
+
+        async def _consume():
+            async with wrapper.request_stream(
+                _sample_messages(), None, ModelRequestParameters()
+            ) as stream:
+                async for ev in stream:
+                    received.append(ev)
+
+        with caplog.at_level("WARNING"):
+            task = asyncio.create_task(_consume())
+            await asyncio.sleep(0.05)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+        assert len(received) == 1
+        assert inner.stream_open_calls == 1
+        assert inner.stream_exit_calls == 1
+        warnings_logged = [r for r in caplog.records if r.levelname == "WARNING"]
+        assert warnings_logged == []
+
+    asyncio.run(_run())
+
+
+def test_streamed_agent_call_emits_no_deprecation_warning_and_preserves_usage():
+    """Full streamed agent calls through TimeoutModel emit no deprecation warnings and report identical usage."""
+
+    async def _stream_chunks(_messages, _info: AgentInfo) -> AsyncIterator[str]:
+        for chunk in ("alpha ", "beta ", "gamma"):
+            yield chunk
+
+    async def _run():
+        raw_model = FunctionModel(
+            stream_function=_stream_chunks, model_name="usage-test-model"
+        )
+        raw_agent = Agent(raw_model)
+        async with raw_agent.run_stream("count my tokens") as raw_res:
+            raw_output = await raw_res.get_output()
+            raw_usage = raw_res.usage
+
+        wrapped_model = TimeoutModel(
+            FunctionModel(
+                stream_function=_stream_chunks, model_name="usage-test-model"
+            ),
+            timeout_seconds=0.5,
+            max_retries=1,
+        )
+        wrapped_agent = Agent(wrapped_model)
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            async with wrapped_agent.run_stream("count my tokens") as wrapped_res:
+                wrapped_output = await wrapped_res.get_output()
+                wrapped_usage = wrapped_res.usage
+
+        assert wrapped_output == raw_output == "alpha beta gamma"
+        assert wrapped_usage == raw_usage
+        assert wrapped_usage.total_tokens == raw_usage.total_tokens
+        assert wrapped_usage.input_tokens == raw_usage.input_tokens
+        assert wrapped_usage.output_tokens == raw_usage.output_tokens
+
+    asyncio.run(_run())
+
+
+def test_same_task_stream_lifecycle_on_first_event_retry_with_agent_iter_and_run_stream(
+    caplog,
+):
+    """Retrying a stream stalled before its first event enters and exits each inner CM in the same task."""
+
+    async def _run():
+        # 1. Drive through agent.iter + node.stream (the path seeknal/ask/streaming.py uses)
+        iter_model = _ContextVarStreamModel(
+            stall_attempts={1},
+            chunks=("recovered ", "via ", "iter"),
+        )
+        iter_wrapper = TimeoutModel(iter_model, timeout_seconds=0.2, max_retries=1)
+        iter_agent = Agent(iter_wrapper)
+        collected_chunks: list[str] = []
+
+        with caplog.at_level("WARNING"):
+            async with iter_agent.iter("hello") as run:
+                async for node in run:
+                    if Agent.is_model_request_node(node):
+                        async with node.stream(run.ctx) as request_stream:
+                            async for event in request_stream:
+                                if isinstance(event, PartStartEvent) and isinstance(
+                                    event.part, TextPart
+                                ):
+                                    if event.part.content:
+                                        collected_chunks.append(event.part.content)
+                                elif isinstance(
+                                    event, PartDeltaEvent
+                                ) and isinstance(event.delta, TextPartDelta):
+                                    collected_chunks.append(
+                                        event.delta.content_delta
+                                    )
+
+        assert "".join(collected_chunks) == "recovered via iter"
+        assert run.result is not None
+        assert run.result.output == "recovered via iter"
+        assert iter_model.stream_open_calls == 2
+        assert iter_model.stream_exit_calls == 2
+        assert len(iter_model.enter_tasks) == 2
+        assert len(iter_model.exit_tasks) == 2
+        for enter_t, exit_t in zip(iter_model.enter_tasks, iter_model.exit_tasks):
+            assert enter_t is not None
+            assert enter_t is exit_t
+
+        # 2. Drive through agent.run_stream
+        run_stream_model = _ContextVarStreamModel(
+            stall_attempts={1},
+            chunks=("recovered ", "via ", "run_stream"),
+        )
+        run_stream_wrapper = TimeoutModel(
+            run_stream_model, timeout_seconds=0.2, max_retries=1
+        )
+        run_stream_agent = Agent(run_stream_wrapper)
+
+        async with run_stream_agent.run_stream("hello") as result:
+            output = await result.get_output()
+
+        assert output == "recovered via run_stream"
+        assert run_stream_model.stream_open_calls == 2
+        assert run_stream_model.stream_exit_calls == 2
+        assert len(run_stream_model.enter_tasks) == 2
+        assert len(run_stream_model.exit_tasks) == 2
+        for enter_t, exit_t in zip(
+            run_stream_model.enter_tasks, run_stream_model.exit_tasks
+        ):
+            assert enter_t is not None
+            assert enter_t is exit_t
+
+    asyncio.run(_run())
+
+
+def test_same_task_stream_lifecycle_when_all_first_event_attempts_exhausted():
+    """When all attempts stall before the first event, ModelRequestTimeoutError is raised and every CM exits in its enter task."""
+
+    async def _run():
+        model = _ContextVarStreamModel(stall_attempts={1, 2})
+        wrapper = TimeoutModel(model, timeout_seconds=0.2, max_retries=1)
+        agent = Agent(wrapper)
+
+        with pytest.raises(ModelRequestTimeoutError) as exc_info:
+            async with agent.run_stream("hello") as result:
+                await result.get_output()
+
+        assert exc_info.value.attempts == 2
+        assert model.stream_open_calls == 2
+        assert model.stream_exit_calls == 2
+        assert len(model.enter_tasks) == 2
+        assert len(model.exit_tasks) == 2
+        for enter_t, exit_t in zip(model.enter_tasks, model.exit_tasks):
+            assert enter_t is not None
+            assert enter_t is exit_t
+
+    asyncio.run(_run())
+
+
+def test_empty_stream_yields_no_events_and_exits_cleanly():
+    """An empty stream (StopAsyncIteration before any event) works and yields no events."""
+
+    async def _empty_events(_call_num: int):
+        if False:
+            yield  # pragma: no cover
+
+    async def _run():
+        inner = _FakeModel(stream_events_fn=_empty_events)
+        wrapper = TimeoutModel(inner, timeout_seconds=0.2, max_retries=1)
+
+        events: list[ModelResponseStreamEvent] = []
+        async with wrapper.request_stream(
+            _sample_messages(), None, ModelRequestParameters()
+        ) as stream:
+            async for ev in stream:
+                events.append(ev)
+
+        assert events == []
+        assert inner.stream_open_calls == 1
+        assert inner.stream_exit_calls == 1
+
+    asyncio.run(_run())

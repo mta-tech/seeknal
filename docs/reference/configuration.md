@@ -455,10 +455,13 @@ Performance and safety-related fields:
 
 `model_timeout_seconds` and `model_timeout_retries` can be overridden at runtime
 via `SEEKNAL_ASK_MODEL_TIMEOUT_SECONDS` and `SEEKNAL_ASK_MODEL_TIMEOUT_RETRIES`,
-which take precedence over `seeknal_agent.yml`. Setting the timeout to `0`
-disables the model deadline and restores unbounded requests; negative, boolean,
-non-finite, or unparseable values fall back to the defaults (`120` seconds and
-`1` retry, with retries clamped to `0..3`). A timed-out model request is retried
+which take precedence over `seeknal_agent.yml` when set to a valid value; blank,
+whitespace-only, or invalid environment values are ignored and fall through to
+`seeknal_agent.yml` (and then to the defaults if the YAML value is also unset or
+invalid). Setting the timeout to `0` disables the model deadline and restores
+unbounded requests; negative, boolean, non-finite, or unparseable values are
+treated as invalid (with defaults `120` seconds and `1` retry, and retries
+clamped to `0..3`). A timed-out model request is retried
 only when no part of the response has reached the caller yet (always for
 non-streaming `request()`, and for `request_stream()` only before any stream
 event is yielded); once streaming has begun, the timeout acts as a per-event

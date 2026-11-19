@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
+from dataclasses import replace
 from datetime import datetime, timezone
 from typing import Any
 
@@ -68,12 +69,12 @@ async def _cleanup_unentered_cm(cm: Any, exc: BaseException) -> None:
     gen = getattr(cm, "gen", None)
     if gen is not None:
         if getattr(gen, "ag_frame", None) is not None:
-            with suppress(BaseException):
+            with suppress(Exception):
                 await gen.aclose()
         return
     aexit = getattr(cm, "__aexit__", None)
     if aexit is not None:
-        with suppress(BaseException):
+        with suppress(Exception):
             await aexit(type(exc), exc, exc.__traceback__)
 
 
@@ -84,16 +85,18 @@ class _TimeoutStreamedResponse(StreamedResponse):
         self,
         inner: StreamedResponse | Any,
         model_wrapper: TimeoutModel,
-        get_attempt: Callable[[], int],
-        total_attempts: int,
-        reopen_stream: Callable[[], Awaitable[StreamedResponse | Any]],
+        attempt: int = 1,
+        inner_iterator: AsyncIterator[ModelResponseStreamEvent] | None = None,
+        first_event: ModelResponseStreamEvent | None = None,
+        has_first_event: bool = False,
     ) -> None:
         self._inner = inner
         self._model_wrapper = model_wrapper
-        self._get_attempt = get_attempt
-        self._total_attempts = total_attempts
-        self._reopen_stream = reopen_stream
-        self._yielded_any_event = False
+        self._attempt = attempt
+        self._inner_iterator = inner_iterator
+        self._first_event = first_event
+        self._has_pending_first_event = has_first_event
+        self._stream_empty = not has_first_event and inner_iterator is not None
         self._timed_iterator: AsyncIterator[ModelResponseStreamEvent] | None = None
 
     @property
@@ -148,12 +151,15 @@ class _TimeoutStreamedResponse(StreamedResponse):
 
     @property
     def _usage(self) -> RequestUsage:
+        inner_usage = getattr(self._inner, "_usage", None)
+        if isinstance(inner_usage, RequestUsage):
+            return inner_usage
         usage_attr = getattr(self._inner, "usage", None)
+        if isinstance(usage_attr, RequestUsage):
+            return usage_attr
         if callable(usage_attr):
             return usage_attr()
-        if usage_attr is not None:
-            return usage_attr
-        return getattr(self._inner, "_usage", RequestUsage())
+        return RequestUsage()
 
     def __aiter__(self) -> AsyncIterator[ModelResponseStreamEvent]:
         if self._timed_iterator is None:
@@ -165,8 +171,21 @@ class _TimeoutStreamedResponse(StreamedResponse):
             yield event
 
     async def _iter_events(self) -> AsyncIterator[ModelResponseStreamEvent]:
-        it = self._inner.__aiter__()
+        if self._stream_empty:
+            return
+        it = (
+            self._inner_iterator
+            if self._inner_iterator is not None
+            else self._inner.__aiter__()
+        )
         try:
+            if self._has_pending_first_event:
+                self._has_pending_first_event = False
+                first_event = self._first_event
+                self._first_event = None
+                assert first_event is not None
+                yield first_event
+
             while True:
                 try:
                     async with asyncio.timeout(
@@ -179,34 +198,24 @@ class _TimeoutStreamedResponse(StreamedResponse):
                     if not deadline.expired():
                         raise
                     if hasattr(it, "aclose"):
-                        with suppress(BaseException):
+                        with suppress(Exception):
                             await it.aclose()
-                    current_attempt = self._get_attempt()
-                    if (
-                        not self._yielded_any_event
-                        and current_attempt < self._total_attempts
-                    ):
-                        self._model_wrapper._log_retry(
-                            current_attempt,
-                            self._total_attempts,
-                        )
-                        self._inner = await self._reopen_stream()
-                        it = self._inner.__aiter__()
-                        continue
                     raise ModelRequestTimeoutError(
                         self._model_wrapper._resolve_model_id(),
                         self._model_wrapper.timeout_seconds,
-                        current_attempt,
+                        self._attempt,
                     ) from exc
-                self._yielded_any_event = True
                 yield event
         finally:
             if hasattr(it, "aclose"):
-                with suppress(BaseException):
+                with suppress(Exception):
                     await it.aclose()
 
     def get(self) -> ModelResponse:
-        return self._inner.get()
+        response = self._inner.get()
+        if self._has_pending_first_event and isinstance(response, ModelResponse):
+            return replace(response, parts=[])
+        return response
 
     async def cancel(self) -> None:
         cancel_fn = getattr(self._inner, "cancel", None)
@@ -362,17 +371,36 @@ class TimeoutModel(WrapperModel):
         async with AsyncExitStack() as stack:
             attempt = 0
             inner_stream: StreamedResponse | None = None
+            inner_iterator: AsyncIterator[ModelResponseStreamEvent] | None = None
+            first_event: ModelResponseStreamEvent | None = None
+            has_first_event = False
+
             while attempt < total_attempts:
                 attempt += 1
                 cm = inner.request_stream(
                     messages, model_settings, model_request_parameters, run_context
                 )
+                entered = False
+                it: AsyncIterator[ModelResponseStreamEvent] | None = None
                 try:
                     async with asyncio.timeout(self.timeout_seconds) as deadline:
                         inner_stream = await stack.enter_async_context(cm)
+                        entered = True
+                        it = inner_stream.__aiter__()
+                        try:
+                            first_event = await anext(it)
+                            has_first_event = True
+                        except StopAsyncIteration:
+                            first_event = None
+                            has_first_event = False
+                    inner_iterator = it
                     break
                 except TimeoutError as exc:
-                    await _cleanup_unentered_cm(cm, exc)
+                    if it is not None and hasattr(it, "aclose"):
+                        with suppress(Exception):
+                            await it.aclose()
+                    if not entered:
+                        await _cleanup_unentered_cm(cm, exc)
                     await stack.aclose()
                     if not deadline.expired():
                         raise
@@ -384,51 +412,33 @@ class TimeoutModel(WrapperModel):
                         self.timeout_seconds,
                         total_attempts,
                     ) from exc
+                except BaseException as exc:
+                    if it is not None and hasattr(it, "aclose"):
+                        with suppress(Exception):
+                            await it.aclose()
+                    if not entered:
+                        await _cleanup_unentered_cm(cm, exc)
+                    await stack.aclose()
+                    raise
 
             assert inner_stream is not None
+            assert inner_iterator is not None
 
-            async def _reopen_stream() -> StreamedResponse:
-                nonlocal attempt
-                while attempt < total_attempts:
-                    attempt += 1
-                    await stack.aclose()
-                    cm = inner.request_stream(
-                        messages,
-                        model_settings,
-                        model_request_parameters,
-                        run_context,
-                    )
-                    try:
-                        async with asyncio.timeout(
-                            self.timeout_seconds
-                        ) as deadline:
-                            return await stack.enter_async_context(cm)
-                    except TimeoutError as exc:
-                        await _cleanup_unentered_cm(cm, exc)
-                        await stack.aclose()
-                        if not deadline.expired():
-                            raise
-                        if attempt < total_attempts:
-                            self._log_retry(attempt, total_attempts)
-                            continue
-                        raise ModelRequestTimeoutError(
-                            self._resolve_model_id(),
-                            self.timeout_seconds,
-                            total_attempts,
-                        ) from exc
-                raise ModelRequestTimeoutError(
-                    self._resolve_model_id(),
-                    self.timeout_seconds,
-                    attempt,
-                )
-
-            yield _TimeoutStreamedResponse(
+            proxy = _TimeoutStreamedResponse(
                 inner=inner_stream,
                 model_wrapper=self,
-                get_attempt=lambda: attempt,
-                total_attempts=total_attempts,
-                reopen_stream=_reopen_stream,
+                attempt=attempt,
+                inner_iterator=inner_iterator,
+                first_event=first_event,
+                has_first_event=has_first_event,
             )
+            try:
+                yield proxy
+            finally:
+                proxy._has_pending_first_event = False
+                if hasattr(inner_iterator, "aclose"):
+                    with suppress(Exception):
+                        await inner_iterator.aclose()
 
     def __getattr__(self, item: str) -> Any:
         if item in {"_wrapped", "_model_spec", "wrapped"}:

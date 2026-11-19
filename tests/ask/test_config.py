@@ -177,15 +177,26 @@ def test_model_timeout_seconds_default_yaml_env_and_invalid(monkeypatch):
     assert get_model_timeout_seconds({"model_timeout_seconds": 0.25}) == 0.25
     assert get_model_timeout_seconds({"model_timeout_seconds": "12.5"}) == 12.5
 
-    # Env overrides YAML
+    # Valid env overrides YAML (including "0")
     monkeypatch.setenv("SEEKNAL_ASK_MODEL_TIMEOUT_SECONDS", "30")
     assert get_model_timeout_seconds({"model_timeout_seconds": 45}) == 30
+    assert get_model_timeout_seconds({"model_timeout_seconds": 0}) == 30
+    assert get_model_timeout_seconds({}) == 30
     monkeypatch.setenv("SEEKNAL_ASK_MODEL_TIMEOUT_SECONDS", "0")
     assert get_model_timeout_seconds({"model_timeout_seconds": 45}) == 0
+    assert get_model_timeout_seconds({}) == 0
     monkeypatch.delenv("SEEKNAL_ASK_MODEL_TIMEOUT_SECONDS")
 
-    # Invalid values fall back to default (120)
-    for bad in (-1, -0.1, True, False, "abc", "", float("inf"), float("-inf"), float("nan"), "inf", "nan"):
+    # Blank, whitespace-only, and invalid env values fall through to YAML, then default
+    for bad_env in ("", "   ", "\t\n", "abc", "-1", "-0.5", "inf", "-inf", "nan"):
+        monkeypatch.setenv("SEEKNAL_ASK_MODEL_TIMEOUT_SECONDS", bad_env)
+        assert get_model_timeout_seconds({"model_timeout_seconds": 0}) == 0
+        assert get_model_timeout_seconds({"model_timeout_seconds": 45}) == 45
+        assert get_model_timeout_seconds({}) == 120
+    monkeypatch.delenv("SEEKNAL_ASK_MODEL_TIMEOUT_SECONDS", raising=False)
+
+    # Invalid YAML values fall back to default (120)
+    for bad in (-1, -0.1, True, False, "abc", "", "   ", float("inf"), float("-inf"), float("nan"), "inf", "nan"):
         assert get_model_timeout_seconds({"model_timeout_seconds": bad}) == 120
 
 
@@ -198,15 +209,26 @@ def test_model_timeout_retries_default_yaml_env_clamp_and_invalid(monkeypatch):
     assert get_model_timeout_retries({"model_timeout_retries": 3}) == 3
     assert get_model_timeout_retries({"model_timeout_retries": 10}) == 3
 
-    # Env overrides YAML and is clamped
+    # Valid env overrides YAML and is clamped
     monkeypatch.setenv("SEEKNAL_ASK_MODEL_TIMEOUT_RETRIES", "0")
     assert get_model_timeout_retries({"model_timeout_retries": 2}) == 0
+    assert get_model_timeout_retries({}) == 0
+    monkeypatch.setenv("SEEKNAL_ASK_MODEL_TIMEOUT_RETRIES", "2")
+    assert get_model_timeout_retries({"model_timeout_retries": 0}) == 2
     monkeypatch.setenv("SEEKNAL_ASK_MODEL_TIMEOUT_RETRIES", "7")
     assert get_model_timeout_retries({"model_timeout_retries": 0}) == 3
     monkeypatch.delenv("SEEKNAL_ASK_MODEL_TIMEOUT_RETRIES")
 
-    # Invalid values fall back to default (1)
-    for bad in (-1, "-3", True, False, "abc", 1.5, float("inf"), float("nan")):
+    # Blank, whitespace-only, and invalid env values fall through to YAML, then default
+    for bad_env in ("", "   ", "\t\n", "abc", "-1", "-3", "1.5", "inf", "-inf", "nan"):
+        monkeypatch.setenv("SEEKNAL_ASK_MODEL_TIMEOUT_RETRIES", bad_env)
+        assert get_model_timeout_retries({"model_timeout_retries": 0}) == 0
+        assert get_model_timeout_retries({"model_timeout_retries": 2}) == 2
+        assert get_model_timeout_retries({}) == 1
+    monkeypatch.delenv("SEEKNAL_ASK_MODEL_TIMEOUT_RETRIES", raising=False)
+
+    # Invalid YAML values fall back to default (1)
+    for bad in (-1, "-3", True, False, "abc", "", "   ", 1.5, float("inf"), float("nan")):
         assert get_model_timeout_retries({"model_timeout_retries": bad}) == 1
 
 def test_agent_harness_defaults_preserve_current_ask_behavior():

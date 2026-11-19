@@ -249,48 +249,92 @@ def get_sql_timeout_seconds(config: dict[str, Any]) -> int:
         return _DEFAULT_SQL_TIMEOUT_SECONDS
 
 
-def get_model_timeout_seconds(config: dict[str, Any]) -> int | float:
-    """Return the per-request LLM model timeout in seconds, or the default (120).
-
-    Precedence:
-    1. ``SEEKNAL_ASK_MODEL_TIMEOUT_SECONDS`` environment variable
-    2. Top-level ``model_timeout_seconds`` in ``seeknal_agent.yml``
-    3. Default ``120``
-
-    Set ``0`` to disable the timeout (unbounded). Positive ints, finite
-    positive floats, and numeric strings are accepted; negative, non-finite,
-    boolean, or unparseable values fall back to the default.
-    """
-    env_value = os.environ.get("SEEKNAL_ASK_MODEL_TIMEOUT_SECONDS")
-    value = (
-        env_value
-        if env_value is not None
-        else (
-            config.get("model_timeout_seconds")
-            if isinstance(config, dict)
-            else None
-        )
-    )
+def _parse_model_timeout_seconds(value: Any) -> int | float | None:
+    """Parse a model timeout value, returning ``None`` when missing or invalid."""
     if value is None or isinstance(value, bool):
-        return _DEFAULT_MODEL_TIMEOUT_SECONDS
+        return None
     if isinstance(value, int):
-        return value if value >= 0 else _DEFAULT_MODEL_TIMEOUT_SECONDS
+        return value if value >= 0 else None
     if isinstance(value, float):
         if not math.isfinite(value) or value < 0:
-            return _DEFAULT_MODEL_TIMEOUT_SECONDS
+            return None
         if value == 0:
             return 0
         return int(value) if value.is_integer() else value
     if isinstance(value, str):
+        stripped = value.strip()
+        if not stripped:
+            return None
         try:
-            parsed = float(value.strip())
+            parsed = float(stripped)
         except (TypeError, ValueError, OverflowError):
-            return _DEFAULT_MODEL_TIMEOUT_SECONDS
+            return None
         if not math.isfinite(parsed) or parsed < 0:
-            return _DEFAULT_MODEL_TIMEOUT_SECONDS
+            return None
         if parsed == 0:
             return 0
         return int(parsed) if parsed.is_integer() else parsed
+    return None
+
+
+def _parse_model_timeout_retries(value: Any) -> int | None:
+    """Parse and clamp a model timeout retry count, returning ``None`` when invalid."""
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        parsed = value
+    elif isinstance(value, float):
+        if not math.isfinite(value) or not value.is_integer():
+            return None
+        parsed = int(value)
+    elif isinstance(value, str):
+        stripped = value.strip()
+        if not stripped:
+            return None
+        try:
+            parsed = int(stripped)
+        except (TypeError, ValueError, OverflowError):
+            try:
+                as_float = float(stripped)
+            except (TypeError, ValueError, OverflowError):
+                return None
+            if not math.isfinite(as_float) or not as_float.is_integer():
+                return None
+            parsed = int(as_float)
+    else:
+        return None
+
+    if parsed < 0:
+        return None
+    return max(0, min(parsed, _MAX_MODEL_TIMEOUT_RETRIES))
+
+
+def get_model_timeout_seconds(config: dict[str, Any]) -> int | float:
+    """Return the per-request LLM model timeout in seconds, or the default (120).
+
+    Precedence:
+    1. ``SEEKNAL_ASK_MODEL_TIMEOUT_SECONDS`` environment variable (when valid)
+    2. Top-level ``model_timeout_seconds`` in ``seeknal_agent.yml`` (when valid)
+    3. Default ``120``
+
+    Set ``0`` to disable the timeout (unbounded). Positive ints, finite
+    positive floats, and numeric strings are accepted; blank, negative,
+    non-finite, boolean, or unparseable values are ignored and fall through.
+    """
+    env_parsed = _parse_model_timeout_seconds(
+        os.environ.get("SEEKNAL_ASK_MODEL_TIMEOUT_SECONDS")
+    )
+    if env_parsed is not None:
+        return env_parsed
+
+    yaml_value = (
+        config.get("model_timeout_seconds")
+        if isinstance(config, dict)
+        else None
+    )
+    yaml_parsed = _parse_model_timeout_seconds(yaml_value)
+    if yaml_parsed is not None:
+        return yaml_parsed
     return _DEFAULT_MODEL_TIMEOUT_SECONDS
 
 
@@ -298,46 +342,25 @@ def get_model_timeout_retries(config: dict[str, Any]) -> int:
     """Return the bounded retry count for timed-out model requests (default 1, clamped 0..3).
 
     Precedence:
-    1. ``SEEKNAL_ASK_MODEL_TIMEOUT_RETRIES`` environment variable
-    2. Top-level ``model_timeout_retries`` in ``seeknal_agent.yml``
+    1. ``SEEKNAL_ASK_MODEL_TIMEOUT_RETRIES`` environment variable (when valid)
+    2. Top-level ``model_timeout_retries`` in ``seeknal_agent.yml`` (when valid)
     3. Default ``1``
     """
-    env_value = os.environ.get("SEEKNAL_ASK_MODEL_TIMEOUT_RETRIES")
-    value = (
-        env_value
-        if env_value is not None
-        else (
-            config.get("model_timeout_retries")
-            if isinstance(config, dict)
-            else None
-        )
+    env_parsed = _parse_model_timeout_retries(
+        os.environ.get("SEEKNAL_ASK_MODEL_TIMEOUT_RETRIES")
     )
-    if value is None or isinstance(value, bool):
-        return _DEFAULT_MODEL_TIMEOUT_RETRIES
-    if isinstance(value, int):
-        parsed = value
-    elif isinstance(value, float):
-        if not math.isfinite(value) or not value.is_integer():
-            return _DEFAULT_MODEL_TIMEOUT_RETRIES
-        parsed = int(value)
-    elif isinstance(value, str):
-        stripped = value.strip()
-        try:
-            parsed = int(stripped)
-        except (TypeError, ValueError, OverflowError):
-            try:
-                as_float = float(stripped)
-            except (TypeError, ValueError, OverflowError):
-                return _DEFAULT_MODEL_TIMEOUT_RETRIES
-            if not math.isfinite(as_float) or not as_float.is_integer():
-                return _DEFAULT_MODEL_TIMEOUT_RETRIES
-            parsed = int(as_float)
-    else:
-        return _DEFAULT_MODEL_TIMEOUT_RETRIES
+    if env_parsed is not None:
+        return env_parsed
 
-    if parsed < 0:
-        return _DEFAULT_MODEL_TIMEOUT_RETRIES
-    return max(0, min(parsed, _MAX_MODEL_TIMEOUT_RETRIES))
+    yaml_value = (
+        config.get("model_timeout_retries")
+        if isinstance(config, dict)
+        else None
+    )
+    yaml_parsed = _parse_model_timeout_retries(yaml_value)
+    if yaml_parsed is not None:
+        return yaml_parsed
+    return _DEFAULT_MODEL_TIMEOUT_RETRIES
 
 
 def get_discovery_cache_ttl_seconds(config: dict[str, Any]) -> int:
