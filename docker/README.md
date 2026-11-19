@@ -55,6 +55,8 @@ docker run --rm -p 8000:8000 seeknal-gateway:local --project /app/project --port
 
 ## Run worker locally
 
+The worker image pins the `uv` base image version and installs dependencies directly from `uv.lock` (including the `temporal` extra, without the libsql packages).
+
 ```bash
 docker run --rm \
   -v /path/to/seeknal-project:/app/project \

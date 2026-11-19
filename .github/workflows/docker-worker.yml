@@ -7,6 +7,7 @@ on:
       - 'docker/Dockerfile.worker'
       - 'src/**'
       - 'pyproject.toml'
+      - 'uv.lock'
       - 'README.md'
       - '.github/workflows/docker-worker.yml'
   push:
@@ -16,6 +17,7 @@ on:
       - 'docker/Dockerfile.worker'
       - 'src/**'
       - 'pyproject.toml'
+      - 'uv.lock'
       - 'README.md'
       - '.github/workflows/docker-worker.yml'
   workflow_dispatch:

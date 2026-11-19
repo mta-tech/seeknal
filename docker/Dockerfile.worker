@@ -9,7 +9,7 @@
 #     -e TEMPORAL_ADDRESS=host.docker.internal:7233 \
 #     seeknal-worker:local --project /app/project
 
-FROM ghcr.io/astral-sh/uv:python3.11-bookworm-slim AS runtime
+FROM ghcr.io/astral-sh/uv:0.9.18-python3.11-bookworm-slim AS runtime
 
 ENV PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
@@ -29,36 +29,25 @@ RUN apt-get update \
         libgomp1 \
     && rm -rf /var/lib/apt/lists/*
 
-COPY pyproject.toml README.md ./
+COPY pyproject.toml README.md uv.lock ./
 COPY src/ ./src/
 
-# Install Seeknal with Temporal support. Worker deployments primarily use
-# network databases, so the image intentionally skips libsql-only dependencies
-# that often require platform-specific Rust builds.
+# Install Seeknal with Temporal support from uv.lock. Worker deployments
+# primarily use network databases, so the image intentionally skips libsql-only
+# dependencies that often require platform-specific Rust builds.
 RUN <<'EOF'
 set -eux
+uv export --frozen --no-dev --extra temporal --no-emit-project \
+  --no-emit-package libsql-experimental --no-emit-package sqlalchemy-libsql \
+  -o /tmp/seeknal-worker-requirements.txt
+uv pip install --system -r /tmp/seeknal-worker-requirements.txt
 uv pip install --system --no-deps .
-python - <<'PY'
-import importlib.metadata
-import re
-
-deps = importlib.metadata.requires("seeknal") or []
-skip = {"libsql-experimental", "sqlalchemy-libsql"}
-lines = []
-for dep in deps:
-    requirement = dep.split(";")[0].strip()
-    name = re.split(r"[><=!~\[]", requirement)[0].strip().lower()
-    if not requirement or name in skip or "extra ==" in dep:
-        continue
-    lines.append(requirement)
-
-lines.extend(["temporalio>=1.9.0", "aiohttp>=3.9.0"])
-with open("/tmp/seeknal-worker-deps.txt", "w", encoding="utf-8") as fh:
-    fh.write("\n".join(lines) + "\n")
-PY
-uv pip install --system -r /tmp/seeknal-worker-deps.txt
 rm -rf /root/.cache /tmp/*
 EOF
+
+COPY docker/check_worker_env.py /tmp/check_worker_env.py
+RUN python /tmp/check_worker_env.py /opt/seeknal/uv.lock --expect pydantic-ai-slim==1.107.4 \
+    && rm -f /tmp/check_worker_env.py
 
 RUN mkdir -p /app/project
 WORKDIR /app/project
