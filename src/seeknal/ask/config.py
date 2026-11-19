@@ -212,6 +212,7 @@ def get_locale_instructions(config: dict[str, Any]) -> Optional[str]:
 _DEFAULT_REQUEST_LIMIT = 100
 _DEFAULT_SQL_TIMEOUT_SECONDS = 60
 _DEFAULT_MODEL_TIMEOUT_SECONDS = 120
+_MAX_MODEL_TIMEOUT_SECONDS = 86400
 _DEFAULT_MODEL_TIMEOUT_RETRIES = 1
 _MAX_MODEL_TIMEOUT_RETRIES = 3
 _DEFAULT_DISCOVERY_CACHE_TTL_SECONDS = 300
@@ -254,9 +255,11 @@ def _parse_model_timeout_seconds(value: Any) -> int | float | None:
     if value is None or isinstance(value, bool):
         return None
     if isinstance(value, int):
-        return value if value >= 0 else None
+        if value < 0 or value > _MAX_MODEL_TIMEOUT_SECONDS:
+            return None
+        return value
     if isinstance(value, float):
-        if not math.isfinite(value) or value < 0:
+        if not math.isfinite(value) or value < 0 or value > _MAX_MODEL_TIMEOUT_SECONDS:
             return None
         if value == 0:
             return 0
@@ -269,7 +272,7 @@ def _parse_model_timeout_seconds(value: Any) -> int | float | None:
             parsed = float(stripped)
         except (TypeError, ValueError, OverflowError):
             return None
-        if not math.isfinite(parsed) or parsed < 0:
+        if not math.isfinite(parsed) or parsed < 0 or parsed > _MAX_MODEL_TIMEOUT_SECONDS:
             return None
         if parsed == 0:
             return 0

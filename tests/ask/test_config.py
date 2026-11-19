@@ -187,16 +187,43 @@ def test_model_timeout_seconds_default_yaml_env_and_invalid(monkeypatch):
     assert get_model_timeout_seconds({}) == 0
     monkeypatch.delenv("SEEKNAL_ASK_MODEL_TIMEOUT_SECONDS")
 
-    # Blank, whitespace-only, and invalid env values fall through to YAML, then default
-    for bad_env in ("", "   ", "\t\n", "abc", "-1", "-0.5", "inf", "-inf", "nan"):
+    # Blank, whitespace-only, and invalid env values (including overly large > 86400) fall through to YAML, then default
+    for bad_env in ("", "   ", "\t\n", "abc", "-1", "-0.5", "inf", "-inf", "nan", "86401", "1e10", "1e400"):
         monkeypatch.setenv("SEEKNAL_ASK_MODEL_TIMEOUT_SECONDS", bad_env)
         assert get_model_timeout_seconds({"model_timeout_seconds": 0}) == 0
         assert get_model_timeout_seconds({"model_timeout_seconds": 45}) == 45
         assert get_model_timeout_seconds({}) == 120
+    monkeypatch.setenv("SEEKNAL_ASK_MODEL_TIMEOUT_SECONDS", "86400")
+    assert get_model_timeout_seconds({"model_timeout_seconds": 45}) == 86400
     monkeypatch.delenv("SEEKNAL_ASK_MODEL_TIMEOUT_SECONDS", raising=False)
 
-    # Invalid YAML values fall back to default (120)
-    for bad in (-1, -0.1, True, False, "abc", "", "   ", float("inf"), float("-inf"), float("nan"), "inf", "nan"):
+    # Boundary 86400 is valid in YAML
+    assert get_model_timeout_seconds({"model_timeout_seconds": 86400}) == 86400
+    assert get_model_timeout_seconds({"model_timeout_seconds": 86400.0}) == 86400
+
+    # Invalid YAML values (including huge ints/floats > 86400) fall back to default (120)
+    for bad in (
+        -1,
+        -0.1,
+        True,
+        False,
+        "abc",
+        "",
+        "   ",
+        float("inf"),
+        float("-inf"),
+        float("nan"),
+        "inf",
+        "nan",
+        86401,
+        86400.5,
+        10**9,
+        10**400,
+        1e12,
+        "86401",
+        "1e12",
+        "1e400",
+    ):
         assert get_model_timeout_seconds({"model_timeout_seconds": bad}) == 120
 
 
