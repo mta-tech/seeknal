@@ -690,6 +690,11 @@ async def _process_http_work_item(
     """
     import asyncio
 
+    from seeknal.ask.atlas_governed import (
+        AtlasBlockError,
+        parse_atlas_block,
+        redact_ask_session,
+    )
     from seeknal.ask.gateway.server import _run_agent_streaming
     from seeknal.ask.gateway.tenant import DEFAULT_TENANT
 
@@ -705,62 +710,97 @@ async def _process_http_work_item(
         work.get("resume_turns")
     )
 
+    atlas_ctx = None
+    atlas_parse_error: Optional[str] = None
+    raw_atlas = work.get("atlas")
+    if raw_atlas is not None:
+        try:
+            atlas_ctx = parse_atlas_block(raw_atlas)
+        except AtlasBlockError as exc:
+            atlas_parse_error = exc.safe_message
+
+    ask_secret = atlas_ctx.ask_session if atlas_ctx is not None else None
+
     typer.echo(f"[work={short_id} session={session_id}] start")
 
     answer = ""
     error: Optional[str] = None
     event_count = 0
 
+    def _sanitize_event(event: dict) -> dict:
+        if ask_secret is None:
+            return event
+        sanitized = dict(event)
+        if isinstance(sanitized.get("data"), str):
+            sanitized["data"] = redact_ask_session(sanitized["data"], ask_secret)
+        return sanitized
+
     async def post_event(event: dict) -> None:
         await client.post(
             f"{base_url}/internal/worker/work/{work_id}/event",
             headers=headers,
-            json=event,
+            json=_sanitize_event(event),
             timeout=15.0,
         )
 
     try:
-        try:
-            async for event in _run_agent_streaming(
-                project_path,
-                session_id,
-                question,
-                provider=worker_provider,
-                model=worker_model,
-                tenant_id=tenant_id,
-                resume_turns=resume_turns,
-                resume_turns_refused=resume_turns_refused,
-            ):
-                event_count += 1
-                if event.get("type") == "answer":
-                    answer = str(event.get("data") or "")
-                elif event.get("type") == "error":
-                    error = str(event.get("data") or "")
-                await post_event(event)
-        except asyncio.CancelledError:
-            error = error or "worker shutting down"
+        if atlas_parse_error is not None:
+            error = atlas_parse_error
             try:
                 await post_event({"type": "error", "data": error})
                 await post_event({"type": "done"})
             except Exception:  # noqa: BLE001
                 pass
-            raise
-        except Exception as exc:  # noqa: BLE001 - surface worker failures to gateway
-            error = str(exc)
+        else:
             try:
-                await post_event({"type": "error", "data": error})
-                await post_event({"type": "done"})
-            except Exception:  # noqa: BLE001
-                pass
+                stream_kwargs: dict = {
+                    "provider": worker_provider,
+                    "model": worker_model,
+                    "tenant_id": tenant_id,
+                    "resume_turns": resume_turns,
+                    "resume_turns_refused": resume_turns_refused,
+                }
+                if atlas_ctx is not None:
+                    stream_kwargs["atlas_context"] = atlas_ctx
+                async for event in _run_agent_streaming(
+                    project_path,
+                    session_id,
+                    question,
+                    **stream_kwargs,
+                ):
+                    safe_event = _sanitize_event(event)
+                    event_count += 1
+                    if safe_event.get("type") == "answer":
+                        answer = str(safe_event.get("data") or "")
+                    elif safe_event.get("type") == "error":
+                        error = str(safe_event.get("data") or "")
+                    await post_event(safe_event)
+            except asyncio.CancelledError:
+                error = error or "worker shutting down"
+                try:
+                    await post_event({"type": "error", "data": error})
+                    await post_event({"type": "done"})
+                except Exception:  # noqa: BLE001
+                    pass
+                raise
+            except Exception as exc:  # noqa: BLE001 - surface worker failures to gateway
+                error = redact_ask_session(str(exc), ask_secret)
+                try:
+                    await post_event({"type": "error", "data": error})
+                    await post_event({"type": "done"})
+                except Exception:  # noqa: BLE001
+                    pass
     finally:
+        safe_error = redact_ask_session(error, ask_secret) if error else error
+        safe_answer = redact_ask_session(answer, ask_secret) if ask_secret and answer else answer
         try:
             await client.post(
                 f"{base_url}/internal/worker/work/{work_id}/complete",
                 headers=headers,
                 json={
-                    "answer": answer,
+                    "answer": safe_answer,
                     "event_count": event_count,
-                    "error": error,
+                    "error": safe_error,
                 },
                 timeout=15.0,
             )

@@ -353,6 +353,8 @@ async def _run_agent_streaming(
     broadcaster: Any = None,
     resume_turns: list | None = None,
     resume_turns_refused: bool = False,
+    atlas_context: Any = None,
+    atlas_transport: Any = None,
 ):
     """Run agent and yield JSON event dicts as they occur.
 
@@ -378,12 +380,20 @@ async def _run_agent_streaming(
         lock_backend=lock_backend,
     ):
         try:
+            inner_kwargs: dict[str, Any] = {
+                "tenant_id": tenant_id,
+                "auto_approve": auto_approve,
+                "include_web": include_web,
+                "resume_turns": resume_turns,
+                "resume_turns_refused": resume_turns_refused,
+            }
+            if atlas_context is not None:
+                inner_kwargs["atlas_context"] = atlas_context
+            if atlas_transport is not None:
+                inner_kwargs["atlas_transport"] = atlas_transport
             async for event in _run_agent_inner(
                 project_path, session_id, question, provider, model,
-                tenant_id=tenant_id, auto_approve=auto_approve,
-                include_web=include_web,
-                resume_turns=resume_turns,
-                resume_turns_refused=resume_turns_refused,
+                **inner_kwargs,
             ):
                 if _is_cancelled(session_id, tenant_id=tenant_id):
                     cancel_event = {
@@ -406,7 +416,14 @@ async def _run_agent_streaming(
                 )
                 yield event
         except Exception as exc:
-            error_event = {"type": "error", "data": str(exc)}
+            err_msg = str(exc)
+            if atlas_context is not None:
+                from seeknal.ask.atlas_governed import redact_ask_session
+
+                err_msg = redact_ask_session(
+                    err_msg, getattr(atlas_context, "ask_session", None)
+                )
+            error_event = {"type": "error", "data": err_msg}
             await _publish_event_async(
                 session_id,
                 error_event,
@@ -442,6 +459,8 @@ async def _run_agent_inner(
     include_web: bool = False,
     resume_turns: list | None = None,
     resume_turns_refused: bool = False,
+    atlas_context: Any = None,
+    atlas_transport: Any = None,
 ):
     """Inner agent execution without locking or SSE publishing.
 
@@ -503,9 +522,19 @@ async def _run_agent_inner(
     elif resume_turns:
         message_history = _resume_turns_to_message_history(resume_turns)
 
+    create_kwargs: dict[str, Any] = {
+        "provider": provider,
+        "model": model,
+        "environment": "gateway",
+        "include_web": include_web,
+    }
+    if atlas_context is not None:
+        create_kwargs["atlas_context"] = atlas_context
+    if atlas_transport is not None:
+        create_kwargs["atlas_transport"] = atlas_transport
     agent, deps, _, _ = create_agent(
-        project_path, provider=provider, model=model,
-        environment="gateway", include_web=include_web,
+        project_path,
+        **create_kwargs,
     )
     from seeknal.ask.agents.tools._context import (
         build_verbatim_restate_response,
