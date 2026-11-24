@@ -112,6 +112,8 @@ class ToolContext:
     # second chart attempt in the same turn is refused rather than silently
     # overwriting the first. ``None`` means no chart is pending.
     pending_visualization: list[dict[str, Any]] | None = None
+    atlas_context: Any = field(default=None, repr=False)
+    atlas_transport: Any = field(default=None, repr=False)
     # M9: the dataset this turn exported as CSV, as
     # ``{"name": str, "columns": [...], "rows": [[...], ...]}``.
     #
