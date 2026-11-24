@@ -353,6 +353,8 @@ async def _run_agent_streaming(
     include_web: bool = False,
     lock_backend: Any = None,
     broadcaster: Any = None,
+    atlas_context: Any = None,
+    atlas_transport: Any = None,
 ):
     """Run agent and yield JSON event dicts as they occur.
 
@@ -402,10 +404,18 @@ async def _run_agent_streaming(
     ):
         try:
             try:
+                inner_kwargs: dict[str, Any] = {
+                    "tenant_id": tenant_id,
+                    "auto_approve": auto_approve,
+                    "include_web": include_web,
+                }
+                if atlas_context is not None:
+                    inner_kwargs["atlas_context"] = atlas_context
+                if atlas_transport is not None:
+                    inner_kwargs["atlas_transport"] = atlas_transport
                 inner = _run_agent_inner(
                     project_path, session_id, question, provider, model,
-                    tenant_id=tenant_id, auto_approve=auto_approve,
-                    include_web=include_web,
+                    **inner_kwargs,
                 )
                 consumer_exiting = False
                 try:
@@ -468,7 +478,14 @@ async def _run_agent_streaming(
                     session_id,
                     tenant_id,
                 )
-                error_event = {"type": "error", "data": str(exc)}
+                err_msg = str(exc)
+                if atlas_context is not None:
+                    from seeknal.ask.atlas_governed import redact_ask_session
+
+                    err_msg = redact_ask_session(
+                        err_msg, getattr(atlas_context, "ask_session", None)
+                    )
+                error_event = {"type": "error", "data": err_msg}
                 await _publish_event_async(
                     session_id,
                     error_event,
@@ -540,6 +557,8 @@ async def _run_agent_inner(
     tenant_id: str = DEFAULT_TENANT,
     auto_approve: bool = False,
     include_web: bool = False,
+    atlas_context: Any = None,
+    atlas_transport: Any = None,
 ):
     """Inner agent execution without locking or SSE publishing."""
     from pydantic_ai import Agent
@@ -565,9 +584,19 @@ async def _run_agent_inner(
 
     message_history = store.load_messages(session_id)
 
+    create_kwargs: dict[str, Any] = {
+        "provider": provider,
+        "model": model,
+        "environment": "gateway",
+        "include_web": include_web,
+    }
+    if atlas_context is not None:
+        create_kwargs["atlas_context"] = atlas_context
+    if atlas_transport is not None:
+        create_kwargs["atlas_transport"] = atlas_transport
     agent, deps, _, _ = create_agent(
-        project_path, provider=provider, model=model,
-        environment="gateway", include_web=include_web,
+        project_path,
+        **create_kwargs,
     )
     from seeknal.ask.agents.tools._context import (
         build_verbatim_restate_response,

@@ -543,6 +543,11 @@ async def _process_http_work_item(
     import asyncio
     import httpx
 
+    from seeknal.ask.atlas_governed import (
+        AtlasBlockError,
+        parse_atlas_block,
+        redact_ask_session,
+    )
     from seeknal.ask.gateway.server import _run_agent_streaming
     from seeknal.ask.gateway.tenant import DEFAULT_TENANT
 
@@ -551,6 +556,17 @@ async def _process_http_work_item(
     tenant_id = work.get("tenant_id") or DEFAULT_TENANT
     question = work["question"]
     short_id = work_id[:8]
+
+    atlas_ctx = None
+    atlas_parse_error: Optional[str] = None
+    raw_atlas = work.get("atlas")
+    if raw_atlas is not None:
+        try:
+            atlas_ctx = parse_atlas_block(raw_atlas)
+        except AtlasBlockError as exc:
+            atlas_parse_error = exc.safe_message
+
+    ask_secret = atlas_ctx.ask_session if atlas_ctx is not None else None
 
     typer.echo(f"[work={short_id} session={session_id}] start")
 
@@ -566,6 +582,14 @@ async def _process_http_work_item(
     terminal_sent = False
     cancelled = False
     delivery_degraded = False
+
+    def _sanitize_event(event: dict) -> dict:
+        if ask_secret is None:
+            return event
+        sanitized = dict(event)
+        if isinstance(sanitized.get("data"), str):
+            sanitized["data"] = redact_ask_session(sanitized["data"], ask_secret)
+        return sanitized
 
     async def _post_with_retry(
         url: str,
@@ -658,7 +682,7 @@ async def _process_http_work_item(
             return False
         delivered, _ = await _post_with_retry(
             f"{base_url}/internal/worker/work/{work_id}/event",
-            json_body=event,
+            json_body=_sanitize_event(event),
             extra_headers={_EVENT_ID_HEADER: f"{work_id}:{event_seq}"},
         )
         delivery_degraded = not delivered
@@ -684,7 +708,7 @@ async def _process_http_work_item(
                     response = await client.post(
                         f"{base_url}/internal/worker/work/{work_id}/event",
                         headers={**headers, **extra_headers},
-                        json=terminal_event,
+                        json=_sanitize_event(terminal_event),
                         timeout=timeout,
                     )
                 except asyncio.CancelledError:
@@ -785,95 +809,109 @@ async def _process_http_work_item(
             await asyncio.sleep(min(delay * _retry_jitter(), remaining))
 
     try:
-        try:
-            async with aclosing(_run_agent_streaming(
-                project_path,
-                session_id,
-                question,
-                provider=work.get("provider"),
-                model=work.get("model"),
-                tenant_id=tenant_id,
-            )) as stream:
-                async for event in stream:
-                    event_count += 1
-                    if event.get("type") == "answer":
-                        answer = str(event.get("data") or "")
-                    elif event.get("type") == "error":
-                        error = str(event.get("data") or "")
-                    elif event.get("type") == "done":
-                        # The generator emits done as its terminal event
-                        # (before re-raising); the except handlers below must
-                        # not post a second error/done pair on top of it.
-                        terminal_sent = True
-                    delivered = await post_event(event)
-                    if not delivered:
-                        event_type = event.get("type")
-                        if event_type == "answer":
-                            # The gateway never received the final answer —
-                            # flag it so the gateway can reconcile from the
-                            # completion payload instead of leaving the user
-                            # empty-handed.
-                            answer_dropped = True
-                        elif event_type == "done":
-                            done_dropped = True
-                        elif event_type in _REPLAYABLE_EVENT_TYPES:
-                            # Side-channel payloads are interaction-critical
-                            # and cannot be reconstructed by the gateway —
-                            # carry the original event in the completion body.
-                            undelivered_events.append(event)
-                            if len(undelivered_events) > _UNDELIVERED_MAX_EVENTS:
-                                # Prefer the oldest chart, then any other
-                                # non-clarification. Only evict ask_user when
-                                # the buffer contains nothing else.
-                                evict_index = next((
-                                    i for i, item in enumerate(undelivered_events)
-                                    if item.get("type") == "visualization"
-                                ), None)
-                                if evict_index is None:
+        if atlas_parse_error is not None:
+            error = atlas_parse_error
+            await _send_terminal_best_effort(
+                {"type": "error", "data": error},
+                {"type": "done"},
+            )
+            terminal_sent = True
+        else:
+            try:
+                stream_kwargs: dict = {
+                    "provider": work.get("provider"),
+                    "model": work.get("model"),
+                    "tenant_id": tenant_id,
+                }
+                if atlas_ctx is not None:
+                    stream_kwargs["atlas_context"] = atlas_ctx
+                async with aclosing(_run_agent_streaming(
+                    project_path,
+                    session_id,
+                    question,
+                    **stream_kwargs,
+                )) as stream:
+                    async for event in stream:
+                        safe_event = _sanitize_event(event)
+                        event_count += 1
+                        if safe_event.get("type") == "answer":
+                            answer = str(safe_event.get("data") or "")
+                        elif safe_event.get("type") == "error":
+                            error = str(safe_event.get("data") or "")
+                        elif safe_event.get("type") == "done":
+                            # The generator emits done as its terminal event
+                            # (before re-raising); the except handlers below must
+                            # not post a second error/done pair on top of it.
+                            terminal_sent = True
+                        delivered = await post_event(safe_event)
+                        if not delivered:
+                            event_type = safe_event.get("type")
+                            if event_type == "answer":
+                                # The gateway never received the final answer —
+                                # flag it so the gateway can reconcile from the
+                                # completion payload instead of leaving the user
+                                # empty-handed.
+                                answer_dropped = True
+                            elif event_type == "done":
+                                done_dropped = True
+                            elif event_type in _REPLAYABLE_EVENT_TYPES:
+                                # Side-channel payloads are interaction-critical
+                                # and cannot be reconstructed by the gateway —
+                                # carry the original event in the completion body.
+                                undelivered_events.append(safe_event)
+                                if len(undelivered_events) > _UNDELIVERED_MAX_EVENTS:
+                                    # Prefer the oldest chart, then any other
+                                    # non-clarification. Only evict ask_user when
+                                    # the buffer contains nothing else.
                                     evict_index = next((
                                         i for i, item in enumerate(undelivered_events)
-                                        if item.get("type") != "ask_user"
-                                    ), 0)
-                                undelivered_events.pop(evict_index)
-                                undelivered_evicted_count += 1
-        except _WorkVanished as exc:
-            # The work record is gone on the gateway side (expired/discarded).
-            # Abort promptly; sending error/done events back is pointless —
-            # both would 404. Still attempt the completion POST below.
-            dropped_events += 1  # the in-flight event was never delivered
-            error = error or str(exc)
-            logger.warning(
-                "[work=%s session=%s] work vanished after %d events — aborting run: %s",
-                short_id, session_id, event_count, exc,
-            )
-        except asyncio.CancelledError:
-            cancelled = True
-            error = error or "worker shutting down"
-            if not terminal_sent:
-                try:
-                    async with asyncio.timeout(_SHUTDOWN_DELIVERY_TIMEOUT_S):
-                        await _send_terminal_best_effort(
-                            {"type": "error", "data": error},
-                            {"type": "done"},
-                        )
-                except TimeoutError:
-                    # The terminal helper may time out on error before even
-                    # attempting done. Let completion reconcile that missing end.
-                    done_dropped = True
-                    dropped_events += 1
-                    logger.debug("[work=%s] shutdown terminal delivery timed out", short_id)
-            raise
-        except Exception as exc:  # noqa: BLE001 - surface worker failures to gateway
-            logger.exception(
-                "[work=%s session=%s] unhandled failure",
-                short_id, session_id,
-            )
-            error = error or str(exc)
-            if not terminal_sent:
-                await _send_terminal_best_effort(
-                    {"type": "error", "data": error},
-                    {"type": "done"},
+                                        if item.get("type") == "visualization"
+                                    ), None)
+                                    if evict_index is None:
+                                        evict_index = next((
+                                            i for i, item in enumerate(undelivered_events)
+                                            if item.get("type") != "ask_user"
+                                        ), 0)
+                                    undelivered_events.pop(evict_index)
+                                    undelivered_evicted_count += 1
+            except _WorkVanished as exc:
+                # The work record is gone on the gateway side (expired/discarded).
+                # Abort promptly; sending error/done events back is pointless —
+                # both would 404. Still attempt the completion POST below.
+                dropped_events += 1  # the in-flight event was never delivered
+                error = error or redact_ask_session(str(exc), ask_secret)
+                logger.warning(
+                    "[work=%s session=%s] work vanished after %d events — aborting run: %s",
+                    short_id, session_id, event_count, redact_ask_session(str(exc), ask_secret),
                 )
+            except asyncio.CancelledError:
+                cancelled = True
+                error = error or "worker shutting down"
+                if not terminal_sent:
+                    try:
+                        async with asyncio.timeout(_SHUTDOWN_DELIVERY_TIMEOUT_S):
+                            await _send_terminal_best_effort(
+                                {"type": "error", "data": error},
+                                {"type": "done"},
+                            )
+                    except TimeoutError:
+                        # The terminal helper may time out on error before even
+                        # attempting done. Let completion reconcile that missing end.
+                        done_dropped = True
+                        dropped_events += 1
+                        logger.debug("[work=%s] shutdown terminal delivery timed out", short_id)
+                raise
+            except Exception as exc:  # noqa: BLE001 - surface worker failures to gateway
+                logger.exception(
+                    "[work=%s session=%s] unhandled failure",
+                    short_id, session_id,
+                )
+                error = error or redact_ask_session(str(exc), ask_secret)
+                if not terminal_sent:
+                    await _send_terminal_best_effort(
+                        {"type": "error", "data": error},
+                        {"type": "done"},
+                    )
     except asyncio.CancelledError:
         # Shutdown may also interrupt an exception handler's terminal POSTs.
         cancelled = True
@@ -882,17 +920,19 @@ async def _process_http_work_item(
         # The completion POST is the last-chance delivery of the turn answer;
         # ``_post_completion_persistent`` owns the retry window. Every exit
         # path below releases the semaphore.
+        safe_error = redact_ask_session(error, ask_secret) if error else error
+        safe_answer = redact_ask_session(answer, ask_secret) if ask_secret and answer else answer
         try:
             completion_payload = {
-                "answer": answer,
+                "answer": safe_answer,
                 "event_count": event_count,
                 "dropped_event_count": dropped_events,
                 "answer_dropped": answer_dropped,
-                "error": error,
+                "error": safe_error,
             }
             if undelivered_events:
                 completion_payload["undelivered_events"] = [
-                    _bound_event_size(event) for event in undelivered_events
+                    _bound_event_size(_sanitize_event(event)) for event in undelivered_events
                 ]
             if undelivered_evicted_count:
                 completion_payload["undelivered_evicted_count"] = undelivered_evicted_count

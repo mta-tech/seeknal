@@ -206,6 +206,8 @@ def create_agent(
     model_settings: Optional[dict] = None,
     ontology_access_token: str | None = None,
     ontology_catalogs: Mapping[str, str] | None = None,
+    atlas_context: object | None = None,
+    atlas_transport: object | None = None,
 ):
     """Create a Seeknal Ask agent.
 
@@ -360,6 +362,9 @@ def create_agent(
     # docstring in _context.py.
     tool_ctx.iba_storage_presign_url = _resolve_storage_presign_url()
     tool_ctx.iba_storage_api_key = _os.environ.get("IBA_STORAGE_API_KEY", "")
+    if atlas_context is not None:
+        tool_ctx.atlas_context = atlas_context
+        tool_ctx.atlas_transport = atlas_transport
 
     # Build final system prompt via section registry (4-layer architecture)
     from seeknal.ask.prompt_builder import create_default_builder
@@ -491,6 +496,11 @@ in the final response.
         )
         instructions = instructions + _pref_block
 
+    if atlas_context is not None:
+        from seeknal.ask.atlas_governed import build_atlas_instructions
+
+        instructions = instructions + build_atlas_instructions(atlas_context)
+
     # Resolve model string
     model_string = get_model_string(provider=provider, model=model, api_key=api_key)
 
@@ -528,6 +538,21 @@ in the final response.
     toolsets_list.extend(
         _ontology_context_toolsets(ontology_configured, ontology_access)
     )
+
+    if atlas_context is not None:
+        from pydantic_ai.toolsets import FunctionToolset
+        from seeknal.ask.agents.tools.query_atlas_table import (
+            describe_atlas_table,
+            query_atlas_table,
+        )
+
+        toolsets_list.append(
+            FunctionToolset(
+                tools=[query_atlas_table, describe_atlas_table],
+                id="seeknal-atlas-governed",
+                max_retries=1,
+            )
+        )
 
     # Add web tools if requested. Prefers Firecrawl (search + scrape) when
     # FIRECRAWL_API_KEY is set, otherwise falls back to DuckDuckGo search-only.
