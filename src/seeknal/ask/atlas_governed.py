@@ -336,7 +336,8 @@ def validate_single_select(sql: str) -> str:
 
 
 def rewrite_workspace_table_id(sql: str, ref: AtlasTableRef) -> str:
-    if ref.qualified_name in sql:
+    stripped_input = _strip_sql_literals_and_comments(sql)
+    if ref.qualified_name in stripped_input:
         return sql
     ws = re.escape(ref.workspace_table_id)
     pattern = re.compile(
@@ -373,7 +374,11 @@ def rewrite_workspace_table_id(sql: str, ref: AtlasTableRef) -> str:
         i += 1
     _flush()
     rewritten = "".join(result)
-    if ref.qualified_name not in rewritten and f"{ref.schema}.{ref.table}" not in rewritten:
+    stripped_rewritten = _strip_sql_literals_and_comments(rewritten)
+    if (
+        ref.qualified_name not in stripped_rewritten
+        and f"{ref.schema}.{ref.table}" not in stripped_rewritten
+    ):
         raise ValueError(
             f"SQL must reference workspace table '{ref.workspace_table_id}' or '{ref.qualified_name}'."
         )

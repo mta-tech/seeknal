@@ -382,3 +382,79 @@ def test_item_5_without_atlas_block_behaviour_unchanged(tmp_path: Path) -> None:
     assert "atlas_transport" not in captured_kwargs
     complete_posts = [p for u, p in gw.posts if u.endswith("/complete")]
     assert complete_posts == [{"answer": "ok", "event_count": 1, "error": None}]
+
+
+def test_review_low_1_literal_or_comment_qualified_name_does_not_bypass_rewrite(
+    tmp_path: Path,
+) -> None:
+    atlas_ctx = parse_atlas_block(_valid_atlas_block())
+    assert atlas_ctx is not None
+    transport = _FakeCatalogTransport()
+    _set_fake_tool_ctx(tmp_path, atlas_ctx=atlas_ctx, transport=transport)
+
+    with pytest.raises(ValueError):
+        query_atlas_table(
+            "network_availability_monthly",
+            "SELECT 'lakekeeper.gold.network_availability_monthly' FROM other_table",
+        )
+    assert transport.requests == []
+
+    with pytest.raises(ValueError):
+        query_atlas_table(
+            "network_availability_monthly",
+            "SELECT 1 /* lakekeeper.gold.network_availability_monthly */ FROM other_table",
+        )
+    assert transport.requests == []
+
+    query_atlas_table(
+        "network_availability_monthly",
+        "SELECT 'lakekeeper.gold.network_availability_monthly' AS src, province FROM network_availability_monthly",
+    )
+    assert len(transport.requests) == 1
+    assert (
+        "FROM lakekeeper.gold.network_availability_monthly"
+        in transport.requests[0]["body"]["sql"]
+    )
+
+
+def test_review_low_2_sanitize_event_redacts_nested_dict_and_list(
+    tmp_path: Path,
+) -> None:
+    gw = _RecordingGatewayClient()
+    sem = asyncio.Semaphore(1)
+
+    async def _nested_leaky_agent(*args: Any, **kwargs: Any):
+        yield {
+            "type": "tool_result",
+            "data": {
+                "summary": f"token={ASK_SESSION_SENTINEL}",
+                "items": [
+                    f"Bearer {ASK_SESSION_SENTINEL}",
+                    {"deep": {"ask_session": ASK_SESSION_SENTINEL}},
+                ],
+            },
+        }
+        yield {"type": "answer", "data": "ok"}
+
+    async def _run() -> None:
+        await sem.acquire()
+        with patch("seeknal.ask.gateway.server._run_agent_streaming", _nested_leaky_agent):
+            await _process_http_work_item(
+                {
+                    "work_id": "work-nested-redact-1",
+                    "session_id": "sess-nested",
+                    "question": "Analyze",
+                    "atlas": _valid_atlas_block(),
+                },
+                client=gw,
+                base_url="http://127.0.0.1:8099",
+                headers={"Authorization": "Bearer worker-tok"},
+                project_path=tmp_path,
+                semaphore=sem,
+            )
+
+    asyncio.run(_run())
+    event_posts = [p for u, p in gw.posts if u.endswith("/event")]
+    assert len(event_posts) >= 2
+    for payload in event_posts:
+        assert ASK_SESSION_SENTINEL not in json.dumps(payload)
