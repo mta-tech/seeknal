@@ -727,13 +727,24 @@ async def _process_http_work_item(
     error: Optional[str] = None
     event_count = 0
 
+    def _redact_value(value):
+        if isinstance(value, str):
+            return redact_ask_session(value, ask_secret)
+        if isinstance(value, dict):
+            return {
+                _redact_value(k) if isinstance(k, str) else k: _redact_value(v)
+                for k, v in value.items()
+            }
+        if isinstance(value, list):
+            return [_redact_value(v) for v in value]
+        if isinstance(value, tuple):
+            return [_redact_value(v) for v in value]
+        return value
+
     def _sanitize_event(event: dict) -> dict:
         if ask_secret is None:
             return event
-        sanitized = dict(event)
-        if isinstance(sanitized.get("data"), str):
-            sanitized["data"] = redact_ask_session(sanitized["data"], ask_secret)
-        return sanitized
+        return _redact_value(event)
 
     async def post_event(event: dict) -> None:
         await client.post(
