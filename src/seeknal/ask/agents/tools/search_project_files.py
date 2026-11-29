@@ -8,6 +8,7 @@ from typing import Iterator
 
 from seeknal.ask.agents.tools._security import (
     BLOCKED_FILES,
+    is_ontology_path,
     EXCLUDED_DIRS,
     EXCLUDED_EXTENSIONS,
     MAX_SCAN_FILE_SIZE,
@@ -17,8 +18,10 @@ from seeknal.ask.agents.tools._security import (
 _MAX_FILES_TO_SCAN = 5000
 
 
-def _walk_project(root: Path) -> Iterator[Path]:
+def _walk_project(root: Path, project_root: Path | None = None) -> Iterator[Path]:
     """Walk project tree, skipping excluded directories and binary files."""
+    if project_root is None:
+        project_root = root
     try:
         with os.scandir(root) as entries:
             for entry in entries:
@@ -27,9 +30,13 @@ def _walk_project(root: Path) -> Iterator[Path]:
                 if entry.name.lower() in BLOCKED_FILES:
                     continue
                 if entry.is_dir(follow_symlinks=False):
-                    yield from _walk_project(Path(entry.path))
+                    directory = Path(entry.path)
+                    if not is_ontology_path(directory, project_root):
+                        yield from _walk_project(directory, project_root)
                 elif entry.is_file(follow_symlinks=False):
                     p = Path(entry.path)
+                    if is_ontology_path(p, project_root):
+                        continue
                     if p.suffix in EXCLUDED_EXTENSIONS:
                         continue
                     if p.name.endswith(".egg-info"):

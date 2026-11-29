@@ -170,7 +170,62 @@ The agent uses a **thin tools + fat skills** architecture. 16 thin tools handle 
 | `read_pipeline` | Reads a pipeline YAML/Python definition file |
 | `search_pipelines` | Searches pipeline files by keyword |
 | `search_project_files` | Searches all project files (code, configs, YAML) |
-| `read_project_file` | Reads any file in the project directory |
+| `read_project_file` | Reads project files available to the caller |
+| `list_ontology_terms` | Lists visible business terms and searches their metadata |
+| `read_ontology_term` | Looks up a visible term and its physical bindings |
+
+#### Using ontology context
+
+Place a reviewed native Seeknal ontology export or an NVIDIA Auto-Ontology native
+YAML re-export in `context/ontology/retail.yml` in the Ask project. The filename
+identifies the scope. An exact SQL pair takes precedence. For other questions,
+Ask can match business vocabulary to physical tables, columns, and joins before
+exploring the schema. Measures and metrics are evaluated through the existing
+Seeknal semantic layer.
+
+For example, “How are orders linked to customers?” can surface a join between
+`fact_orders.customer_id` and `dim_customers.id` when those columns are linked
+in the document. Ask uses its existing SQL execution path for an actual query.
+
+Only metadata-only native documents are supported. Remove sample values, SQL
+attributes, custom analyses, semantic foreign keys, and zones before publishing
+the document to this context directory. Use the term tools to read the filtered
+projection.
+
+A local project with no Atlas configuration can use all terms in its validated
+documents. In an Atlas deployment, configure the portal and physical catalog
+mapping in the environment that starts Ask. For example:
+
+```sh
+export ATLAS_PORTAL_URL=https://atlas.example.com
+export SEEKNAL_ONTOLOGY_CATALOGS='{"retail":"iceberg_prod"}'
+```
+
+The mapping key is the native document's `database_name`. The value is the
+physical Atlas catalog. Ask sends the caller's Atlas Ask session bearer to
+`GET /api/ask/v1/schema` with the physical catalog and schema name. Atlas
+filters the returned table names using its existing catalog-alias and access
+rules. The ontology YAML stays local. A term appears only when every table it
+represents appears in the caller’s enforced schema results. Joins require
+access to both endpoints. Column names and descriptions come from the local
+ontology snapshot. Refresh that file after source schema or semantic changes.
+
+For a single-user interactive CLI, have the authorized controller supply
+`SEEKNAL_ATLAS_ASK_SESSION_TOKEN` in the process environment. A trusted
+application can instead pass the caller's session bearer directly to
+`create_agent` using `ontology_access_token` and supply the catalog map via
+`ontology_catalogs`. Keep each agent and its message history bound to one
+caller. Atlas checks session expiry and revocation on each schema request.
+Supply a fresh controller-issued session after expiry.
+
+A gateway tenant token, a Keycloak access token, and an Atlas Ask session bearer have
+different audiences. An unavailable session, unknown mapping, denied request,
+or unenforced schema response yields no authorized terms.
+
+Governed projects with an ontology directory run Ask in analysis mode. Raw
+file reads, pipeline execution, Python/script execution, and project-reading
+subagents could otherwise expose metadata outside the caller’s entitlements.
+SQL queries still use the governed execution path.
 
 #### Reporting & Publishing
 

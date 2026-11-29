@@ -7,6 +7,7 @@ For complex analyses, the agent decomposes tasks via the planning tool.
 
 import logging
 import uuid
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Optional
 
@@ -43,6 +44,21 @@ _DIMINISHING_RETURNS_MSG = (
     "I explored the data but couldn't produce a definitive answer. "
     "Please try rephrasing your question or breaking it into smaller parts."
 )
+
+
+def _effective_toolset_mode(configured_mode: str, governed_ontology: bool) -> str:
+    return "analysis" if governed_ontology else configured_mode
+
+
+def _ontology_context_toolsets(ontology_configured: bool, ontology_access):
+    """Return ontology-specific dynamic context toolsets when configured."""
+    if not ontology_configured:
+        return []
+    from seeknal.ask.agents.context_toolset import SqlPairPrematchToolset
+    from seeknal.ask.agents.ontology_toolset import OntologyPrematchToolset
+
+    return [SqlPairPrematchToolset(), OntologyPrematchToolset(ontology_access)]
+
 
 # Shipped alongside the package — each subdirectory here is a SKILL.md
 # bundle that pydantic-deep's SkillsToolset will auto-discover.
@@ -188,6 +204,8 @@ def create_agent(
     include_web: bool = False,
     environment: str = "interactive",
     model_settings: Optional[dict] = None,
+    ontology_access_token: str | None = None,
+    ontology_catalogs: Mapping[str, str] | None = None,
 ):
     """Create a Seeknal Ask agent.
 
@@ -205,6 +223,9 @@ def create_agent(
             ``{"temperature": 0.0}``). When ``None``, falls back to
             ``agent_harness.model_settings`` in ``seeknal_agent.yml``; when
             that is also absent, the provider default sampling is used.
+        ontology_access_token: Caller-bound Atlas Ask session token for
+            governed ontology filtering.
+        ontology_catalogs: Trusted source-database to Atlas-catalog mapping.
 
     Returns:
         A tuple of (agent, deps, message_history, cost_info).
@@ -212,6 +233,7 @@ def create_agent(
     from pydantic_deep import create_deep_agent, DeepAgentDeps, LocalBackend
 
     from seeknal.ask.agents.context_toolset import SeeknaContextToolset
+    from seeknal.ask.agents.ontology_toolset import build_ontology_access
     from seeknal.ask.agents.hooks import get_ask_hooks
     from seeknal.ask.agents.providers import get_model_string
     from seeknal.ask.agents.subagents import get_subagent_configs
@@ -254,6 +276,14 @@ def create_agent(
     # to avoid conflicting with user-facing seeknal_agent.yml fields.
     agent_config = dict(agent_config)
     agent_config["__project_path"] = str(project_path)
+    ontology_access = build_ontology_access(
+        agent_config=agent_config,
+        environment=environment,
+        explicit_token=ontology_access_token,
+        explicit_catalogs=ontology_catalogs,
+    )
+    ontology_configured = (project_path / "context" / "ontology").exists()
+    governed_ontology = bool(ontology_access.governed and ontology_configured)
 
     # Create singleton REPL with safe connection
     repl = REPL(project_path=project_path, skip_history=True)
@@ -264,7 +294,9 @@ def create_agent(
 
     # Set tool context (per-session via ContextVar — safe for concurrent sessions)
     session_id = uuid.uuid4().hex[:8]
-    ask_toolset_mode = get_ask_toolset_mode(agent_config)
+    ask_toolset_mode = _effective_toolset_mode(
+        get_ask_toolset_mode(agent_config), governed_ontology
+    )
     analysis_toolset = ask_toolset_mode == "analysis"
 
     set_tool_context(
@@ -279,9 +311,18 @@ def create_agent(
 
     # Set request limit and background threshold on the per-session ToolContext
     # (NOT on module-level globals — avoids race conditions across concurrent sessions)
-    from seeknal.ask.agents.tools._context import _resolve_engine_base_url, _resolve_storage_presign_url, get_tool_context
+    from seeknal.ask.agents.tools._context import (
+        _resolve_engine_base_url,
+        _resolve_storage_presign_url,
+        get_tool_context,
+    )
 
     tool_ctx = get_tool_context()
+    # Ontology list/read tools are viewer operations. Channel adapters may
+    # replace this with their verified caller role. Preserve the established
+    # role behavior for projects that do not configure ontology context.
+    if ontology_configured:
+        tool_ctx.requestor_role = "viewer"
     tool_ctx.request_limit = get_request_limit(agent_config)
     tool_ctx.sql_timeout_seconds = get_sql_timeout_seconds(agent_config)
     from seeknal.ask.config import get_pg_passthrough_enabled, get_read_max_lines
@@ -325,6 +366,16 @@ def create_agent(
 
     builder = create_default_builder()
     instructions = builder.build(environment=environment, config=agent_config)
+    if ontology_configured:
+        instructions += """
+
+## Ontology context
+
+Use visible ontology hints and the ontology list/read tools before ad-hoc
+schema exploration. An authoritative SQL pair takes precedence. Ontology
+metadata supplies business meaning, bindings, and joins; it never grants
+permission to query a table.
+"""
     if analysis_toolset:
         instructions += """
 
@@ -470,9 +521,13 @@ in the final response.
                 environment in ("gateway", "telegram")
                 and get_visualize_chart_enabled(agent_config)
             ),
+            restrict_code_execution=governed_ontology,
         ),
         context_toolset,
     ]
+    toolsets_list.extend(
+        _ontology_context_toolsets(ontology_configured, ontology_access)
+    )
 
     # Add web tools if requested. Prefers Firecrawl (search + scrape) when
     # FIRECRAWL_API_KEY is set, otherwise falls back to DuckDuckGo search-only.
@@ -548,9 +603,7 @@ in the final response.
         history_processors.append(
             MicrocompactProcessor(
                 keep_recent_turns=(
-                    auto_summary_config["microcompact"][
-                        "keep_recent_turns_analysis"
-                    ]
+                    auto_summary_config["microcompact"]["keep_recent_turns_analysis"]
                     if analysis_toolset
                     else auto_summary_config["microcompact"]["keep_recent_turns_full"]
                 )
@@ -560,9 +613,7 @@ in the final response.
         history_processors.append(
             SqlResultCompactor(
                 min_chars=(
-                    auto_summary_config["sql_result_compactor"][
-                        "min_chars_analysis"
-                    ]
+                    auto_summary_config["sql_result_compactor"]["min_chars_analysis"]
                     if analysis_toolset
                     else auto_summary_config["sql_result_compactor"]["min_chars_full"]
                 )
@@ -584,6 +635,9 @@ in the final response.
         subagents_config["enabled"],
         default=not analysis_toolset,
     )
+    if governed_ontology:
+        # Project-reading subagents have no caller-filtered ontology boundary.
+        subagents_enabled = False
     teams_enabled = bool(teams_config["enabled"]) and subagents_enabled
     subagent_configs = (
         get_subagent_configs()
@@ -731,11 +785,7 @@ in the final response.
     # Gateway/headless environments have no TTY — pass ask_user=None so the
     # planner subagent auto-selects the recommended option instead of calling
     # input() on a non-TTY stdin (which blocks or raises EOFError).
-    _ask_user_cb = (
-        interactive_ask_user
-        if environment == "interactive"
-        else None
-    )
+    _ask_user_cb = interactive_ask_user if environment == "interactive" else None
     deps = DeepAgentDeps(
         backend=LocalBackend(root_dir=str(project_path)),
         ask_user=_ask_user_cb,
@@ -818,7 +868,10 @@ def _ask_with_budget(
 ) -> str:
     """Run the synchronous Ralph/quality loop under the configured budget."""
     from pydantic_ai.usage import RunUsage, UsageLimits
-    from seeknal.ask.agents.tools._context import get_tool_context
+    from seeknal.ask.agents.tools._context import (
+        get_tool_context,
+        reset_turn_governor,
+    )
 
     # Prefer per-session limits from the tool context; fall back to the
     # ToolContext default (100) when no context is set — typical for unit
@@ -827,6 +880,7 @@ def _ask_with_budget(
         ctx = get_tool_context()
         _request_limit = ctx.request_limit
         _tool_call_limit = ctx.tool_call_limit
+        reset_turn_governor(question)
     except RuntimeError:
         _request_limit = 100
         _tool_call_limit = None

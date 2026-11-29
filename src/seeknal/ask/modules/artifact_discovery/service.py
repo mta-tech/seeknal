@@ -11,7 +11,7 @@ from typing import Any, Optional
 
 import yaml
 
-from seeknal.ask.agents.tools._security import BLOCKED_FILES
+from seeknal.ask.agents.tools._security import BLOCKED_FILES, is_ontology_path
 
 
 class ArtifactDiscovery:
@@ -311,7 +311,7 @@ class ArtifactDiscovery:
             return None
 
         # Block credential and secret files
-        if resolved.name.lower() in BLOCKED_FILES:
+        if resolved.name.lower() in BLOCKED_FILES or is_ontology_path(resolved, self.project_path):
             return None
 
         if not resolved.exists() or not resolved.is_file():
