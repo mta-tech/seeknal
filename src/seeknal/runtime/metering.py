@@ -20,7 +20,7 @@ from cryptography.hazmat.primitives.asymmetric.utils import (
     encode_dss_signature,
 )
 
-from seeknal.serving.grant_token import (
+from seeknal.runtime.grant_crypto import (
     _b64url_decode,
     _load_public_key,
     sign_grant_token,

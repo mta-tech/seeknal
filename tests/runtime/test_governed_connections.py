@@ -29,7 +29,7 @@ from seeknal.runtime.catalog_io import (
     get_catalog_io,
     set_catalog_io,
 )
-from seeknal.serving.grant_token import sign_grant_token
+from seeknal.runtime.grant_crypto import sign_grant_token
 from seeknal.workflow.executors.base import ExecutionContext
 from seeknal.workflow.executors.source_executor import SourceExecutor
 from seeknal.workflow.materialization.dispatcher import MaterializationDispatcher

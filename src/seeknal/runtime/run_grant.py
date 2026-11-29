@@ -15,7 +15,7 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
 
-from seeknal.serving.grant_token import (
+from seeknal.runtime.grant_crypto import (
     GrantTokenError,
     _b64url_decode,
     _load_public_key,

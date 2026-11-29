@@ -24,8 +24,8 @@ from seeknal.runtime.catalog_io import (
     set_catalog_io,
 )
 from seeknal.runtime.run_grant import TableAccess, ConnectionAccess
-from seeknal.serving.grant_token import sign_grant_token
-from seeknal.serving.server.config import ServerConfigError
+from seeknal.runtime.grant_crypto import sign_grant_token
+from seeknal.runtime.jwks_config import ServerConfigError
 
 
 class FakeConnection:

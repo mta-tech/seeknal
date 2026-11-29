@@ -20,7 +20,7 @@ from seeknal.runtime.catalog_io import (
 )
 from seeknal.runtime.lineage import RUN_NAMESPACE
 from seeknal.runtime.run_plan import build_run_plan, plan_sha256
-from seeknal.serving.grant_token import sign_grant_token
+from seeknal.runtime.grant_crypto import sign_grant_token
 from seeknal.workflow.dag import DAGBuilder
 from seeknal.workflow.executors.base import ExecutionContext
 from seeknal.workflow.manifest_builder import build_manifest_from_dag

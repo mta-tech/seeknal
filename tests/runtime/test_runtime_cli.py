@@ -398,7 +398,7 @@ def _create_jwks_and_grant(now: int, plan_hash: str = "a" * 64):
     import base64
     import json
     from cryptography.hazmat.primitives.asymmetric import ec
-    from seeknal.serving.grant_token import sign_grant_token
+    from seeknal.runtime.grant_crypto import sign_grant_token
 
     priv = ec.generate_private_key(ec.SECP256R1())
     pub = priv.public_key()

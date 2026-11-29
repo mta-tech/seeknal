@@ -18,8 +18,8 @@ from typing import Any, Sequence
 
 import httpx
 
-from seeknal.serving.duckdb_policy import connect_hardened
-from seeknal.serving.server.config import ServerConfigError, check_file_not_group_world_readable
+from seeknal.runtime.duckdb_hardening import connect_hardened
+from seeknal.runtime.jwks_config import ServerConfigError, check_file_not_group_world_readable
 
 logger = logging.getLogger("seeknal.ask.governed")
 

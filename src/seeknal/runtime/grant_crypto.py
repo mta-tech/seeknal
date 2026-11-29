@@ -18,12 +18,11 @@ from cryptography.hazmat.primitives.asymmetric.utils import (
     encode_dss_signature,
 )
 
-from seeknal.serving.enforce import EnforcementError
 
 B64URL_PATTERN = re.compile(r"^[A-Za-z0-9_-]+\Z")
 
 
-class GrantTokenError(EnforcementError):
+class GrantTokenError(Exception):
     """Raised when grant token verification or decoding fails."""
 
     code: str = "grant_invalid"

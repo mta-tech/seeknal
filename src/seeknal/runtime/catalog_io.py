@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from seeknal.serving.server.config import (
+from seeknal.runtime.jwks_config import (
     ServerConfigError,
     check_file_not_group_world_readable,
     parse_jwks,

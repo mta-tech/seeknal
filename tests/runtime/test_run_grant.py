@@ -19,7 +19,7 @@ from seeknal.runtime.run_plan import (
     TableAccess,
     plan_sha256,
 )
-from seeknal.serving.grant_token import sign_grant_token
+from seeknal.runtime.grant_crypto import sign_grant_token
 
 
 @pytest.fixture

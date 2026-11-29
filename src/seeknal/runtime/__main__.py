@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 from typing import Sequence
 
-from seeknal.serving.server.config import parse_jwks
+from seeknal.runtime.jwks_config import parse_jwks
 
 from .metering import (
     UsageRecord,

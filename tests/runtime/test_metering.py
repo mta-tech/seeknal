@@ -765,7 +765,7 @@ def test_verify_refuses_non_canonical_signature():
 
 
 def test_verify_refuses_wrong_typ():
-    from seeknal.serving.grant_token import sign_grant_token
+    from seeknal.runtime.grant_crypto import sign_grant_token
 
     priv, pub, _, _ = _make_key_pair()
     # Sign token with wrong typ "grant" instead of "acu_rollup"

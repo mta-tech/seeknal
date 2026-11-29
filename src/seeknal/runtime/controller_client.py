@@ -7,7 +7,7 @@ from typing import Any
 
 import httpx
 
-from seeknal.serving.grant_token import _b64url_decode
+from seeknal.runtime.grant_crypto import _b64url_decode
 
 from .run_grant import RunGrantError
 from .run_plan import PlanNode
