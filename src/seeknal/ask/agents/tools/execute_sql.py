@@ -216,6 +216,14 @@ def execute_sql(
     try:
         columns, rows = _execute_oneshot_with_timeout(ctx, sql, limit=fetch_limit)
     except Exception as e:
+        from seeknal.ask.governed import AskAccessDenied
+
+        if isinstance(e, AskAccessDenied) or isinstance(getattr(e, "__cause__", None), AskAccessDenied):
+            cause = e if isinstance(e, AskAccessDenied) else e.__cause__
+            result = f"Access denied by Atlas governance policy: {cause}"
+            record_tool_result("execute_sql", result, args={"sql": sql})
+            return result
+
         from seeknal.ask.agents.tools.errors import (
             classify_duckdb_error,
             format_tool_error,
@@ -263,35 +271,107 @@ def execute_sql(
     has_more_rows = len(rows) > effective_limit
     trimmed_rows = rows[:effective_limit]
 
-    # Runtime governance: when Atlas is configured (ATLAS_API_URL), access-check the
-    # tables this query references and mask sensitive columns before results reach the
-    # model. Inactive (passthrough) when Atlas is not configured. A denial is surfaced
-    # to the agent as a tool message rather than raising.
-    from seeknal.integrations.atlas_client import AtlasPolicyDenied
-    from seeknal.integrations.atlas_governance import (
-        create_governance_gate_from_env,
-        govern_query,
+    import os
+    from seeknal.ask.governed import is_governed
+
+    is_governed_mode = (
+        getattr(ctx, "is_governed", False)
+        or getattr(getattr(ctx, "repl", None), "is_governed", False)
+        or is_governed()
     )
 
-    _gov_gate = create_governance_gate_from_env()
-    if _gov_gate is not None:
-        try:
-            trimmed_rows = govern_query(
-                _gov_gate, sql=sql, columns=columns, rows=trimmed_rows
+    if not is_governed_mode:
+        # Runtime governance: when Atlas is configured (ATLAS_API_URL), access-check the
+        # tables this query references and mask sensitive columns before results reach the
+        # model. Inactive (passthrough) when Atlas is not configured. A denial is surfaced
+        # to the agent as a tool message rather than raising.
+        from seeknal.integrations.atlas_client import AtlasPolicyDenied
+        from seeknal.integrations.atlas_governance import (
+            create_governance_gate_from_env,
+            govern_query,
+        )
+
+        _gov_gate = create_governance_gate_from_env()
+        if _gov_gate is not None:
+            try:
+                trimmed_rows = govern_query(
+                    _gov_gate, sql=sql, columns=columns, rows=trimmed_rows
+                )
+            except AtlasPolicyDenied as denial:
+                result = f"Access denied by Atlas governance policy: {denial}"
+                record_tool_result("execute_sql", result, args={"sql": sql})
+                return result
+
+    # Resolve the real total: in governed mode, read rowCount/truncated from
+    # Catalog response metadata to avoid an unbounded second query execution.
+    total_rows: int | None = None
+    dropped_report = []
+    has_injection = False
+
+    if is_governed_mode:
+        from seeknal.ask.egress import (
+            EgressTier,
+            INJECTION_NOTICE,
+            detect_instruction_text,
+            filter_result,
+            tier_from_env,
+        )
+
+        tier = getattr(ctx, "egress_tier", None)
+        if tier is None:
+            repl = getattr(ctx, "repl", None)
+            tier = getattr(repl, "tier", None)
+        if tier is None:
+            tier = tier_from_env()
+        elif isinstance(tier, str):
+            tier = EgressTier(tier.upper())
+
+        meta = getattr(getattr(ctx, "repl", None), "last_result_meta", None) or {}
+        raw_labels = meta.get("columns", [])
+
+        columns, trimmed_rows, dropped_report = filter_result(
+            columns, trimmed_rows, raw_labels, tier
+        )
+        has_injection = detect_instruction_text(trimmed_rows)
+
+        row_count = meta.get("rowCount")
+        truncated = meta.get("truncated", False)
+        if tier == EgressTier.E0:
+            total_rows = 0
+            has_more_rows = False
+        else:
+            if truncated or (row_count is not None and row_count > effective_limit):
+                has_more_rows = True
+            total_rows = row_count
+
+        if not columns:
+            actual_count = row_count if row_count is not None else len(trimmed_rows)
+            result = format_all_withheld_message(
+                tier=tier,
+                dropped_report=dropped_report,
+                row_count=actual_count,
             )
-        except AtlasPolicyDenied as denial:
-            result = f"Access denied by Atlas governance policy: {denial}"
+            if has_injection:
+                result += f"\n\n{INJECTION_NOTICE}"
+            if lint_notices:
+                result += "\n\n" + "\n".join(f"ℹ SQL lint: {notice}" for notice in lint_notices)
+            if drift_notice:
+                result += "\n\n" + drift_notice
+            success_cache[cache_key] = result
+            get_structured_sql_cache(ctx)[cache_key] = {
+                "columns": [],
+                "rows": [],
+                "dropped": dropped_report,
+                "rowCount": actual_count,
+            }
             record_tool_result("execute_sql", result, args={"sql": sql})
             return result
-
-    # Resolve the real total only when we actually hit the cap — saves the
-    # round-trip for normal-sized results.
-    total_rows: int | None = None
-    if has_more_rows:
-        try:
-            total_rows = _count_total(ctx, sql)
-        except Exception:
-            total_rows = None
+    else:
+        if has_more_rows:
+            try:
+                total_rows = _count_total(ctx, sql)
+            except Exception:
+                total_rows = None
 
     result = _format_table(
         columns=columns,
@@ -300,6 +380,10 @@ def execute_sql(
         has_more_rows=has_more_rows,
         requested_limit=asked,
     )
+    if dropped_report:
+        result += "\n\n" + "\n".join(str(d) for d in dropped_report)
+    if has_injection:
+        result += f"\n\n{INJECTION_NOTICE}"
     if lint_notices:
         result += "\n\n" + "\n".join(f"ℹ SQL lint: {notice}" for notice in lint_notices)
     if drift_notice:
@@ -320,6 +404,32 @@ def execute_sql(
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
+
+
+def format_all_withheld_message(
+    tier: Any,
+    dropped_report: list[Any],
+    row_count: int | None = None,
+) -> str:
+    """Format a clear notification when every result column is withheld by egress tier."""
+    tier_name = tier.value if hasattr(tier, "value") else str(tier)
+    if dropped_report:
+        cols: list[str] = []
+        for d in dropped_report:
+            col = getattr(d, "column", None) or (d.get("column") if isinstance(d, dict) else str(d))
+            reason = getattr(d, "reason", None) or (d.get("reason") if isinstance(d, dict) else "")
+            match = re.search(r"classified\s+(\w+)", reason)
+            classification = match.group(1) if match else "phi"
+            cols.append(f"`{col}` ({classification})")
+        cols_str = ", ".join(cols)
+    else:
+        cols_str = "all columns"
+    count_part = f" ({row_count:,} row{'s' if row_count != 1 else ''})" if row_count is not None else ""
+    return (
+        f"All result columns were withheld by egress tier {tier_name}: {cols_str}."
+        f"{count_part} Ask an administrator about the egress policy if you need these values."
+    )
+
 
 
 # ---------------------------------------------------------------------------
@@ -950,9 +1060,11 @@ def _execute_oneshot_with_timeout(ctx, sql: str, limit: int | None = None):
 
     from seeknal.ask.agents.tools._context import record_timing_event
 
-    routed = _try_pg_route(ctx, sql, limit)
-    if routed is not None:
-        return routed
+    is_gov = getattr(ctx, "is_governed", False) or getattr(getattr(ctx, "repl", None), "is_governed", False)
+    if not is_gov and getattr(ctx, "pg_passthrough", False):
+        routed = _try_pg_route(ctx, sql, limit)
+        if routed is not None:
+            return routed
 
     timeout = int(getattr(ctx, "sql_timeout_seconds", 0) or 0)
     started = time.monotonic()
@@ -1102,4 +1214,4 @@ def _format_table(
     return result
 
 
-__all__ = ["execute_sql"]
+__all__ = ["execute_sql", "format_all_withheld_message"]
