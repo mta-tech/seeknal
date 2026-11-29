@@ -868,10 +868,7 @@ def _ask_with_budget(
 ) -> str:
     """Run the synchronous Ralph/quality loop under the configured budget."""
     from pydantic_ai.usage import RunUsage, UsageLimits
-    from seeknal.ask.agents.tools._context import (
-        get_tool_context,
-        reset_turn_governor,
-    )
+    from seeknal.ask.agents.tools._context import get_tool_context
 
     # Prefer per-session limits from the tool context; fall back to the
     # ToolContext default (100) when no context is set — typical for unit
@@ -880,7 +877,7 @@ def _ask_with_budget(
         ctx = get_tool_context()
         _request_limit = ctx.request_limit
         _tool_call_limit = ctx.tool_call_limit
-        reset_turn_governor(question)
+        ctx.current_question = question
     except RuntimeError:
         _request_limit = 100
         _tool_call_limit = None
