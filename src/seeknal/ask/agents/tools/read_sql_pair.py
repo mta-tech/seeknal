@@ -6,6 +6,8 @@ from typing import Any
 
 import yaml
 
+from seeknal.ask.agents.tools._security import is_ontology_path
+
 _SUPPORTED_SUFFIXES = {".yml", ".yaml", ".md"}
 _MAX_BYTES = 64 * 1024
 
@@ -60,7 +62,7 @@ def _resolve_sql_pair(project_path: Path, name_or_path: str) -> Path | None:
             rel = path.relative_to(project_path).as_posix()
             if name_or_path in {rel, path.name, path.stem}:
                 candidates.append(path)
-    unique = sorted({p.resolve() for p in candidates})
+    unique = sorted({p.resolve() for p in candidates if not is_ontology_path(p, project_path)})
     return unique[0] if len(unique) == 1 else None
 
 

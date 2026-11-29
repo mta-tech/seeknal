@@ -18,6 +18,8 @@ from typing import Any
 
 import yaml
 
+from seeknal.ask.agents.tools._security import is_ontology_path
+
 TEST_ROOTS = (
     Path("seeknal") / "tests",
     Path("context") / "tests",
@@ -176,6 +178,8 @@ def discover_ask_sql_tests(
         if rel_root != Path("tests"):
             paths = sorted(root.rglob("*.yml")) + sorted(root.rglob("*.yaml"))
         for path in paths:
+            if is_ontology_path(path, project_path):
+                continue
             if path.name == "outputs" or "outputs" in path.parts:
                 continue
             try:
@@ -511,7 +515,7 @@ def resolve_ask_sql_test_path(project_path: Path, name_or_path: str) -> Path | N
         if name_or_path in {case.name, case.file_path.stem, case.file_path.name, rel}:
             matches.append(case.file_path)
 
-    unique = sorted({path.resolve() for path in matches})
+    unique = sorted({path.resolve() for path in matches if not is_ontology_path(path, project_path)})
     return unique[0] if len(unique) == 1 else None
 
 
@@ -527,7 +531,7 @@ def discover_ask_sql_result_files(project_path: Path) -> list[Path]:
         if root.exists():
             files.extend(root.glob("ask_sql_results_*.json"))
     return sorted(
-        {path.resolve() for path in files},
+        {path.resolve() for path in files if not is_ontology_path(path, project_path)},
         key=lambda p: p.stat().st_mtime,
         reverse=True,
     )
@@ -545,6 +549,8 @@ def resolve_ask_sql_result_path(
     if candidate.is_absolute() or ".." in candidate.parts:
         return None
     direct = project_path / candidate
+    if is_ontology_path(direct, project_path):
+        return None
     if direct.exists() and direct.is_file() and direct.suffix.lower() == ".json":
         return direct
     matches = []

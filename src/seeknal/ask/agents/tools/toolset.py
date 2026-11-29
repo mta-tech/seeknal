@@ -185,6 +185,7 @@ def create_ask_toolset(
     include_anomaly: bool = False,
     include_upload_to_s3: bool = False,
     include_visualize_chart: bool = False,
+    restrict_code_execution: bool = False,
 ) -> FunctionToolset:
     """Create the seeknal-ask toolset.
 
@@ -235,6 +236,17 @@ def create_ask_toolset(
         toolset_id = "seeknal-ask"
     else:
         raise ValueError(f"Unsupported ask toolset mode: {mode!r}")
+
+    if restrict_code_execution:
+        # A governed ontology file can contain terms the current caller is not
+        # allowed to see. Arbitrary local code can read that raw file outside
+        # the caller-filtered ontology tools, so remove those escape hatches.
+        tools = [
+            tool
+            for tool in tools
+            if getattr(tool, "__name__", "")
+            not in {"execute_python", "execute_uv_script"}
+        ]
 
     if include_ask_user:
         tools.append(ask_user)

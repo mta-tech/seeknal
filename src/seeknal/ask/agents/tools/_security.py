@@ -17,9 +17,18 @@ BLOCKED_FILES = {".env", "profiles.yml", "profiles.yaml"}
 
 # Directories to skip during filesystem traversal
 EXCLUDED_DIRS = {
-    ".git", "target", "__pycache__", "node_modules",
-    ".venv", "venv", ".tox", ".eggs", ".worktrees",
-    ".claude", ".mypy_cache", ".pytest_cache",
+    ".git",
+    "target",
+    "__pycache__",
+    "node_modules",
+    ".venv",
+    "venv",
+    ".tox",
+    ".eggs",
+    ".worktrees",
+    ".claude",
+    ".mypy_cache",
+    ".pytest_cache",
 }
 
 # File extensions to skip (binary / compiled)
@@ -30,6 +39,50 @@ MAX_FILE_SIZE = 500_000
 
 # Maximum file size for grep scanning (1MB)
 MAX_SCAN_FILE_SIZE = 1_000_000
+
+
+def is_ontology_path(path: Path, project_root: Path) -> bool:
+    """Raw ontology files are exposed only through the caller-filtered term tools."""
+    project_absolute = project_root.absolute()
+    candidate_absolute = path.absolute()
+    ontology_parts = ("context", "ontology")
+    try:
+        lexical = candidate_absolute.relative_to(project_absolute)
+    except ValueError:
+        lexical_match = False
+    else:
+        lexical_match = (
+            tuple(part.casefold() for part in lexical.parts[:2]) == ontology_parts
+        )
+    if lexical_match:
+        return True
+
+    ontology_root = (project_root / "context" / "ontology").resolve()
+    try:
+        path.resolve().relative_to(ontology_root)
+    except ValueError:
+        pass
+    else:
+        return True
+
+    # A hardlink outside context/ontology has a different path but the same
+    # inode. Compare only direct ontology children to keep this check bounded.
+    try:
+        candidate_stat = path.stat()
+        if candidate_stat.st_nlink <= 1 or not ontology_root.is_dir():
+            return False
+        for ontology_file in ontology_root.iterdir():
+            if ontology_file.is_symlink() or not ontology_file.is_file():
+                continue
+            ontology_stat = ontology_file.stat()
+            if (
+                ontology_stat.st_dev == candidate_stat.st_dev
+                and ontology_stat.st_ino == candidate_stat.st_ino
+            ):
+                return True
+    except OSError:
+        return False
+    return False
 
 
 def validate_project_path(path: str, project_path: Path) -> Path:
@@ -75,6 +128,9 @@ def validate_project_path(path: str, project_path: Path) -> Path:
     if resolved.name.lower() in BLOCKED_FILES:
         raise ValueError(f"Access to sensitive file blocked: {resolved.name}")
 
+    if is_ontology_path(resolved, project_root):
+        raise ValueError("Use the ontology term tools to read ontology context.")
+
     return resolved
 
 
@@ -101,9 +157,7 @@ def validate_report_path(path: str, project_path: Path) -> Path:
 
     # Layer 3: Containment — must be within target/reports/
     if not resolved.is_relative_to(reports_root):
-        raise ValueError(
-            f"Path must be within target/reports/: {path}"
-        )
+        raise ValueError(f"Path must be within target/reports/: {path}")
 
     # Layer 4: Symlink check
     if resolved.is_symlink():
