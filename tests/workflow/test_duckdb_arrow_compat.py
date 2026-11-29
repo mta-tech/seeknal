@@ -358,3 +358,22 @@ def test_real_duckdb_task_pipeline_paths(tmp_path):
     # Arrow Table input with zero stages (direct relation -> reader -> table)
     df_result = DuckDBTask(name="from_arrow").add_input(dataframe=_sample_table()).transform()
     _assert_arrow_table_matches(df_result)
+
+
+def test_no_direct_fetch_arrow_table_calls_in_src_or_tools():
+    """DuckDB 2.0 removed fetch_arrow_table(); all callers must use result_to_arrow_table()."""
+    from pathlib import Path
+
+    repo_root = Path(__file__).resolve().parents[2]
+    offenders: list[str] = []
+    for base in (repo_root / "src", repo_root / "tools"):
+        if not base.exists():
+            continue
+        for py_file in sorted(base.rglob("*.py")):
+            rel = py_file.relative_to(repo_root).as_posix()
+            if rel == "src/seeknal/utils/duckdb_arrow.py":
+                continue
+            text = py_file.read_text(encoding="utf-8")
+            if ".fetch_arrow_table(" in text:
+                offenders.append(rel)
+    assert offenders == [], f"Direct .fetch_arrow_table() calls break DuckDB 2.0: {offenders}"

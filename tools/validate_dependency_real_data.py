@@ -33,6 +33,8 @@ import pydantic_ai.models
 from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart, ToolReturnPart
 from pydantic_ai.models.function import FunctionModel
 from temporalio.client import Client
+
+from seeknal.utils.duckdb_arrow import result_to_arrow_table
 from temporalio.worker import UnsandboxedWorkflowRunner, Worker
 
 from seeknal.ask.agents.agent import create_agent
@@ -244,10 +246,12 @@ def validate(csv_path: Path) -> dict:
                     "SET s3_endpoint='127.0.0.1:19240'; SET s3_use_ssl=false; SET s3_url_style='path'"
                 )
                 con.execute("SET s3_access_key_id='local'; SET s3_secret_access_key='local'")
-                independent = con.execute(
-                    "SELECT * FROM iceberg_scan(?) ORDER BY observation_id",
-                    [table.metadata_location],
-                ).fetch_arrow_table()
+                independent = result_to_arrow_table(
+                    con.execute(
+                        "SELECT * FROM iceberg_scan(?) ORDER BY observation_id",
+                        [table.metadata_location],
+                    )
+                )
                 assert independent.cast(expected.schema).equals(expected)
                 objects = len(fs.find(root))
             agent_receipt = asyncio.run(agent_and_callback(directory / "project", frame))
