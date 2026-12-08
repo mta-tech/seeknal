@@ -1,12 +1,13 @@
-"""upload_to_s3 — export query results OR computed data to a downloadable CSV.
+"""upload_to_s3 — export query results, computed data, or an existing file.
 
-General dual-mode tool (r4). The agent provides either a Raw SQL query (Mode 1)
-or pre-computed rows (Mode 2) — the tool builds a CSV, uploads it to SeaweedFS
+General tri-mode tool (r4). The agent provides a Raw SQL query (Mode 1),
+pre-computed rows (Mode 2), or a project-local file (Mode 3) — the tool builds
+a CSV (Modes 1/2) or takes the file bytes (Mode 3) and uploads to SeaweedFS
 through iba-storage's v26.7.0 presigned-URL flow, and registers a
 ``pending_upload`` so the gateway streaming layer emits an ``upload_complete``
 event (the frontend renders a Download button).
 
-Two modes:
+Three modes:
   - **Mode 1 (SQL):** ``upload_to_s3(filename, sql="SELECT ...")`` — tool
     executes the SQL via ``ctx.repl.execute_oneshot`` and uses the column names
     from the cursor as the CSV header. Use this when the data lives in a
@@ -19,8 +20,15 @@ Two modes:
     provided rows and column names. Use this when the data is computed
     in-process and not SQL-queryable (forecast.points from run_forecast,
     future analytics tools, etc).
+  - **Mode 3 (file):** ``upload_to_s3(filename="report.xlsx",
+    file_path="target/laporan/report.xlsx")`` — uploads the bytes of an
+    existing project-local file produced by a committed script (a report
+    builder, etc). Mutually exclusive with ``sql=`` and ``data=``. The path
+    must resolve inside ``ctx.project_path`` (never an arbitrary filesystem
+    location) and the extension must be in ``MIME_BY_EXT`` (currently
+    ``.csv``/``.xlsx``) — the extension picks the upload/download content type.
 
-Both modes produce the same outcome: CSV bytes → presigned PUT → SeaweedFS →
+All modes produce the same outcome: bytes → presigned PUT → SeaweedFS →
 ``ctx.pending_upload`` → gateway emits ``upload_complete``.
 
 ``expires_at`` is sourced VERBATIM from the server response
@@ -39,6 +47,7 @@ import logging
 import re
 import time
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -49,13 +58,26 @@ logger = logging.getLogger(__name__)
 # (agent.py) and injected via ToolContext.iba_storage_presign_url/iba_storage_api_key
 # -- this module never reads os.environ for storage config. See _context.py's ToolContext.
 
+# Mode 3 (file): extension → MIME mapping + hard size cap. Only types the
+# platform already understands (CSV source of truth, XLSX rendition) are
+# accepted; anything else is rejected with a clear error instead of being
+# stored under the wrong content type.
+MIME_BY_EXT = {
+    ".csv": "text/csv",
+    ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+}
+FILE_MODE_MAX_BYTES = 25 * 1024 * 1024
+
+
 def upload_to_s3(
     filename: str,
     sql: str = "",
     data: list[list[Any]] | None = None,
     columns: list[str] | None = None,
+    file_path: str = "",
 ) -> str:
-    """Export query result OR computed data to a downloadable CSV.
+    """Export a query result, computed data, or an existing file to a
+    downloadable file.
 
     Mode 1 (SQL):  ``upload_to_s3(filename, sql="SELECT ...")``
         Tool executes the SQL via ``ctx.repl.execute_oneshot`` and uses the
@@ -66,8 +88,15 @@ def upload_to_s3(
         Use for computed results that are not SQL-queryable (e.g. forecast
         projection points from ``run_forecast``).
 
-    The two arguments are mutually exclusive: provide ``sql=`` OR
-    ``data=``+``columns=``, never both.
+    Mode 3 (file): ``upload_to_s3(filename="report.xlsx",
+        file_path="target/laporan/report.xlsx")``
+        Uploads the bytes of a project-local file produced by a committed
+        script (a report builder, etc). ``file_path`` must resolve inside the
+        project directory; the extension (``.csv``/``.xlsx``) picks the
+        upload/download content type.
+
+    The three sources are mutually exclusive: provide ``sql=`` OR
+    ``data=``+``columns=`` OR ``file_path=``, never more than one.
 
     Args:
         filename: Download filename, e.g. ``"registrations-2026.csv"`` or
@@ -79,6 +108,11 @@ def upload_to_s3(
             is one row; its length must match ``columns``.
         columns: Column names for the CSV header (Mode 2). Required with
             ``data=``; ignored in Mode 1.
+        file_path: Project-local path of an existing file to upload (Mode 3).
+            Mutually exclusive with ``sql=`` and ``data=``. Relative paths are
+            resolved against the project directory; ``..`` and paths outside
+            the project are rejected. Size-capped; extension must be
+            ``.csv`` or ``.xlsx``.
 
     Returns:
         A confirmation string on success -- deliberately WITHOUT the raw
@@ -111,37 +145,62 @@ def upload_to_s3(
 
     ctx = get_tool_context()
 
-    # ── STEP 1: resolve (columns, rows) from one of the two modes ─────────
-    mode = _resolve_mode(sql=sql, data=data, columns=columns)
-    if isinstance(mode, str):
-        # Argument-mismatch error — surface as Kesalahan block, no tool_result
-        # record (the tool never reached the network).
-        return mode
-    cols, rows, used_sql_mode = mode
-
-    if not rows:
-        record_tool_result(
-            "upload_to_s3", "empty",
-            args={"filename": filename, "mode": "sql" if used_sql_mode else "data"},
+    # ── STEP 0: Mode 3 (file) short-circuits before SQL/data resolution ────
+    # Mutually exclusive with both other modes: file_path is a source of
+    # bytes, sql/data are sources of CSV rows — never both.
+    has_file = bool(file_path and file_path.strip())
+    if has_file and (bool(sql and sql.strip()) or data is not None):
+        return (
+            "## Kesalahan\n\n"
+            "**upload_to_s3 argument conflict.**\n\n"
+            "Provide either ``file_path=`` (Mode 3) OR ``sql=`` (Mode 1) OR "
+            "``data=``+``columns=`` (Mode 2) — the modes are mutually exclusive."
         )
-        return "No rows to export."
+    if has_file:
+        read = _read_file_payload(ctx, file_path, filename)
+        if isinstance(read, str):
+            # Validation error — surface as Kesalahan block, no tool_result
+            # record (the tool never reached the network).
+            return read
+        csv_bytes, filename, content_type = read
+        used_sql_mode = False
+        mode_label = "file"
+        cols: list[str] = []
+        rows: list[list[Any]] = []
+    else:
+        # ── STEP 1: resolve (columns, rows) from one of the two modes ───────
+        mode = _resolve_mode(sql=sql, data=data, columns=columns)
+        if isinstance(mode, str):
+            # Argument-mismatch error — surface as Kesalahan block, no tool_result
+            # record (the tool never reached the network).
+            return mode
+        cols, rows, used_sql_mode = mode
+        mode_label = "sql" if used_sql_mode else "data"
 
-    # Mode 1 (SQL, the agent's deliberate one-shot export per the project's
-    # analyst skill) gets a filename derived from the user's question instead
-    # of whatever the agent passed — deterministic and consistent regardless
-    # of how carefully the agent named it. Mode 2
-    # (forecast's self-upload, D7) is untouched: it already names files well
-    # (`forecast-{table}-{timestamp}.csv`) and changing it risks that
-    # already-verified-live behavior for no benefit.
-    if used_sql_mode:
-        filename = _derive_filename_from_question(getattr(ctx, "current_question", None), sql)
+        if not rows:
+            record_tool_result(
+                "upload_to_s3", "empty",
+                args={"filename": filename, "mode": mode_label},
+            )
+            return "No rows to export."
 
-    # ── STEP 2: BUILD CSV (header from cols; no metadata rows mixed in) ────
-    buf = io.StringIO()
-    writer = csv.writer(buf)
-    writer.writerow(cols)
-    writer.writerows(rows)
-    csv_bytes = buf.getvalue().encode("utf-8")
+        # Mode 1 (SQL, the agent's deliberate one-shot export per the project's
+        # analyst skill) gets a filename derived from the user's question instead
+        # of whatever the agent passed — deterministic and consistent regardless
+        # of how carefully the agent named it. Mode 2
+        # (forecast's self-upload, D7) is untouched: it already names files well
+        # (`forecast-{table}-{timestamp}.csv`) and changing it risks that
+        # already-verified-live behavior for no benefit.
+        if used_sql_mode:
+            filename = _derive_filename_from_question(getattr(ctx, "current_question", None), sql)
+
+        # ── STEP 2: BUILD CSV (header from cols; no metadata rows mixed in) ──
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        writer.writerow(cols)
+        writer.writerows(rows)
+        csv_bytes = buf.getvalue().encode("utf-8")
+        content_type = "text/csv"
 
     # ── STEP 3: presigned URLs + server-computed expiry (W13-B update) ─────
     # Presign URL resolved once at session init and stored on ToolContext.
@@ -154,14 +213,14 @@ def upload_to_s3(
                 TERMINAL_DEPENDENCY_UNAVAILABLE,
                 "Storage belum dikonfigurasi -- set IBA_STORAGE_URL atau SEEKNAL_GATEWAY_URL.",
             ),
-            args={"filename": filename, "mode": "sql" if used_sql_mode else "data"},
+            args={"filename": filename, "mode": mode_label},
         )
         return "Storage belum dikonfigurasi -- set IBA_STORAGE_URL atau SEEKNAL_GATEWAY_URL."
 
     try:
         resp = httpx.post(
             presign_url,
-            json={"filename": filename, "content_type": "text/csv"},
+            json={"filename": filename, "content_type": content_type},
             headers={"X-API-Key": ctx.iba_storage_api_key},
             timeout=30.0,
         )
@@ -174,7 +233,7 @@ def upload_to_s3(
                 TERMINAL_DEPENDENCY_UNAVAILABLE,
                 "Storage unavailable (timeout or connection failed).",
             ),
-            args={"filename": filename, "mode": "sql" if used_sql_mode else "data"},
+            args={"filename": filename, "mode": mode_label},
         )
         return "Storage unavailable (timeout or connection failed)."
     except httpx.HTTPStatusError as exc:
@@ -184,7 +243,7 @@ def upload_to_s3(
                 TERMINAL_DEPENDENCY_UNAVAILABLE,
                 f"Failed to obtain presigned URL: HTTP {exc.response.status_code}.",
             ),
-            args={"filename": filename, "mode": "sql" if used_sql_mode else "data"},
+            args={"filename": filename, "mode": mode_label},
         )
         return f"Failed to obtain presigned URL: HTTP {exc.response.status_code}."
 
@@ -194,7 +253,7 @@ def upload_to_s3(
         put = httpx.put(
             urls["upload_url"],
             content=csv_bytes,
-            headers={"Content-Type": "text/csv"},
+            headers={"Content-Type": content_type},
             timeout=60.0,
         )
         put.raise_for_status()
@@ -210,7 +269,7 @@ def upload_to_s3(
                 TERMINAL_DEPENDENCY_UNAVAILABLE,
                 f"CSV upload failed: storage endpoint unreachable ({type(exc).__name__}).",
             ),
-            args={"filename": filename, "mode": "sql" if used_sql_mode else "data"},
+            args={"filename": filename, "mode": mode_label},
         )
         return f"CSV upload failed: storage endpoint unreachable ({type(exc).__name__})."
     except httpx.HTTPStatusError as exc:
@@ -220,7 +279,7 @@ def upload_to_s3(
                 TERMINAL_DEPENDENCY_UNAVAILABLE,
                 f"CSV upload failed: storage rejected the write (HTTP {exc.response.status_code}).",
             ),
-            args={"filename": filename, "mode": "sql" if used_sql_mode else "data"},
+            args={"filename": filename, "mode": mode_label},
         )
         return f"CSV upload failed: storage rejected the write (HTTP {exc.response.status_code})."
 
@@ -254,17 +313,19 @@ def upload_to_s3(
     # dataset. Matters most for Mode 2, whose rows a tool computed in-process
     # and no query can reproduce -- charting those from SQL would silently drop
     # the computed part. Best-effort: a registry failure must never fail an
-    # upload that already succeeded.
-    try:
-        register_exported_dataset(filename, list(cols), rows, ctx=ctx)
-    except Exception:
-        logger.exception(
-            "[upload_to_s3] dataset registration failed; upload unaffected"
-        )
+    # upload that already succeeded. Mode 3 carries no rows (binary file) --
+    # nothing to chart, so registration is skipped.
+    if not has_file:
+        try:
+            register_exported_dataset(filename, list(cols), rows, ctx=ctx)
+        except Exception:
+            logger.exception(
+                "[upload_to_s3] dataset registration failed; upload unaffected"
+            )
 
     record_tool_result(
         "upload_to_s3", urls.get("download_url", ""),
-        args={"filename": filename, "mode": "sql" if used_sql_mode else "data"},
+        args={"filename": filename, "mode": mode_label},
     )
     return (
         "Upload complete. A Download button for this file is now shown to "
@@ -272,6 +333,53 @@ def upload_to_s3(
         "in your answer -- refer to it in prose only if relevant (e.g. "
         "\"the full data is available via the Download button below\")."
     )
+
+
+def _read_file_payload(
+    ctx: Any, file_path: str, filename: str
+) -> "tuple[bytes, str, str] | str":
+    """Mode 3: read a project-local file and derive (bytes, name, content_type).
+
+    Guards, in order: the path must resolve inside ``ctx.project_path``
+    (``..`` traversal and absolute paths outside the project are rejected —
+    the tool must never read an arbitrary filesystem location), the file must
+    exist, the size is capped at ``FILE_MODE_MAX_BYTES``, and the extension
+    must be in ``MIME_BY_EXT`` (it picks the upload/download content type).
+    The display name is ``filename`` when provided, else the file's basename.
+    Returns a ``## Kesalahan`` markdown block string on any violation (caller
+    returns it as-is), mirroring ``_resolve_mode``'s error contract.
+    """
+    root = Path(ctx.project_path).resolve()
+    raw = Path(file_path)
+    p = (root / raw).resolve() if not raw.is_absolute() else raw.resolve()
+    if root not in p.parents and p != root:
+        return (
+            "## Kesalahan\n\n"
+            "**file_path di luar project.**\n\n"
+            "Path harus berada di dalam direktori project."
+        )
+    if not p.is_file():
+        return (
+            "## Kesalahan\n\n"
+            "**file tidak ditemukan.**\n\n"
+            f"``file_path`` tidak menunjuk ke file yang ada: ``{file_path}``."
+        )
+    if p.stat().st_size > FILE_MODE_MAX_BYTES:
+        return (
+            "## Kesalahan\n\n"
+            "**file terlalu besar.**\n\n"
+            f"Batas Mode file adalah {FILE_MODE_MAX_BYTES // (1024 * 1024)} MB."
+        )
+    content_type = MIME_BY_EXT.get(p.suffix.lower())
+    if content_type is None:
+        allowed = ", ".join(sorted(MIME_BY_EXT))
+        return (
+            "## Kesalahan\n\n"
+            "**ekstensi tidak didukung.**\n\n"
+            f"Ekstensi ``{p.suffix or '(tanpa ekstensi)'}`` tidak didukung. "
+            f"Gunakan: {allowed}."
+        )
+    return p.read_bytes(), (filename or p.name), content_type
 
 
 def _derive_filename_from_sql(sql: str) -> str:
