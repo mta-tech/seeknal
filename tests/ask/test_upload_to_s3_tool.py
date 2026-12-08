@@ -284,3 +284,121 @@ def test_upload_sql_mode_exports_all_rows_no_5000_cap(ctx):
     assert lines[1] == "0,row-0"
     assert lines[-1] == "11999,row-11999"
     assert ctx.pending_upload["file_size"] == len(csv_text.encode("utf-8"))
+
+
+# ── Mode 3 (file_path): binary upload of a project-local file ──────────────
+
+XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+
+def _make_file(tmp_path: Path, rel: str, payload: bytes) -> Path:
+    p = tmp_path / rel
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_bytes(payload)
+    return p
+
+
+def _run_file_upload(ctx, tmp_path: Path, rel: str, payload: bytes, filename: str):
+    _make_file(tmp_path, rel, payload)
+    presign = _mock_response(_presign_response())
+    put = _mock_response({"ok": True})
+    with patch("seeknal.ask.agents.tools.upload_to_s3.httpx.post", return_value=presign) as mp, \
+         patch("seeknal.ask.agents.tools.upload_to_s3.httpx.put", return_value=put) as mpu:
+        result = upload_to_s3(filename, file_path=rel)
+    return result, mp, mpu, payload
+
+
+def test_upload_file_mode_xlsx_presign_put_and_pending_upload(ctx, tmp_path):
+    payload = b"PK\x03\x04fake-xlsx-bytes"
+    result, mp, mpu, payload = _run_file_upload(
+        ctx, tmp_path, "target/laporan/Rekap_Sampel_Regionalisasi_Obat_Pekanbaru_2026-11.xlsx",
+        payload, "Rekap_Sampel_Regionalisasi_Obat_Pekanbaru_2026-11.xlsx",
+    )
+    assert result.startswith("Upload complete.")
+    # presign carries the extension-derived content type, not the CSV default
+    assert mp.call_args.kwargs["json"]["content_type"] == XLSX_MIME
+    assert mp.call_args.kwargs["json"]["filename"] == (
+        "Rekap_Sampel_Regionalisasi_Obat_Pekanbaru_2026-11.xlsx"
+    )
+    # PUT streams the raw bytes with the same content type
+    assert mpu.call_args.kwargs["headers"] == {"Content-Type": XLSX_MIME}
+    assert mpu.call_args.kwargs["content"] == payload
+    # pending_upload: model-provided filename is honored in Mode 3 (no
+    # question-slug override), size = actual bytes
+    assert ctx.pending_upload["file_name"] == (
+        "Rekap_Sampel_Regionalisasi_Obat_Pekanbaru_2026-11.xlsx"
+    )
+    assert ctx.pending_upload["file_size"] == len(payload)
+    assert ctx.pending_upload["expires_at"]  # verbatim server expiry, ISO 8601
+
+
+def test_upload_file_mode_csv_keeps_text_csv(ctx, tmp_path):
+    result, mp, mpu, payload = _run_file_upload(
+        ctx, tmp_path, "exports/data.csv", b"a,b\n1,2\n", "data.csv",
+    )
+    assert result.startswith("Upload complete.")
+    assert mp.call_args.kwargs["json"]["content_type"] == "text/csv"
+    assert mpu.call_args.kwargs["headers"] == {"Content-Type": "text/csv"}
+
+
+def test_upload_file_mode_defaults_name_to_basename(ctx, tmp_path):
+    result, mp, mpu, _ = _run_file_upload(
+        ctx, tmp_path, "target/laporan/report.xlsx", b"PK\x03\x04x", "",
+    )
+    assert result.startswith("Upload complete.")
+    assert ctx.pending_upload["file_name"] == "report.xlsx"
+
+
+def test_upload_file_mode_rejects_path_escape(ctx, tmp_path):
+    # File exists OUTSIDE the project root — must never be readable.
+    outside = tmp_path.parent / "outside-secret.xlsx"
+    outside.write_bytes(b"secret")
+    try:
+        result = upload_to_s3("x.xlsx", file_path=str(outside))
+        assert result.startswith("## Kesalahan")
+        assert "di luar project" in result
+        assert ctx.pending_upload is None
+    finally:
+        outside.unlink(missing_ok=True)
+
+
+def test_upload_file_mode_rejects_relative_traversal(ctx, tmp_path):
+    result = upload_to_s3("x.xlsx", file_path="../outside.xlsx")
+    assert result.startswith("## Kesalahan")
+    assert ctx.pending_upload is None
+
+
+def test_upload_file_mode_rejects_missing_file(ctx, tmp_path):
+    result = upload_to_s3("x.xlsx", file_path="target/laporan/not-here.xlsx")
+    assert result.startswith("## Kesalahan")
+    assert "tidak ditemukan" in result
+    assert ctx.pending_upload is None
+
+
+def test_upload_file_mode_rejects_unsupported_extension(ctx, tmp_path):
+    _make_file(tmp_path, "notes.txt", b"hello")
+    result = upload_to_s3("notes.txt", file_path="notes.txt")
+    assert result.startswith("## Kesalahan")
+    assert "ekstensi" in result
+    assert ctx.pending_upload is None
+
+
+def test_upload_file_mode_rejects_oversize(ctx, tmp_path):
+    import seeknal.ask.agents.tools.upload_to_s3 as m
+
+    _make_file(tmp_path, "big.xlsx", b"x" * 8)
+    with patch.object(m, "FILE_MODE_MAX_BYTES", 4):
+        result = upload_to_s3("big.xlsx", file_path="big.xlsx")
+    assert result.startswith("## Kesalahan")
+    assert ctx.pending_upload is None
+
+
+def test_upload_file_mode_conflict_with_sql_and_data(ctx, tmp_path):
+    _make_file(tmp_path, "report.xlsx", b"PK\x03\x04x")
+    result = upload_to_s3("report.xlsx", sql=SQL, file_path="report.xlsx")
+    assert result.startswith("## Kesalahan")
+    assert "mutually exclusive" in result
+    result = upload_to_s3("report.xlsx", data=[[1, 2]], columns=["a", "b"],
+                          file_path="report.xlsx")
+    assert result.startswith("## Kesalahan")
+    assert ctx.pending_upload is None
