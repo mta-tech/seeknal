@@ -473,17 +473,25 @@ async def _run_agent_streaming(
                         raise asyncio.CancelledError() from cleanup_error
             except Exception as exc:
                 error_exc = exc
-                logger.exception(
-                    "[gateway] run failed session=%s tenant=%s",
-                    session_id,
-                    tenant_id,
-                )
                 err_msg = str(exc)
                 if atlas_context is not None:
                     from seeknal.ask.atlas_governed import redact_ask_session
 
                     err_msg = redact_ask_session(
                         err_msg, getattr(atlas_context, "ask_session", None)
+                    )
+                    logger.error(
+                        "[gateway] run failed session=%s tenant=%s: %s: %s",
+                        session_id,
+                        tenant_id,
+                        type(exc).__name__,
+                        err_msg,
+                    )
+                else:
+                    logger.exception(
+                        "[gateway] run failed session=%s tenant=%s",
+                        session_id,
+                        tenant_id,
                     )
                 error_event = {"type": "error", "data": err_msg}
                 await _publish_event_async(

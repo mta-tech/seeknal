@@ -120,8 +120,11 @@ class _RecordingGatewayClient:
     def __init__(self) -> None:
         self.posts: list[tuple[str, dict[str, Any]]] = []
 
-    async def post(self, url: str, *, headers: dict, json: dict, timeout: float) -> None:
+    async def post(
+        self, url: str, *, headers: dict, json: dict, timeout: float
+    ) -> httpx.Response:
         self.posts.append((url, json))
+        return httpx.Response(200)
 
 
 def _set_fake_tool_ctx(
@@ -381,7 +384,15 @@ def test_item_5_without_atlas_block_behaviour_unchanged(tmp_path: Path) -> None:
     assert "atlas_context" not in captured_kwargs
     assert "atlas_transport" not in captured_kwargs
     complete_posts = [p for u, p in gw.posts if u.endswith("/complete")]
-    assert complete_posts == [{"answer": "ok", "event_count": 1, "error": None}]
+    assert complete_posts == [
+        {
+            "answer": "ok",
+            "event_count": 1,
+            "dropped_event_count": 0,
+            "answer_dropped": False,
+            "error": None,
+        }
+    ]
 
 
 def test_review_low_1_literal_or_comment_qualified_name_does_not_bypass_rewrite(
