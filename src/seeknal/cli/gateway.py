@@ -913,11 +913,18 @@ async def _process_http_work_item(
                         logger.debug("[work=%s] shutdown terminal delivery timed out", short_id)
                 raise
             except Exception as exc:  # noqa: BLE001 - surface worker failures to gateway
-                logger.exception(
-                    "[work=%s session=%s] unhandled failure",
-                    short_id, session_id,
-                )
-                error = error or redact_ask_session(str(exc), ask_secret)
+                safe_exc = redact_ask_session(str(exc), ask_secret)
+                if ask_secret is not None:
+                    logger.error(
+                        "[work=%s session=%s] unhandled failure: %s: %s",
+                        short_id, session_id, type(exc).__name__, safe_exc,
+                    )
+                else:
+                    logger.exception(
+                        "[work=%s session=%s] unhandled failure",
+                        short_id, session_id,
+                    )
+                error = error or safe_exc
                 if not terminal_sent:
                     await _send_terminal_best_effort(
                         {"type": "error", "data": error},
