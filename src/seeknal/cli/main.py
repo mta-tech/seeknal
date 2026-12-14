@@ -4593,6 +4593,7 @@ def repl(
             profile_path=profile_path,
             env_name=env,
             skip_history=True,
+            attach_atlas_catalog=True,
         )
 
         try:

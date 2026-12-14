@@ -90,6 +90,7 @@ class REPL:
         profile_path: Optional[Path] = None,
         env_name: Optional[str] = None,
         skip_history: bool = False,
+        attach_atlas_catalog: bool = False,
     ) -> None:
         self.conn = duckdb.connect(":memory:")
         self.attached: set[str] = set()
@@ -98,6 +99,9 @@ class REPL:
         self.project_path = project_path
         self.profile_path = profile_path
         self.env_name = env_name
+        # Only the interactive ``seeknal repl`` command opts in; Ask/agent and other
+        # programmatic REPLs never contact Atlas (see _register_atlas_catalog).
+        self.attach_atlas_catalog = attach_atlas_catalog
         self._registered_parquets: int = 0
         self._registered_pg: int = 0
         self._registered_iceberg: int = 0
@@ -197,11 +201,13 @@ class REPL:
         except Exception as e:
             warnings.warn(f"REPL: Failed to attach Iceberg catalogs: {e}")
 
-        # Phase 3b: Attach the Atlas governed catalog (config-gated, best-effort)
-        try:
-            self._register_atlas_catalog()
-        except Exception as e:
-            warnings.warn(f"REPL: Failed to attach Atlas catalog: {e}")
+        # Phase 3b: Attach the Atlas governed catalog (``seeknal repl`` only,
+        # config-gated, best-effort)
+        if self.attach_atlas_catalog:
+            try:
+                self._register_atlas_catalog()
+            except Exception as e:
+                warnings.warn(f"REPL: Failed to attach Atlas catalog: {e}")
 
         # Phase 1c: Register ask-ingested parquets
         try:
@@ -1184,5 +1190,10 @@ def run_repl(
     env_name: Optional[str] = None,
 ) -> None:
     """Entry point for REPL."""
-    repl = REPL(project_path=project_path, profile_path=profile_path, env_name=env_name)
+    repl = REPL(
+        project_path=project_path,
+        profile_path=profile_path,
+        env_name=env_name,
+        attach_atlas_catalog=True,
+    )
     repl.run()

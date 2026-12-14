@@ -332,3 +332,39 @@ def test_opting_in_is_what_activates_the_gate(
 
     monkeypatch.setenv("ATLAS_GOVERNANCE", "enforce")
     assert create_governance_gate_from_env() is not None
+
+
+def test_ask_repl_does_not_contact_atlas_catalog(
+    atlas_connected: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The REPL Ask builds (and every programmatic REPL) never lists the Atlas catalog."""
+    import warnings
+
+    from seeknal.cli.repl import REPL
+
+    monkeypatch.setattr(
+        "seeknal.integrations.atlas_catalog.create_catalog_client_from_env", _fail
+    )
+    monkeypatch.setattr(REPL, "_register_atlas_catalog", _fail)
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")  # a swallowed Atlas failure warns
+        repl = REPL(project_path=tmp_path, skip_history=True)
+
+    assert "atlas" not in repl.attached
+
+
+def test_seeknal_repl_command_still_attaches_atlas_catalog(
+    atlas_connected: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Explicit ``seeknal repl`` keeps Atlas catalog browsing for logged-in users."""
+    from seeknal.cli.repl import REPL, run_repl
+
+    calls: list[REPL] = []
+    monkeypatch.setattr(REPL, "_register_atlas_catalog", lambda self: calls.append(self))
+    monkeypatch.setattr(REPL, "_setup_history", lambda self: None)
+    monkeypatch.setattr(REPL, "run", lambda self: None)
+
+    run_repl(project_path=tmp_path)
+
+    assert len(calls) == 1

@@ -40,7 +40,10 @@ def test_repl_command_detects_project(tmp_path):
             MockREPL.return_value = instance
             run_repl(project_path=tmp_path, profile_path=None)
             MockREPL.assert_called_once_with(
-                project_path=tmp_path, profile_path=None, env_name=None
+                project_path=tmp_path,
+                profile_path=None,
+                env_name=None,
+                attach_atlas_catalog=True,
             )
 
 
@@ -54,7 +57,10 @@ def test_repl_command_no_project(tmp_path):
             MockREPL.return_value = instance
             run_repl(project_path=None, profile_path=None)
             MockREPL.assert_called_once_with(
-                project_path=None, profile_path=None, env_name=None
+                project_path=None,
+                profile_path=None,
+                env_name=None,
+                attach_atlas_catalog=True,
             )
 
 
