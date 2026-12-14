@@ -611,22 +611,34 @@ def governance_audit_logs(
 def governance_status():
     """Show whether runtime Atlas governance enforcement is active.
 
-    Enforcement activates when ``ATLAS_API_URL`` is configured. When active, Seeknal
-    delegates data-access decisions and column masking to the Atlas backend on every
-    governed read — the rules live in Atlas, not in editable local files.
+    Enforcement is opt-in: it activates when Atlas is configured (``ATLAS_API_URL``
+    or ``seeknal auth config set``) AND ``ATLAS_GOVERNANCE=enforce`` is set (or
+    ``seeknal auth config set --governance``). When active, Seeknal delegates
+    data-access decisions and column masking to the Atlas backend on every governed
+    read — the rules live in Atlas, not in editable local files.
 
     Example:
         seeknal atlas governance status
     """
-    from seeknal.integrations.atlas_governance import create_governance_gate_from_env
+    from seeknal.integrations.atlas_governance import (
+        create_governance_gate_from_env,
+        governance_enabled,
+    )
 
     gate = create_governance_gate_from_env()
     typer.echo("")
     typer.echo(typer.style("Atlas Runtime Governance", bold=True))
     typer.echo("=" * 40)
     if gate is None:
-        _echo_warning("Inactive — ATLAS_API_URL is not set.")
-        typer.echo("Reads pass through ungoverned. Set ATLAS_API_URL to enable enforcement.")
+        if not governance_enabled():
+            _echo_warning("Inactive — enforcement is not enabled.")
+            typer.echo(
+                "Reads pass through ungoverned. Set ATLAS_GOVERNANCE=enforce "
+                "(or `seeknal auth config set --governance`) to enable enforcement."
+            )
+        else:
+            _echo_warning("Inactive — ATLAS_API_URL is not set.")
+            typer.echo("Reads pass through ungoverned. Configure the Atlas API URL to enforce.")
         typer.echo("")
         return
     _echo_success("Active — access decisions delegated to Atlas.")
@@ -658,7 +670,7 @@ def governance_check(
     """
     from seeknal.integrations.atlas_governance import create_governance_gate_from_env
 
-    gate = create_governance_gate_from_env()
+    gate = create_governance_gate_from_env(require_enabled=False)
     if gate is None:
         _echo_error("Atlas governance is not configured (set ATLAS_API_URL).")
         raise typer.Exit(2)

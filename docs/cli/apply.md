@@ -67,8 +67,10 @@ exits with an error so the sync issue is visible.
 ## Runtime data-access governance
 
 The same Atlas configuration also activates **runtime** governance for data reads.
-When `ATLAS_API_URL` is set, Seeknal delegates read decisions to the Atlas backend
-(OpenFGA-backed) instead of trusting local configuration:
+Governance enforcement is **opt-in**. When Atlas is configured (`ATLAS_API_URL`, or
+`seeknal auth config set`) **and** `ATLAS_GOVERNANCE=enforce` is set (or
+`seeknal auth config set --governance`), Seeknal delegates read decisions to the
+Atlas backend (OpenFGA-backed) instead of trusting local configuration:
 
 - Source **sample reads** (`seeknal source sync`, the `preview` context template) are
   access-checked per table, and any columns Atlas classifies as sensitive are masked
@@ -76,13 +78,15 @@ When `ATLAS_API_URL` is set, Seeknal delegates read decisions to the Atlas backe
 - The gate is **fail-closed**: a denied decision *or* an unreachable Atlas yields no
   rows (the preview degrades to "Preview unavailable"). Set `ATLAS_FAIL_OPEN=true`
   only where availability must outweigh enforcement.
-- When `ATLAS_API_URL` is unset, governance is inactive and reads pass through
-  unchanged.
+- When enforcement is not enabled, or `ATLAS_API_URL` is unset, governance is
+  inactive and reads pass through unchanged. Connecting to Atlas (for the catalog,
+  login, or publishing) does not turn enforcement on by itself.
 
 Relevant environment variables:
 
 ```bash
-export ATLAS_API_URL="http://atlas-dev-server:8000"   # activates governance
+export ATLAS_API_URL="http://atlas-dev-server:8000"   # Atlas endpoint
+export ATLAS_GOVERNANCE="enforce"                     # opt in to enforcement (default: off)
 export ATLAS_API_TOKEN="<optional bearer token>"
 export ATLAS_FAIL_OPEN="false"                        # default: fail-closed
 export ATLAS_ACTOR="alice@example.com"                # defaults to the OS user

@@ -33,6 +33,16 @@ over the config file (`ATLAS_API_URL`, `ATLAS_PORTAL_URL`, `KEYCLOAK_ISSUER`,
 With none of these set the whole group is inactive (commands exit with a hint) and
 `seeknal run` is ungoverned — full backward compatibility.
 
+Runtime governance enforcement is **opt-in**. Connecting to Atlas enables the
+`seeknal dataset` catalog commands, but `seeknal run`, Ask `execute_sql`/`upload_to_s3`
+and source previews are only access-checked and masked once you opt in:
+
+```bash
+seeknal auth config set --host atlas-dev --governance   # persist the opt-in
+export ATLAS_GOVERNANCE=enforce                          # or per shell / deployment
+seeknal atlas governance status                          # confirm it is active
+```
+
 ## Discover → inspect
 
 ```bash
@@ -69,9 +79,9 @@ Reference it in a transform with `ref('source.sales')` and run:
 seeknal run
 ```
 
-`seeknal run` enforces access on every source node before it runs (`_enforce_pre_run`):
-a dataset you have no grant for aborts the run with the Atlas reason — governance is
-not optional and the rules live in Atlas, not in editable local files.
+With governance enabled, `seeknal run` enforces access on every source node before it
+runs (`_enforce_pre_run`): a dataset you have no grant for aborts the run with the
+Atlas reason, and the rules live in Atlas, not in editable local files.
 
 ## Request access · annotate
 
