@@ -240,7 +240,9 @@ class MaterializationDispatcher:
             libpq = pg_config.to_libpq_string()
             alias = "_schema_check"
             con.execute("INSTALL postgres; LOAD postgres;")
-            con.execute(f"ATTACH '{libpq}' AS {alias} (TYPE POSTGRES)")
+            from seeknal.connections.postgresql import attach_postgres  # ty: ignore[unresolved-import]
+
+            attach_postgres(con, libpq, alias)
             try:
                 con.execute(
                     f"CALL postgres_execute('{alias}', "

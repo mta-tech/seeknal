@@ -62,13 +62,13 @@ class PostgreSQLConfig:
             connect_timeout=T keepalives=1 keepalives_idle=N ..."
         """
         parts = [
-            f"host={self.host}",
+            f"host={libpq_quote(str(self.host))}",
             f"port={self.port}",
-            f"dbname={self.database}",
-            f"user={self.user}",
+            f"dbname={libpq_quote(str(self.database))}",
+            f"user={libpq_quote(str(self.user))}",
         ]
         if self.password:
-            parts.append(f"password={self.password}")
+            parts.append(f"password={libpq_quote(str(self.password))}")
         parts.append(f"sslmode={self.sslmode}")
         parts.append(f"connect_timeout={self.connect_timeout}")
         if self.keepalives:
@@ -248,23 +248,76 @@ def build_attach_string(config: PostgreSQLConfig) -> str:
     return config.to_libpq_string()
 
 
+def libpq_quote(value: str) -> str:
+    """Quote a libpq keyword/value-format value when it needs quoting.
+
+    libpq values containing whitespace, quotes or backslashes (or empty values)
+    must be wrapped in single quotes with ``\\`` and ``'`` backslash-escaped.
+    Values containing ``"`` are quoted too, so :func:`mask_password` can mask
+    them even inside DuckDB's double-quoted error messages.
+    Unquoted, such a password both breaks the connection string and defeats
+    :func:`mask_password` (only the first word would be masked).
+    """
+    if value and not any(c.isspace() or c in "'\\\"" for c in value):
+        return value
+    escaped = value.replace("\\", "\\\\").replace("'", "\\'")
+    return f"'{escaped}'"
+
+
+# libpq ``password=`` value: a single-quoted value (with backslash escapes,
+# possibly unterminated in a truncated message) or a bare token. Case-insensitive.
+_LIBPQ_PASSWORD_RE = re.compile(r"(?i)(\bpassword\s*=\s*)('(?:[^'\\]|\\.)*'?|[^\s\"]+)")
+# URL ``scheme://user:password@host``: the password runs to the LAST ``@`` of
+# the authority, so a raw ``@`` inside the password is still masked.
+_URL_PASSWORD_RE = re.compile(r"(?i)(\b[a-z][a-z0-9+.-]*://[^:/?#@\s\"]*:)[^\s/?#\"]*(@)")
+
+
 def mask_password(conn_str: str) -> str:
     """Replace password values with '***' for safe logging.
 
-    Handles both libpq format (password=secret) and URL format
-    (postgresql://user:secret@host).
+    Handles libpq format (``password=secret``, ``password='with spaces'``, any
+    case) and URL format (``postgresql://user:secret@host``, including a raw
+    ``@`` in the password). Also safe on DuckDB error messages, which embed the
+    full connection string.
 
     Args:
-        conn_str: Connection string that may contain a password
+        conn_str: Connection string (or message) that may contain a password
 
     Returns:
         String with password masked
     """
-    # Mask libpq format: password=secret (space-delimited or end of string)
-    masked = re.sub(r"(password=)\S+", r"\1***", conn_str)
-    # Mask URL format: ://user:password@
-    masked = re.sub(r"(://[^:]+:)[^@]+(@)", r"\1***\2", masked)
+    masked = _LIBPQ_PASSWORD_RE.sub(r"\1***", conn_str)
+    masked = _URL_PASSWORD_RE.sub(r"\1***\2", masked)
     return masked
+
+
+def attach_postgres(con: Any, dsn: str, alias: str, *, read_only: bool = False) -> None:
+    """ATTACH a PostgreSQL database in DuckDB without leaking its password.
+
+    DuckDB embeds the full connection string -- password included -- in the
+    error it raises when an ATTACH fails (``Unable to connect to Postgres at
+    "host=... password=..."``). This helper escapes ``dsn`` for the SQL string
+    literal and, on failure, re-raises the same exception type with the
+    password masked and the original exception detached (``from None``) so no
+    log, warning, traceback or error message can carry the secret.
+
+    Args:
+        con: DuckDB connection (the postgres extension must be loaded).
+        dsn: libpq connection string, e.g. from ``PostgreSQLConfig.to_libpq_string()``.
+        alias: Catalog alias, already quoted by the caller if needed.
+        read_only: Attach with ``READ_ONLY``.
+    """
+    options = "TYPE POSTGRES, READ_ONLY" if read_only else "TYPE POSTGRES"
+    sql_dsn = dsn.replace("'", "''")
+    try:
+        con.execute(f"ATTACH '{sql_dsn}' AS {alias} ({options})")
+    except Exception as exc:
+        safe = mask_password(str(exc))
+        try:
+            masked_exc = type(exc)(safe)
+        except Exception:
+            masked_exc = RuntimeError(safe)
+        raise masked_exc from None
 
 
 def check_postgresql_connection(config: PostgreSQLConfig) -> tuple[bool, str]:
@@ -289,13 +342,13 @@ def check_postgresql_connection(config: PostgreSQLConfig) -> tuple[bool, str]:
         db = duckdb_mod.connect()
         try:
             db.execute("INSTALL postgres; LOAD postgres;")
-            db.execute(f"ATTACH '{conn_str}' AS pg_test (TYPE POSTGRES, READ_ONLY)")
+            attach_postgres(db, conn_str, "pg_test", read_only=True)
             db.execute("SELECT 1")
             return True, f"Connected to PostgreSQL at {config.host}:{config.port}/{config.database}"
         finally:
             db.close()
     except Exception as e:
-        return False, f"Connection failed: {e}"
+        return False, f"Connection failed: {mask_password(str(e))}"
 
 
 def map_postgresql_type_to_duckdb(pg_type: str) -> str:

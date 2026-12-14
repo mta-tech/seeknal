@@ -445,17 +445,23 @@ def _load_postgresql_source(table: str, params: dict, project_path: Path):
         _echo_warning("PostgreSQL: no database configured — skipping preview")
         return None
 
-    dsn = f"host={host} port={port} dbname={database}"
+    from seeknal.connections.postgresql import (  # ty: ignore[unresolved-import]
+        attach_postgres,
+        libpq_quote,
+        mask_password,
+    )
+
+    dsn = f"host={libpq_quote(str(host))} port={port} dbname={libpq_quote(str(database))}"
     if user:
-        dsn += f" user={user}"
+        dsn += f" user={libpq_quote(str(user))}"
     if password:
-        dsn += f" password={password}"
+        dsn += f" password={libpq_quote(str(password))}"
     dsn += " connect_timeout=5"
 
     con = duckdb.connect()
     try:
         con.execute("INSTALL postgres; LOAD postgres;")
-        con.execute(f"ATTACH '{dsn}' AS pg_db (TYPE postgres, READ_ONLY)")
+        attach_postgres(con, dsn, "pg_db", read_only=True)
 
         if query:
             df = con.execute(f"SELECT * FROM postgres_query('pg_db', '{query}')").df()
@@ -470,7 +476,7 @@ def _load_postgresql_source(table: str, params: dict, project_path: Path):
         return df
     except Exception as e:
         con.close()
-        _echo_warning(f"Could not load PostgreSQL source: {e}")
+        _echo_warning(f"Could not load PostgreSQL source: {mask_password(str(e))}")
         _echo_info("Check connection config or use 'seeknal run' for full execution")
         return None
 

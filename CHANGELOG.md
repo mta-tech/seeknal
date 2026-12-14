@@ -24,6 +24,7 @@ See the [2.15.0 release notes](docs/releases/2.15.0.md).
 ### Security
 - `upload_to_s3` file mode is refused while an Atlas governance gate is active, because file bytes cannot be masked.
 - `upload_to_s3` file paths go through the shared project path validator: traversal is stripped, paths must stay inside the project (absolute paths only when they resolve inside it), symlink escapes, sensitive files and raw ontology files are rejected. The file's extension is appended to the download filename when missing (so an `.xlsx` is never downloaded as `.csv`), and empty files are rejected.
+- PostgreSQL passwords no longer reach run logs, warnings, error messages or tracebacks ([#145](https://github.com/mta-tech/seeknal/issues/145)). DuckDB embeds the full connection string in a failed `ATTACH` error; every Postgres `ATTACH` (materialization, schema creation, sources, watermarks, dry-run preview, REPL, connection test) now goes through one helper that masks the error and drops the original exception. `mask_password` also covers quoted values, any letter case and `@` inside URL passwords, and libpq values with spaces or quotes are now quoted correctly, so such passwords no longer break the connection string.
 
 ## [2.14.0] - Unreleased
 

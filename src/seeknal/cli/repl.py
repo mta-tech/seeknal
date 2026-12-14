@@ -390,6 +390,7 @@ class REPL:
         """Phase 2: Attach PostgreSQL connections read-only via DuckDB ATTACH."""
         from seeknal.workflow.materialization.profile_loader import ProfileLoader
         from seeknal.connections.postgresql import (
+            attach_postgres,
             build_attach_string,
             parse_postgresql_config,
             parse_postgresql_url,
@@ -445,9 +446,8 @@ class REPL:
                         pg_config = parse_postgresql_config(raw_config)
 
                     conn_str = build_attach_string(pg_config)
-                    self.conn.execute(
-                        f"ATTACH '{conn_str}' AS \"{source.namespace}\" "
-                        "(TYPE postgres, READ_ONLY)"
+                    attach_postgres(
+                        self.conn, conn_str, f'"{source.namespace}"', read_only=True
                     )
                     self.attached.add(source.namespace)
                     self._registered_pg += 1
@@ -464,9 +464,7 @@ class REPL:
                 pg_config = parse_postgresql_config(config)
                 pg_config.connect_timeout = min(pg_config.connect_timeout, 5)
                 conn_str = build_attach_string(pg_config)
-                self.conn.execute(
-                    f"ATTACH '{conn_str}' AS \"{name}\" (TYPE postgres, READ_ONLY)"
-                )
+                attach_postgres(self.conn, conn_str, f'"{name}"', read_only=True)
                 self.attached.add(name)
                 self._registered_pg += 1
             except Exception:
@@ -906,16 +904,18 @@ Manage sources:
         """Attach PostgreSQL database."""
         from urllib.parse import urlparse
 
+        from seeknal.connections.postgresql import attach_postgres, libpq_quote
+
         parsed = urlparse(url)
 
         conn_str = (
-            f"host={parsed.hostname or 'localhost'} "
+            f"host={libpq_quote(parsed.hostname or 'localhost')} "
             f"port={parsed.port or 5432} "
-            f"dbname={parsed.path.lstrip('/')} "
-            f"user={parsed.username or ''} "
-            f"password={parsed.password or ''}"
+            f"dbname={libpq_quote(parsed.path.lstrip('/'))} "
+            f"user={libpq_quote(parsed.username or '')} "
+            f"password={libpq_quote(parsed.password or '')}"
         )
-        self.conn.execute(f"ATTACH '{conn_str}' AS {alias} (TYPE postgres)")
+        attach_postgres(self.conn, conn_str, alias)
 
     def _attach_mysql(self, alias: str, url: str) -> None:
         """Attach MySQL database."""
