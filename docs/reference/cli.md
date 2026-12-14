@@ -2117,12 +2117,7 @@ seeknal connection-test starrocks://user:pass@host:9030/db
 
 Atlas Data Platform integration commands.
 
-Provides access to Atlas governance, lineage, and API capabilities from the Seeknal CLI.
-
-**Installation:**
-```bash
-pip install seeknal[atlas]
-```
+Provides access to Atlas governance and lineage capabilities from the Seeknal CLI.
 
 **Usage:**
 ```bash
@@ -2130,21 +2125,13 @@ seeknal atlas [OPTIONS] COMMAND [ARGS]...
 ```
 
 **Subcommands:**
-- `info` - Show Atlas integration information
-- `api` - Manage the Atlas Seeknal API server
 - `governance` - Data governance operations
 - `lineage` - Lineage tracking and publishing
 
 **Examples:**
 ```bash
-# Show Atlas info
-seeknal atlas info
-
-# Start API server
-seeknal atlas api start --port 8000
-
-# Check API status
-seeknal atlas api status
+# Show whether governance enforcement is active
+seeknal atlas governance status
 
 # Get governance statistics
 seeknal atlas governance stats

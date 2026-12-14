@@ -26,10 +26,9 @@ Version Management:
     seeknal version show <fg> --version <N>     Show specific version details
     seeknal version diff <fg> --from 1 --to 2   Compare schemas between versions
 
-Atlas Data Platform Integration (requires: pip install seeknal[atlas]):
-    seeknal atlas info                          Show Atlas integration info
-    seeknal atlas api start                     Start the Atlas API server
-    seeknal atlas api status                    Check API server status
+Atlas Data Platform Integration:
+    seeknal atlas governance status             Show whether enforcement is active
+    seeknal atlas governance check <resource>   Check an access decision
     seeknal atlas governance stats              Get governance statistics
     seeknal atlas governance policies           List governance policies
     seeknal atlas governance violations         List policy violations
@@ -76,9 +75,6 @@ Examples:
 
     # Validate feature data quality
     $ seeknal validate-features user_features --mode fail
-
-    # Start Atlas API (requires: pip install seeknal[atlas])
-    $ seeknal atlas api start --port 8000
 
     # View governance statistics
     $ seeknal atlas governance stats
@@ -328,34 +324,15 @@ except ImportError:
 
 
 # =============================================================================
-# Atlas Integration (Optional)
+# Atlas Integration
 # =============================================================================
-# The Atlas command group is loaded dynamically if atlas-data-platform is installed.
-# This allows Seeknal to work standalone while providing Atlas features when available.
 
 
 def _register_atlas_commands():
-    """Register Atlas commands if atlas-data-platform is available."""
-    try:
-        from seeknal.cli.atlas import atlas_app
+    """Register the Atlas command group (talks to Atlas over HTTP)."""
+    from seeknal.cli.atlas import atlas_app
 
-        app.add_typer(atlas_app, name="atlas")
-    except ImportError:
-        # Atlas not installed, add a placeholder command
-        @app.command("atlas", hidden=True)
-        def atlas_not_installed():
-            """Atlas Data Platform integration (not installed).
-
-            Install with: pip install seeknal[atlas]
-            """
-            typer.echo(typer.style("✗ Atlas Data Platform is not installed.", fg=typer.colors.RED))
-            typer.echo("")
-            typer.echo("Install Atlas integration with:")
-            typer.echo(typer.style("  pip install seeknal[atlas]", fg=typer.colors.CYAN))
-            typer.echo("")
-            typer.echo("Or install Atlas directly:")
-            typer.echo(typer.style("  pip install atlas-data-platform", fg=typer.colors.CYAN))
-            raise typer.Exit(1)
+    app.add_typer(atlas_app, name="atlas")
 
 
 # Register Atlas commands
