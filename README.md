@@ -144,6 +144,8 @@ seeknal ask chat --web                  # Enable web search for benchmarks
 
 Ask it to answer questions against existing read-only databases with `seeknal source connect`, reuse project SQL examples from `seeknal/sql_pairs/`, and validate important questions with executable `seeknal/tests/` QA oracles. Ask it to build a pipeline from scratch, and it will draft a plan, walk you through the design, and wait for your go-ahead before generating code. Publish reports to a self-hosted **Seeknal Report Server** and share them with your team via a URL.
 
+Give Ask a curated business vocabulary by placing an ontology in `context/ontology/`, so terms map to the right tables, columns and joins. Behind the gateway, Ask can hand users a download button for a query result or an existing project `.csv`/`.xlsx` (`upload_to_s3`). Atlas governance is optional: Ask runs without Atlas, and access checks and column masking apply only after you opt in with `ATLAS_GOVERNANCE=enforce` ([details](docs/cli/ask.md#atlas-governance-optional)).
+
 For editable installs (`pip install -e .`), set `SEEKNAL_TUI_BINARY_PATH` to your local TUI build. See `src/seeknal/ask/tui/README.md` for full TypeScript contributing guide and development workflow.
 
 ```bash

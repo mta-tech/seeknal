@@ -235,6 +235,7 @@ SQL queries still use the governed execution path.
 | `save_report_exposure` | Saves a report as a YAML exposure for scheduled re-runs |
 | `publish_to_seeknal_report` | Publishes a built report to the Seeknal Report Server |
 | `open_in_browser` | Opens a generated report in the browser |
+| `upload_to_s3` | Gives the user a download button (gateway/web): a query result as CSV, computed rows, or an existing project `.csv`/`.xlsx` via `file_path=` |
 
 ### Built-in Skills (loaded on demand)
 

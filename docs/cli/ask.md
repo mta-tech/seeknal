@@ -353,6 +353,45 @@ analysis:
 | `query_metric` | Query business metrics from the semantic layer |
 | `publish_to_seeknal_report` | Publish a report to the Seeknal Report Server |
 | `open_in_browser` | Open a generated report in the browser |
+| `upload_to_s3` | Make a file downloadable (gateway/web): `sql=` exports a query as CSV, `data=`+`columns=` exports computed rows, `file_path=` uploads an existing project `.csv`/`.xlsx` (max 25 MB). Needs `IBA_STORAGE_URL` or `SEEKNAL_GATEWAY_URL` |
+| `list_ontology_terms` / `read_ontology_term` | Search and read business terms from `context/ontology/` (only when the project has an ontology directory) |
+| `query_atlas_table` / `describe_atlas_table` | Query or describe governed Atlas workspace tables (gateway worker only, when a work item carries an `atlas` block) |
+
+Ontology and Atlas tools are registered only when their opt-in is present (an
+ontology directory, or an `atlas` block on a gateway work item). A plain project
+gets exactly the tools listed above them.
+
+### `upload_to_s3` file mode
+
+Use `file_path=` when a committed script (for example, a report builder) has
+already produced the exact file to hand to the user:
+
+```python
+upload_to_s3(filename="report-2026-11.xlsx", file_path="target/exports/report-2026-11.xlsx")
+```
+
+The path must resolve inside the project (`..` traversal, symlink escapes and
+files such as `.env` are rejected), the extension must be `.csv` or `.xlsx`
+and sets the download content type, and empty files or files over 25 MB are
+rejected. The file's extension is appended to `filename` when it is missing.
+File mode is refused while Atlas governance is enforced, because file bytes
+cannot be masked; use `sql=` so the data passes through governance.
+
+## Atlas governance (optional)
+
+Seeknal Ask works without Atlas. Connecting to Atlas (`ATLAS_API_URL` or
+`seeknal auth login`) does not change Ask: it does not contact Atlas, gate
+queries, or attach the Atlas catalog. To have Atlas access checks and column
+masking applied to `execute_sql` and `upload_to_s3`, opt in:
+
+```bash
+export ATLAS_GOVERNANCE=enforce        # or: seeknal auth config set --governance
+seeknal atlas governance status        # confirm enforcement is active
+```
+
+With governance on, Ask's DuckDB session also attaches the Atlas catalog so
+governed datasets are queryable as `atlas.<namespace>.<table>`. See
+[runtime data-access governance](apply.md#runtime-data-access-governance).
 
 ## Built-in Skills
 
