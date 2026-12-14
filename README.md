@@ -16,12 +16,11 @@
 
 Seeknal is an all-in-one platform for data and AI/ML engineering. Define pipelines in YAML or Python, run them through a safe `draft → dry-run → apply` workflow, and materialize outputs to PostgreSQL and Apache Iceberg simultaneously. Python 3.11+ required.
 
-**This branch prepares Seeknal 2.15.0.** The minor release adds ontology
-context and two Atlas-facing Ask features, and makes Atlas governance
-enforcement opt-in (`ATLAS_GOVERNANCE=enforce`); Ask behaves as in 2.14.0 unless
-you opt in. Read the [2.15.0 release notes](docs/releases/2.15.0.md) and
-[upgrade guide](docs/cli/upgrade.md); the PyPI badge and `pip install seeknal`
-refer to published packages.
+**Seeknal 2.15.0** adds ontology context and two Atlas-facing Ask features,
+makes Atlas governance enforcement opt-in (`ATLAS_GOVERNANCE=enforce`), and
+stops PostgreSQL passwords from reaching run logs. Ask behaves as in 2.14.0
+unless you opt in. Read the [2.15.0 release notes](docs/releases/2.15.0.md) and
+[upgrade guide](docs/cli/upgrade.md).
 
 ## Quick Start
 
@@ -172,7 +171,7 @@ Supports Google Gemini (default), OpenAI-compatible providers, Anthropic-compati
 
 ## Changelog
 
-### 2.15.0 (unreleased)
+### 2.15.0 (December 2026)
 
 - Atlas governance enforcement is opt-in (`ATLAS_GOVERNANCE=enforce` or
   `seeknal auth config set --governance`). **Breaking** for deployments that
@@ -180,6 +179,8 @@ Supports Google Gemini (default), OpenAI-compatible providers, Anthropic-compati
 - Ask uses a curated ontology in `context/ontology/`, can upload a project-local
   `.csv`/`.xlsx` with `upload_to_s3(file_path=...)`, and the gateway premises
   worker reads governed Atlas tables through an Ask session.
+- PostgreSQL passwords no longer appear in run logs, warnings or errors
+  ([#145](https://github.com/mta-tech/seeknal/issues/145)).
 - Removes the legacy `atlas-data-platform` commands (`seeknal atlas info`,
   `seeknal atlas api ...`). See the
   [2.15.0 release notes](docs/releases/2.15.0.md).
