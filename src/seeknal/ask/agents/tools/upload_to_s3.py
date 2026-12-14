@@ -24,9 +24,11 @@ Three modes:
     file_path="target/laporan/report.xlsx")`` — uploads the bytes of an
     existing project-local file produced by a committed script (a report
     builder, etc). Mutually exclusive with ``sql=`` and ``data=``. The path
-    must resolve inside ``ctx.project_path`` (never an arbitrary filesystem
-    location) and the extension must be in ``MIME_BY_EXT`` (currently
-    ``.csv``/``.xlsx``) — the extension picks the upload/download content type.
+    is checked by the shared ``validate_project_path`` (must stay inside
+    ``ctx.project_path``; sensitive files are blocked), the extension must be
+    in ``MIME_BY_EXT`` (currently ``.csv``/``.xlsx``) and match ``filename``'s
+    — the extension picks the upload/download content type. Refused while an
+    Atlas governance gate is active: file bytes cannot be masked.
 
 All modes produce the same outcome: bytes → presigned PUT → SeaweedFS →
 ``ctx.pending_upload`` → gateway emits ``upload_complete``.
@@ -93,7 +95,8 @@ def upload_to_s3(
         Uploads the bytes of a project-local file produced by a committed
         script (a report builder, etc). ``file_path`` must resolve inside the
         project directory; the extension (``.csv``/``.xlsx``) picks the
-        upload/download content type.
+        upload/download content type and must match ``filename``'s. Refused
+        while Atlas governance is enforced (file bytes cannot be masked).
 
     The three sources are mutually exclusive: provide ``sql=`` OR
     ``data=``+``columns=`` OR ``file_path=``, never more than one.
@@ -110,9 +113,9 @@ def upload_to_s3(
             ``data=``; ignored in Mode 1.
         file_path: Project-local path of an existing file to upload (Mode 3).
             Mutually exclusive with ``sql=`` and ``data=``. Relative paths are
-            resolved against the project directory; ``..`` and paths outside
-            the project are rejected. Size-capped; extension must be
-            ``.csv`` or ``.xlsx``.
+            resolved against the project directory; absolute paths are
+            accepted only when they resolve inside it. Must be non-empty and
+            size-capped; extension must be ``.csv`` or ``.xlsx``.
 
     Returns:
         A confirmation string on success -- deliberately WITHOUT the raw
@@ -157,12 +160,24 @@ def upload_to_s3(
             "``data=``+``columns=`` (Mode 2) — the modes are mutually exclusive."
         )
     if has_file:
+        from seeknal.integrations.atlas_governance import create_governance_gate_from_env
+
+        # Fail closed: Modes 1/2 mask rows through the gate, but raw file bytes
+        # cannot be masked, so an active gate refuses the file upload outright.
+        if create_governance_gate_from_env() is not None:
+            return (
+                "## Kesalahan\n\n"
+                "**upload file ditolak oleh tata kelola Atlas.**\n\n"
+                "Mode file (``file_path=``) tidak tersedia saat Atlas governance "
+                "aktif karena isi file tidak dapat di-masking. Gunakan ``sql=`` "
+                "(Mode 1) agar data melewati governance."
+            )
         read = _read_file_payload(ctx, file_path, filename)
         if isinstance(read, str):
             # Validation error — surface as Kesalahan block, no tool_result
             # record (the tool never reached the network).
             return read
-        csv_bytes, filename, content_type = read
+        payload, filename, content_type = read
         used_sql_mode = False
         mode_label = "file"
         cols: list[str] = []
@@ -199,7 +214,7 @@ def upload_to_s3(
         writer = csv.writer(buf)
         writer.writerow(cols)
         writer.writerows(rows)
-        csv_bytes = buf.getvalue().encode("utf-8")
+        payload = buf.getvalue().encode("utf-8")
         content_type = "text/csv"
 
     # ── STEP 3: presigned URLs + server-computed expiry (W13-B update) ─────
@@ -247,12 +262,14 @@ def upload_to_s3(
         )
         return f"Failed to obtain presigned URL: HTTP {exc.response.status_code}."
 
-    # ── STEP 4: PUT the CSV to SeaweedFS via the presigned URL ────────────
+    # ── STEP 4: PUT the payload to SeaweedFS via the presigned URL ────────
     # Do this promptly — upload_url expires at urls["upload_url_expires_at"].
+    # Modes 1/2 keep their v2.14 "CSV upload failed" wording; Mode 3 is not CSV.
+    failure = "Upload failed" if has_file else "CSV upload failed"
     try:
         put = httpx.put(
             urls["upload_url"],
-            content=csv_bytes,
+            content=payload,
             headers={"Content-Type": content_type},
             timeout=60.0,
         )
@@ -267,21 +284,21 @@ def upload_to_s3(
             "upload_to_s3",
             format_tool_error(
                 TERMINAL_DEPENDENCY_UNAVAILABLE,
-                f"CSV upload failed: storage endpoint unreachable ({type(exc).__name__}).",
+                f"{failure}: storage endpoint unreachable ({type(exc).__name__}).",
             ),
             args={"filename": filename, "mode": mode_label},
         )
-        return f"CSV upload failed: storage endpoint unreachable ({type(exc).__name__})."
+        return f"{failure}: storage endpoint unreachable ({type(exc).__name__})."
     except httpx.HTTPStatusError as exc:
         record_tool_result(
             "upload_to_s3",
             format_tool_error(
                 TERMINAL_DEPENDENCY_UNAVAILABLE,
-                f"CSV upload failed: storage rejected the write (HTTP {exc.response.status_code}).",
+                f"{failure}: storage rejected the write (HTTP {exc.response.status_code}).",
             ),
             args={"filename": filename, "mode": mode_label},
         )
-        return f"CSV upload failed: storage rejected the write (HTTP {exc.response.status_code})."
+        return f"{failure}: storage rejected the write (HTTP {exc.response.status_code})."
 
     # ── STEP 5: register pending_upload — gateway loop emits upload_complete
     # expires_at is sourced VERBATIM from the server response
@@ -304,7 +321,7 @@ def upload_to_s3(
     ctx.pending_upload = {
         "download_url": urls.get("download_url", ""),
         "file_name": filename,
-        "file_size": len(csv_bytes),
+        "file_size": len(payload),
         "expires_at": expires_at,
         "object_name": urls.get("object_name", ""),
     }
@@ -340,35 +357,26 @@ def _read_file_payload(
 ) -> "tuple[bytes, str, str] | str":
     """Mode 3: read a project-local file and derive (bytes, name, content_type).
 
-    Guards, in order: the path must resolve inside ``ctx.project_path``
-    (``..`` traversal and absolute paths outside the project are rejected —
-    the tool must never read an arbitrary filesystem location), the file must
-    exist, the size is capped at ``FILE_MODE_MAX_BYTES``, and the extension
-    must be in ``MIME_BY_EXT`` (it picks the upload/download content type).
+    Guards, in order: the shared ``validate_project_path`` (``..`` is stripped,
+    the result must stay inside ``ctx.project_path``, symlink escapes,
+    sensitive files and raw ontology files are rejected; an absolute path is
+    accepted only when it resolves inside the project), the extension must be
+    in ``MIME_BY_EXT`` (it picks the upload/download content type), the
+    download ``filename`` must carry the same extension, the file must exist,
+    be non-empty and at most ``FILE_MODE_MAX_BYTES``.
     The display name is ``filename`` when provided, else the file's basename.
     Returns a ``## Kesalahan`` markdown block string on any violation (caller
     returns it as-is), mirroring ``_resolve_mode``'s error contract.
     """
-    root = Path(ctx.project_path).resolve()
-    raw = Path(file_path)
-    p = (root / raw).resolve() if not raw.is_absolute() else raw.resolve()
-    if root not in p.parents and p != root:
+    from seeknal.ask.agents.tools._security import validate_project_path
+
+    try:
+        p = validate_project_path(file_path, Path(ctx.project_path))
+    except ValueError as exc:
         return (
             "## Kesalahan\n\n"
-            "**file_path di luar project.**\n\n"
-            "Path harus berada di dalam direktori project."
-        )
-    if not p.is_file():
-        return (
-            "## Kesalahan\n\n"
-            "**file tidak ditemukan.**\n\n"
-            f"``file_path`` tidak menunjuk ke file yang ada: ``{file_path}``."
-        )
-    if p.stat().st_size > FILE_MODE_MAX_BYTES:
-        return (
-            "## Kesalahan\n\n"
-            "**file terlalu besar.**\n\n"
-            f"Batas Mode file adalah {FILE_MODE_MAX_BYTES // (1024 * 1024)} MB."
+            "**file_path ditolak.**\n\n"
+            f"Path harus berada di dalam direktori project: {exc}."
         )
     content_type = MIME_BY_EXT.get(p.suffix.lower())
     if content_type is None:
@@ -378,6 +386,32 @@ def _read_file_payload(
             "**ekstensi tidak didukung.**\n\n"
             f"Ekstensi ``{p.suffix or '(tanpa ekstensi)'}`` tidak didukung. "
             f"Gunakan: {allowed}."
+        )
+    if filename and Path(filename).suffix.lower() != p.suffix.lower():
+        return (
+            "## Kesalahan\n\n"
+            "**ekstensi filename tidak cocok.**\n\n"
+            f"``filename`` harus berakhiran ``{p.suffix.lower()}`` agar sama "
+            "dengan file yang di-upload."
+        )
+    if not p.is_file():
+        return (
+            "## Kesalahan\n\n"
+            "**file tidak ditemukan.**\n\n"
+            f"``file_path`` tidak menunjuk ke file yang ada: ``{file_path}``."
+        )
+    size = p.stat().st_size
+    if size == 0:
+        return (
+            "## Kesalahan\n\n"
+            "**file kosong.**\n\n"
+            f"``{file_path}`` berukuran 0 byte; tidak ada yang di-upload."
+        )
+    if size > FILE_MODE_MAX_BYTES:
+        return (
+            "## Kesalahan\n\n"
+            "**file terlalu besar.**\n\n"
+            f"Batas Mode file adalah {FILE_MODE_MAX_BYTES // (1024 * 1024)} MB."
         )
     return p.read_bytes(), (filename or p.name), content_type
 

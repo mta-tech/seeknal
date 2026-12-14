@@ -233,6 +233,32 @@ def test_upload_to_s3_sql_mode_builds_no_governance_gate(
     assert mock_put.call_args.kwargs["content"] == b"id,v\r\n0,n0\r\n1,n1\r\n2,n2\r\n"
 
 
+def test_upload_to_s3_file_mode_is_not_refused_without_opt_in(
+    atlas_connected: None, tool_ctx: ToolContext, tmp_path: Path
+) -> None:
+    """Mode 3 is refused only under an active gate; merely connecting Atlas is not one."""
+    from seeknal.ask.agents.tools.upload_to_s3 import upload_to_s3
+
+    export = tmp_path / "target" / "exports" / "report.csv"
+    export.parent.mkdir(parents=True)
+    export.write_bytes(b"a,b\n1,2\n")
+    presign = MagicMock()
+    presign.json.return_value = {
+        "upload_url": "http://storage/put/abc",
+        "download_url": "http://storage/get/abc/report.csv",
+        "download_url_expires_at": 1900000000,
+        "object_name": "csv-exports/abc/report.csv",
+    }
+    with (
+        patch("seeknal.ask.agents.tools.upload_to_s3.httpx.post", return_value=presign),
+        patch("seeknal.ask.agents.tools.upload_to_s3.httpx.put") as mock_put,
+    ):
+        out = upload_to_s3("report.csv", file_path="target/exports/report.csv")
+
+    assert out.startswith("Upload complete.")
+    assert mock_put.call_args.kwargs["content"] == b"a,b\n1,2\n"
+
+
 def test_gateway_work_item_without_atlas_block_gets_no_atlas_tools(
     tmp_path: Path, atlas_connected: None
 ) -> None:

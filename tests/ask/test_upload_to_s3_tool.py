@@ -356,7 +356,7 @@ def test_upload_file_mode_rejects_path_escape(ctx, tmp_path):
     try:
         result = upload_to_s3("x.xlsx", file_path=str(outside))
         assert result.startswith("## Kesalahan")
-        assert "di luar project" in result
+        assert "ditolak" in result
         assert ctx.pending_upload is None
     finally:
         outside.unlink(missing_ok=True)
@@ -402,3 +402,104 @@ def test_upload_file_mode_conflict_with_sql_and_data(ctx, tmp_path):
                           file_path="report.xlsx")
     assert result.startswith("## Kesalahan")
     assert ctx.pending_upload is None
+
+
+def test_upload_file_mode_accepts_absolute_path_inside_project(ctx, tmp_path):
+    p = _make_file(tmp_path, "target/exports/abs.csv", b"a\n1\n")
+    presign = _mock_response(_presign_response())
+    put = _mock_response({"ok": True})
+    with patch("seeknal.ask.agents.tools.upload_to_s3.httpx.post", return_value=presign), \
+         patch("seeknal.ask.agents.tools.upload_to_s3.httpx.put", return_value=put) as mpu:
+        result = upload_to_s3("abs.csv", file_path=str(p))
+    assert result.startswith("Upload complete.")
+    assert mpu.call_args.kwargs["content"] == b"a\n1\n"
+
+
+def test_upload_file_mode_traversal_inside_path_never_reads_outside(ctx, tmp_path):
+    # ``..`` is stripped by the shared validator, so this resolves to
+    # <project>/target/outside.xlsx (absent) — never to the real outside file.
+    outside = tmp_path.parent / "outside.xlsx"
+    outside.write_bytes(b"secret")
+    try:
+        with patch("seeknal.ask.agents.tools.upload_to_s3.httpx.post") as mp:
+            result = upload_to_s3("x.xlsx", file_path="target/../../outside.xlsx")
+        assert result.startswith("## Kesalahan")
+        mp.assert_not_called()
+        assert ctx.pending_upload is None
+    finally:
+        outside.unlink(missing_ok=True)
+
+
+def test_upload_file_mode_rejects_symlink_escape(ctx, tmp_path):
+    outside = tmp_path.parent / "outside-link-target.xlsx"
+    outside.write_bytes(b"secret")
+    link = tmp_path / "target" / "link.xlsx"
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(outside)
+    try:
+        result = upload_to_s3("link.xlsx", file_path="target/link.xlsx")
+        assert result.startswith("## Kesalahan")
+        assert "ditolak" in result
+        assert ctx.pending_upload is None
+    finally:
+        outside.unlink(missing_ok=True)
+
+
+def test_upload_file_mode_rejects_filename_extension_mismatch(ctx, tmp_path):
+    _make_file(tmp_path, "target/exports/report.xlsx", b"PK\x03\x04x")
+    with patch("seeknal.ask.agents.tools.upload_to_s3.httpx.post") as mp:
+        result = upload_to_s3("report.csv", file_path="target/exports/report.xlsx")
+    assert result.startswith("## Kesalahan")
+    assert ".xlsx" in result
+    mp.assert_not_called()
+    assert ctx.pending_upload is None
+
+
+def test_upload_file_mode_rejects_empty_file(ctx, tmp_path):
+    _make_file(tmp_path, "target/exports/empty.csv", b"")
+    with patch("seeknal.ask.agents.tools.upload_to_s3.httpx.post") as mp:
+        result = upload_to_s3("empty.csv", file_path="target/exports/empty.csv")
+    assert result.startswith("## Kesalahan")
+    assert "kosong" in result
+    mp.assert_not_called()
+    assert ctx.pending_upload is None
+
+
+def test_upload_file_mode_refused_when_governance_gate_active(ctx, tmp_path):
+    _make_file(tmp_path, "target/exports/report.xlsx", b"PK\x03\x04x")
+    with patch(
+        "seeknal.integrations.atlas_governance.create_governance_gate_from_env",
+        return_value=MagicMock(),
+    ), patch("seeknal.ask.agents.tools.upload_to_s3.httpx.post") as mp:
+        result = upload_to_s3("report.xlsx", file_path="target/exports/report.xlsx")
+    assert result.startswith("## Kesalahan")
+    assert "governance" in result
+    mp.assert_not_called()
+    assert ctx.pending_upload is None
+
+
+def test_upload_file_mode_put_failure_says_upload_not_csv(ctx, tmp_path):
+    import httpx
+
+    _make_file(tmp_path, "target/exports/report.xlsx", b"PK\x03\x04x")
+    presign = _mock_response(_presign_response())
+    with patch("seeknal.ask.agents.tools.upload_to_s3.httpx.post", return_value=presign), \
+         patch(
+             "seeknal.ask.agents.tools.upload_to_s3.httpx.put",
+             side_effect=httpx.ConnectError("down"),
+         ):
+        result = upload_to_s3("report.xlsx", file_path="target/exports/report.xlsx")
+    assert result == "Upload failed: storage endpoint unreachable (ConnectError)."
+
+
+def test_upload_sql_mode_put_failure_keeps_csv_wording(ctx):
+    import httpx
+
+    presign = _mock_response(_presign_response())
+    with patch("seeknal.ask.agents.tools.upload_to_s3.httpx.post", return_value=presign), \
+         patch(
+             "seeknal.ask.agents.tools.upload_to_s3.httpx.put",
+             side_effect=httpx.ConnectError("down"),
+         ):
+        result = upload_to_s3("file.csv", SQL)
+    assert result == "CSV upload failed: storage endpoint unreachable (ConnectError)."
