@@ -1,20 +1,32 @@
 ---
-summary: Upgrade to Seeknal 2.14.0 and migrate existing pipeline configuration
-read_when: You are upgrading a 2.13.0 or 2.12.1 project, or checking conditional Iceberg backfill behavior
+summary: Upgrade to Seeknal 2.15.0 and migrate existing pipeline configuration
+read_when: You are upgrading a 2.14.0, 2.13.0 or 2.12.1 project, checking Atlas governance opt-in, or checking conditional Iceberg backfill behavior
 related:
   - run
   - iceberg-upsert
   - docs
 ---
 
-# Upgrading to 2.14.0
+# Upgrading to 2.15.0
 
-2.13.0 was [released on 2026-10-20](https://github.com/mta-tech/seeknal/releases/tag/v2.13.0),
-based on 2.12.1. This branch prepares 2.14.0, which combines the dependency and
-Docker fixes formerly planned for 2.13.1 with configurable Ask limits/model
-settings and resilient HTTP worker delivery. See the
-[2.14.0 release notes](../releases/2.14.0.md) for scope and validation limits.
-`pip install seeknal` continues to select a published package until 2.14.0 is published.
+2.14.0 was [released on 2026-10-28](https://github.com/mta-tech/seeknal/releases/tag/v2.14.0).
+This branch prepares 2.15.0, which makes Atlas governance enforcement opt-in and
+adds ontology context and Atlas-facing Ask features. See the
+[2.15.0 release notes](../releases/2.15.0.md).
+`pip install seeknal` continues to select a published package until 2.15.0 is published.
+
+## Upgrading from 2.14.0 to 2.15.0
+
+No database, catalog, or project-file migration is required.
+
+- **Atlas governance is opt-in (breaking).** If you relied on `ATLAS_API_URL`
+  alone to enforce access checks and column masking, add
+  `ATLAS_GOVERNANCE=enforce` (or run `seeknal auth config set --governance`)
+  before upgrading, then confirm with `seeknal atlas governance status`.
+  Without it, reads pass through ungoverned and Ask does not contact Atlas.
+- **Legacy Atlas commands removed.** `seeknal atlas info` and
+  `seeknal atlas api start|status` are gone; point scripts at the Atlas
+  deployment directly.
 
 The optional Prefect extra requires Apprise 1.11.0 or newer. Its redirect
 controls do not disable redirects by default; deployments with untrusted
