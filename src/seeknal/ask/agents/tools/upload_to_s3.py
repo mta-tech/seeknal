@@ -26,8 +26,9 @@ Three modes:
     builder, etc). Mutually exclusive with ``sql=`` and ``data=``. The path
     is checked by the shared ``validate_project_path`` (must stay inside
     ``ctx.project_path``; sensitive files are blocked), the extension must be
-    in ``MIME_BY_EXT`` (currently ``.csv``/``.xlsx``) and match ``filename``'s
-    — the extension picks the upload/download content type. Refused while an
+    in ``MIME_BY_EXT`` (currently ``.csv``/``.xlsx``) — it picks the
+    upload/download content type and is appended to ``filename`` when the name
+    does not already end with it. Refused while an
     Atlas governance gate is active: file bytes cannot be masked.
 
 All modes produce the same outcome: bytes → presigned PUT → SeaweedFS →
@@ -95,7 +96,8 @@ def upload_to_s3(
         Uploads the bytes of a project-local file produced by a committed
         script (a report builder, etc). ``file_path`` must resolve inside the
         project directory; the extension (``.csv``/``.xlsx``) picks the
-        upload/download content type and must match ``filename``'s. Refused
+        upload/download content type (appended to ``filename`` when
+        missing). Refused
         while Atlas governance is enforced (file bytes cannot be masked).
 
     The three sources are mutually exclusive: provide ``sql=`` OR
@@ -362,9 +364,10 @@ def _read_file_payload(
     sensitive files and raw ontology files are rejected; an absolute path is
     accepted only when it resolves inside the project), the extension must be
     in ``MIME_BY_EXT`` (it picks the upload/download content type), the
-    download ``filename`` must carry the same extension, the file must exist,
-    be non-empty and at most ``FILE_MODE_MAX_BYTES``.
-    The display name is ``filename`` when provided, else the file's basename.
+    file must exist, be non-empty and at most ``FILE_MODE_MAX_BYTES``.
+    The display name is ``filename`` when provided, else the file's basename;
+    the file's extension is appended when the name does not already end with
+    it, so the download always opens with the right application.
     Returns a ``## Kesalahan`` markdown block string on any violation (caller
     returns it as-is), mirroring ``_resolve_mode``'s error contract.
     """
@@ -375,7 +378,7 @@ def _read_file_payload(
     except ValueError as exc:
         return (
             "## Kesalahan\n\n"
-            "**file_path ditolak.**\n\n"
+            "**file_path di luar project.**\n\n"
             f"Path harus berada di dalam direktori project: {exc}."
         )
     content_type = MIME_BY_EXT.get(p.suffix.lower())
@@ -386,13 +389,6 @@ def _read_file_payload(
             "**ekstensi tidak didukung.**\n\n"
             f"Ekstensi ``{p.suffix or '(tanpa ekstensi)'}`` tidak didukung. "
             f"Gunakan: {allowed}."
-        )
-    if filename and Path(filename).suffix.lower() != p.suffix.lower():
-        return (
-            "## Kesalahan\n\n"
-            "**ekstensi filename tidak cocok.**\n\n"
-            f"``filename`` harus berakhiran ``{p.suffix.lower()}`` agar sama "
-            "dengan file yang di-upload."
         )
     if not p.is_file():
         return (
@@ -413,7 +409,10 @@ def _read_file_payload(
             "**file terlalu besar.**\n\n"
             f"Batas Mode file adalah {FILE_MODE_MAX_BYTES // (1024 * 1024)} MB."
         )
-    return p.read_bytes(), (filename or p.name), content_type
+    name = filename or p.name
+    if not name.lower().endswith(p.suffix.lower()):
+        name = f"{name}{p.suffix.lower()}"
+    return p.read_bytes(), name, content_type
 
 
 def _derive_filename_from_sql(sql: str) -> str:

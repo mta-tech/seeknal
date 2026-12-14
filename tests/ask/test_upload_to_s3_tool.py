@@ -356,7 +356,7 @@ def test_upload_file_mode_rejects_path_escape(ctx, tmp_path):
     try:
         result = upload_to_s3("x.xlsx", file_path=str(outside))
         assert result.startswith("## Kesalahan")
-        assert "ditolak" in result
+        assert "di luar project" in result
         assert ctx.pending_upload is None
     finally:
         outside.unlink(missing_ok=True)
@@ -439,20 +439,28 @@ def test_upload_file_mode_rejects_symlink_escape(ctx, tmp_path):
     try:
         result = upload_to_s3("link.xlsx", file_path="target/link.xlsx")
         assert result.startswith("## Kesalahan")
-        assert "ditolak" in result
+        assert "di luar project" in result
         assert ctx.pending_upload is None
     finally:
         outside.unlink(missing_ok=True)
 
 
-def test_upload_file_mode_rejects_filename_extension_mismatch(ctx, tmp_path):
-    _make_file(tmp_path, "target/exports/report.xlsx", b"PK\x03\x04x")
-    with patch("seeknal.ask.agents.tools.upload_to_s3.httpx.post") as mp:
-        result = upload_to_s3("report.csv", file_path="target/exports/report.xlsx")
-    assert result.startswith("## Kesalahan")
-    assert ".xlsx" in result
-    mp.assert_not_called()
-    assert ctx.pending_upload is None
+@pytest.mark.parametrize(
+    ("filename", "expected"),
+    [
+        ("report.csv", "report.csv.xlsx"),  # never download xlsx bytes as .csv
+        ("Laporan Bulanan", "Laporan Bulanan.xlsx"),  # no extension given
+        ("Laporan v1.2", "Laporan v1.2.xlsx"),  # dotted name, not an extension
+        ("REPORT.XLSX", "REPORT.XLSX"),  # already right, case-insensitive
+    ],
+)
+def test_upload_file_mode_appends_file_extension_to_name(ctx, tmp_path, filename, expected):
+    result, mp, _mpu, _ = _run_file_upload(
+        ctx, tmp_path, "target/exports/report.xlsx", b"PK\x03\x04x", filename,
+    )
+    assert result.startswith("Upload complete.")
+    assert mp.call_args.kwargs["json"]["filename"] == expected
+    assert ctx.pending_upload["file_name"] == expected
 
 
 def test_upload_file_mode_rejects_empty_file(ctx, tmp_path):
