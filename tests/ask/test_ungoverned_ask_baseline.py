@@ -380,6 +380,21 @@ def test_ask_repl_does_not_contact_atlas_catalog(
     assert "atlas" not in repl.attached
 
 
+def test_governed_ask_repl_still_attaches_atlas_catalog(
+    atlas_connected: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """With governance opted in, programmatic (Ask) REPLs keep v2.14's catalog attach."""
+    from seeknal.cli.repl import REPL
+
+    monkeypatch.setenv("ATLAS_GOVERNANCE", "enforce")
+    calls: list[REPL] = []
+    monkeypatch.setattr(REPL, "_register_atlas_catalog", lambda self: calls.append(self))
+
+    REPL(project_path=tmp_path, skip_history=True)
+
+    assert len(calls) == 1
+
+
 def test_seeknal_repl_command_still_attaches_atlas_catalog(
     atlas_connected: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

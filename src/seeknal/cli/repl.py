@@ -90,7 +90,7 @@ class REPL:
         profile_path: Optional[Path] = None,
         env_name: Optional[str] = None,
         skip_history: bool = False,
-        attach_atlas_catalog: bool = False,
+        attach_atlas_catalog: Optional[bool] = None,
     ) -> None:
         self.conn = duckdb.connect(":memory:")
         self.attached: set[str] = set()
@@ -99,8 +99,14 @@ class REPL:
         self.project_path = project_path
         self.profile_path = profile_path
         self.env_name = env_name
-        # Only the interactive ``seeknal repl`` command opts in; Ask/agent and other
-        # programmatic REPLs never contact Atlas (see _register_atlas_catalog).
+        # ``seeknal repl`` passes True. Every other REPL (Ask/agent, sandbox, tests)
+        # attaches the Atlas catalog only when governance is opted in
+        # (ATLAS_GOVERNANCE / ``seeknal auth config set --governance``), so merely
+        # configuring Atlas never makes them contact it (see _register_atlas_catalog).
+        if attach_atlas_catalog is None:
+            from seeknal.integrations.atlas_governance import governance_enabled
+
+            attach_atlas_catalog = governance_enabled()
         self.attach_atlas_catalog = attach_atlas_catalog
         self._registered_parquets: int = 0
         self._registered_pg: int = 0

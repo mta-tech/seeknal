@@ -16,7 +16,7 @@ See the [2.15.0 release notes](docs/releases/2.15.0.md).
 
 ### Changed
 - **BREAKING:** Atlas governance enforcement is now opt-in. Access checks and masking in `seeknal run`, Ask `execute_sql`/`upload_to_s3` and source previews apply only when Atlas is configured **and** `ATLAS_GOVERNANCE=enforce` is set (or `seeknal auth config set --governance`). Deployments that relied on `ATLAS_API_URL` alone to enforce governance must add the opt-in. `seeknal atlas governance check` and the `seeknal dataset` commands keep working whenever Atlas is connected.
-- The REPL attaches and lists the Atlas catalog only from `seeknal repl` (interactive and `-e`). Ask, the Ask test runner, `seeknal source` and `seeknal document` build their REPL without contacting Atlas, so configuring Atlas no longer adds a catalog request, or a network timeout, to every Ask session.
+- The REPL always attaches and lists the Atlas catalog from `seeknal repl` (interactive and `-e`). Ask, the Ask test runner, `seeknal source` and `seeknal document` attach it only when governance is opted in, so merely configuring Atlas no longer adds a catalog request, or a network timeout, to every Ask session. Governed Ask keeps querying `atlas.<namespace>.<table>` as in 2.14.
 
 ### Removed
 - Legacy `atlas-data-platform` CLI commands: `seeknal atlas info`, `seeknal atlas api start` and `seeknal atlas api status`, the `pip install seeknal[atlas]` placeholder, and the commented-out `atlas` extra. The Atlas platform is deployed separately; `seeknal atlas governance` and `seeknal atlas lineage` remain.
