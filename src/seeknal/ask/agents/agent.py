@@ -278,14 +278,20 @@ def create_agent(
     # to avoid conflicting with user-facing seeknal_agent.yml fields.
     agent_config = dict(agent_config)
     agent_config["__project_path"] = str(project_path)
-    ontology_access = build_ontology_access(
-        agent_config=agent_config,
-        environment=environment,
-        explicit_token=ontology_access_token,
-        explicit_catalogs=ontology_catalogs,
-    )
+    # Ontology context is opt-in: without a ``context/ontology`` directory no
+    # Atlas configuration is read and the agent is built exactly as before.
     ontology_configured = (project_path / "context" / "ontology").exists()
-    governed_ontology = bool(ontology_access.governed and ontology_configured)
+    ontology_access = (
+        build_ontology_access(
+            agent_config=agent_config,
+            environment=environment,
+            explicit_token=ontology_access_token,
+            explicit_catalogs=ontology_catalogs,
+        )
+        if ontology_configured
+        else None
+    )
+    governed_ontology = bool(ontology_access is not None and ontology_access.governed)
 
     # Create singleton REPL with safe connection
     repl = REPL(project_path=project_path, skip_history=True)

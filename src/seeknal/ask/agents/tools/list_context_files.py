@@ -48,7 +48,7 @@ def list_context_files() -> str:
 
     entries = []
     for path in sorted(context_dir.rglob("*")):
-        if not path.is_file() or path.is_symlink() or is_ontology_path(path, ctx.project_path):
+        if not path.is_file() or is_ontology_path(path, ctx.project_path):
             continue
         if path.suffix.lower() not in _SUPPORTED_SUFFIXES:
             continue
