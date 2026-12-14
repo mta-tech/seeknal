@@ -21,7 +21,7 @@ Three modes:
     in-process and not SQL-queryable (forecast.points from run_forecast,
     future analytics tools, etc).
   - **Mode 3 (file):** ``upload_to_s3(filename="report.xlsx",
-    file_path="target/laporan/report.xlsx")`` — uploads the bytes of an
+    file_path="target/exports/report.xlsx")`` — uploads the bytes of an
     existing project-local file produced by a committed script (a report
     builder, etc). Mutually exclusive with ``sql=`` and ``data=``. The path
     is checked by the shared ``validate_project_path`` (must stay inside
@@ -91,7 +91,7 @@ def upload_to_s3(
         projection points from ``run_forecast``).
 
     Mode 3 (file): ``upload_to_s3(filename="report.xlsx",
-        file_path="target/laporan/report.xlsx")``
+        file_path="target/exports/report.xlsx")``
         Uploads the bytes of a project-local file produced by a committed
         script (a report builder, etc). ``file_path`` must resolve inside the
         project directory; the extension (``.csv``/``.xlsx``) picks the

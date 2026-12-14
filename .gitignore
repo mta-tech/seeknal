@@ -93,3 +93,6 @@ trees/
 /specs/
 .gstack/
 .omx/
+
+# Local-only tests with customer-specific fixtures (never commit)
+tests/ask/local/

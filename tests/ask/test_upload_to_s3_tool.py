@@ -311,14 +311,14 @@ def _run_file_upload(ctx, tmp_path: Path, rel: str, payload: bytes, filename: st
 def test_upload_file_mode_xlsx_presign_put_and_pending_upload(ctx, tmp_path):
     payload = b"PK\x03\x04fake-xlsx-bytes"
     result, mp, mpu, payload = _run_file_upload(
-        ctx, tmp_path, "target/laporan/Rekap_Sampel_Regionalisasi_Obat_Pekanbaru_2026-11.xlsx",
-        payload, "Rekap_Sampel_Regionalisasi_Obat_Pekanbaru_2026-11.xlsx",
+        ctx, tmp_path, "target/exports/report-2026-11.xlsx",
+        payload, "report-2026-11.xlsx",
     )
     assert result.startswith("Upload complete.")
     # presign carries the extension-derived content type, not the CSV default
     assert mp.call_args.kwargs["json"]["content_type"] == XLSX_MIME
     assert mp.call_args.kwargs["json"]["filename"] == (
-        "Rekap_Sampel_Regionalisasi_Obat_Pekanbaru_2026-11.xlsx"
+        "report-2026-11.xlsx"
     )
     # PUT streams the raw bytes with the same content type
     assert mpu.call_args.kwargs["headers"] == {"Content-Type": XLSX_MIME}
@@ -326,7 +326,7 @@ def test_upload_file_mode_xlsx_presign_put_and_pending_upload(ctx, tmp_path):
     # pending_upload: model-provided filename is honored in Mode 3 (no
     # question-slug override), size = actual bytes
     assert ctx.pending_upload["file_name"] == (
-        "Rekap_Sampel_Regionalisasi_Obat_Pekanbaru_2026-11.xlsx"
+        "report-2026-11.xlsx"
     )
     assert ctx.pending_upload["file_size"] == len(payload)
     assert ctx.pending_upload["expires_at"]  # verbatim server expiry, ISO 8601
@@ -343,7 +343,7 @@ def test_upload_file_mode_csv_keeps_text_csv(ctx, tmp_path):
 
 def test_upload_file_mode_defaults_name_to_basename(ctx, tmp_path):
     result, mp, mpu, _ = _run_file_upload(
-        ctx, tmp_path, "target/laporan/report.xlsx", b"PK\x03\x04x", "",
+        ctx, tmp_path, "target/exports/report.xlsx", b"PK\x03\x04x", "",
     )
     assert result.startswith("Upload complete.")
     assert ctx.pending_upload["file_name"] == "report.xlsx"
@@ -369,7 +369,7 @@ def test_upload_file_mode_rejects_relative_traversal(ctx, tmp_path):
 
 
 def test_upload_file_mode_rejects_missing_file(ctx, tmp_path):
-    result = upload_to_s3("x.xlsx", file_path="target/laporan/not-here.xlsx")
+    result = upload_to_s3("x.xlsx", file_path="target/exports/not-here.xlsx")
     assert result.startswith("## Kesalahan")
     assert "tidak ditemukan" in result
     assert ctx.pending_upload is None
