@@ -5,6 +5,26 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.15.0] - Unreleased
+
+See the [2.15.0 release notes](docs/releases/2.15.0.md).
+
+### Added
+- Ontology context for Seeknal Ask: a reviewed native ontology document in `context/ontology/` gives Ask business terms, physical bindings and joins through `list_ontology_terms`/`read_ontology_term` and pre-matched hints. SQL pairs are pre-matched as well and an exact pair takes precedence. In an Atlas deployment, terms are filtered by the caller's Atlas Ask session (`GET /api/ask/v1/schema`) and governed ontology projects run Ask in analysis mode. Without a `context/ontology` directory no ontology tool is registered and no Atlas configuration is read.
+- `upload_to_s3` file mode: `upload_to_s3(filename, file_path=...)` uploads an existing project-local `.csv`/`.xlsx` file (25 MB cap) through the same presigned download flow as the SQL and data modes.
+- Premises-worker governed Atlas read: a gateway work item carrying an `atlas` block (`catalog_url`, `ask_session`, `tables`) gives that run `query_atlas_table` and `describe_atlas_table`, which query Atlas `POST /api/ask/v1/query` and `GET /api/ask/v1/schema` under the caller's scoped Ask session. The session secret is redacted from events and errors. Work items without the block are unchanged.
+
+### Changed
+- **BREAKING:** Atlas governance enforcement is now opt-in. Access checks and masking in `seeknal run`, Ask `execute_sql`/`upload_to_s3` and source previews apply only when Atlas is configured **and** `ATLAS_GOVERNANCE=enforce` is set (or `seeknal auth config set --governance`). Deployments that relied on `ATLAS_API_URL` alone to enforce governance must add the opt-in. `seeknal atlas governance check` and the `seeknal dataset` commands keep working whenever Atlas is connected.
+- The REPL attaches and lists the Atlas catalog only from `seeknal repl` (interactive and `-e`). Ask, the Ask test runner, `seeknal source` and `seeknal document` build their REPL without contacting Atlas, so configuring Atlas no longer adds a catalog request, or a network timeout, to every Ask session.
+
+### Removed
+- Legacy `atlas-data-platform` CLI commands: `seeknal atlas info`, `seeknal atlas api start` and `seeknal atlas api status`, the `pip install seeknal[atlas]` placeholder, and the commented-out `atlas` extra. The Atlas platform is deployed separately; `seeknal atlas governance` and `seeknal atlas lineage` remain.
+
+### Security
+- `upload_to_s3` file mode is refused while an Atlas governance gate is active, because file bytes cannot be masked.
+- `upload_to_s3` file paths go through the shared project path validator: traversal is stripped, paths must stay inside the project (absolute paths only when they resolve inside it), symlink escapes, sensitive files and raw ontology files are rejected. The download filename must keep the file's extension and empty files are rejected.
+
 ## [2.14.0] - Unreleased
 
 ### Added
