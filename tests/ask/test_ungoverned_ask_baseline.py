@@ -27,6 +27,7 @@ _ATLAS_ENV = (
     "ATLAS_PORTAL_URL",
     "ATLAS_GOVERNANCE",
     "ATLAS_ASK_MODE",
+    "ATLAS_RUNTIME_MODE",
     "SEEKNAL_ATLAS_ASK_SESSION_TOKEN",
     "SEEKNAL_ONTOLOGY_CATALOGS",
 )
@@ -409,3 +410,60 @@ def test_seeknal_repl_command_still_attaches_atlas_catalog(
     run_repl(project_path=tmp_path)
 
     assert len(calls) == 1
+
+
+# ── W3 (2.15.1): Atlas-governed cells enforce without ATLAS_GOVERNANCE ─────
+
+
+@pytest.mark.parametrize("mode_var", ["ATLAS_ASK_MODE", "ATLAS_RUNTIME_MODE"])
+def test_governed_cell_enforces_without_atlas_governance(
+    atlas_connected: None, monkeypatch: pytest.MonkeyPatch, mode_var: str
+) -> None:
+    """Atlas sets ATLAS_ASK_MODE / ATLAS_RUNTIME_MODE=governed, never ATLAS_GOVERNANCE."""
+    from seeknal.integrations.atlas_governance import (
+        GovernanceGate,
+        create_governance_gate_from_env,
+    )
+
+    built: list[Any] = []
+    # atlas_connected makes building a gate fail; in a governed cell it must be built.
+    monkeypatch.setattr(
+        GovernanceGate, "__init__", lambda self, config, **kw: built.append(config)
+    )
+    monkeypatch.setenv(mode_var, "governed")
+    assert isinstance(create_governance_gate_from_env(), GovernanceGate)
+    assert built and built[0].base_url == "http://127.0.0.1:9"
+
+
+@pytest.mark.parametrize("mode_var", ["ATLAS_ASK_MODE", "ATLAS_RUNTIME_MODE"])
+def test_governed_cell_cannot_be_switched_off(
+    atlas_connected: None, monkeypatch: pytest.MonkeyPatch, mode_var: str
+) -> None:
+    from seeknal.integrations.atlas_governance import governance_enabled
+
+    monkeypatch.setenv(mode_var, "governed")
+    monkeypatch.setenv("ATLAS_GOVERNANCE", "off")
+    assert governance_enabled() is True
+
+
+def test_governed_ask_cell_attaches_atlas_catalog(
+    atlas_connected: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from seeknal.cli.repl import REPL
+
+    monkeypatch.setenv("ATLAS_ASK_MODE", "governed")
+    calls: list[REPL] = []
+    monkeypatch.setattr(REPL, "_register_atlas_catalog", lambda self: calls.append(self))
+    REPL(project_path=tmp_path, skip_history=True)
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("value", ["", "interactive", "ungoverned", "local"])
+def test_other_mode_values_do_not_enforce(
+    atlas_connected: None, monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    from seeknal.integrations.atlas_governance import create_governance_gate_from_env
+
+    monkeypatch.setenv("ATLAS_ASK_MODE", value)
+    monkeypatch.setenv("ATLAS_RUNTIME_MODE", value)
+    assert create_governance_gate_from_env() is None

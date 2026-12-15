@@ -49,6 +49,7 @@ __all__ = [
     "GovernanceGate",
     "create_governance_gate_from_env",
     "governance_enabled",
+    "governed_mode_active",
     "apply_column_masks",
     "mask_rows",
     "govern_read",
@@ -336,15 +337,38 @@ class AccessDecision:
 _GOVERNANCE_OFF_VALUES = frozenset({"0", "false", "no", "off"})
 
 
-def governance_enabled() -> bool:
-    """Return ``True`` when runtime Atlas governance enforcement is opted in.
+#: Environment variables Atlas sets to ``governed`` in its own cells: Ask sandbox
+#: pods (``ATLAS_ASK_MODE``) and run Job pods (``ATLAS_RUNTIME_MODE``).
+_GOVERNED_MODE_VARS = ("ATLAS_ASK_MODE", "ATLAS_RUNTIME_MODE")
 
-    Enforcement is **opt-in**: connecting to Atlas (``ATLAS_API_URL`` or
-    ``seeknal auth login``) alone does not enable it. Precedence is the
-    ``ATLAS_GOVERNANCE`` environment variable, then ``governance: true`` in the
-    persisted Atlas config, then off.
+
+def governed_mode_active() -> bool:
+    """Return ``True`` when this process runs in an Atlas-governed cell.
+
+    Atlas marks its Ask sandbox and run Job pods with ``ATLAS_ASK_MODE=governed``
+    / ``ATLAS_RUNTIME_MODE=governed`` and never sets ``ATLAS_GOVERNANCE``.
     """
 
+    return any(
+        os.getenv(name, "").strip().lower() == "governed" for name in _GOVERNED_MODE_VARS
+    )
+
+
+def governance_enabled() -> bool:
+    """Return ``True`` when runtime Atlas governance enforcement is on.
+
+    Enforcement is **opt-in**: connecting to Atlas (``ATLAS_API_URL`` or
+    ``seeknal auth login``) alone does not enable it. It is on when:
+
+    1. the process runs in an Atlas-governed cell (:func:`governed_mode_active`).
+       This always wins, so ``ATLAS_GOVERNANCE=off`` cannot disable enforcement
+       in a governed cell (fail closed); otherwise
+    2. the ``ATLAS_GOVERNANCE`` environment variable opts in; otherwise
+    3. ``governance: true`` is set in the persisted Atlas config.
+    """
+
+    if governed_mode_active():
+        return True
     raw = os.getenv("ATLAS_GOVERNANCE", "").strip().lower()
     if raw:
         return raw not in _GOVERNANCE_OFF_VALUES
