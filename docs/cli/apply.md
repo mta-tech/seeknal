@@ -78,6 +78,9 @@ Atlas backend (OpenFGA-backed) instead of trusting local configuration:
 - The gate is **fail-closed**: a denied decision *or* an unreachable Atlas yields no
   rows (the preview degrades to "Preview unavailable"). Set `ATLAS_FAIL_OPEN=true`
   only where availability must outweigh enforcement.
+- Atlas-governed cells (`ATLAS_ASK_MODE=governed` or `ATLAS_RUNTIME_MODE=governed`,
+  set by Atlas in its Ask sandbox and run Job pods) always enforce, even when
+  `ATLAS_GOVERNANCE` is unset or `off`.
 - When enforcement is not enabled, or `ATLAS_API_URL` is unset, governance is
   inactive and reads pass through unchanged. Connecting to Atlas (for the catalog,
   login, or publishing) does not turn enforcement on by itself.

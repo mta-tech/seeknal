@@ -389,6 +389,10 @@ export ATLAS_GOVERNANCE=enforce        # or: seeknal auth config set --governanc
 seeknal atlas governance status        # confirm enforcement is active
 ```
 
+Inside Atlas-governed cells (`ATLAS_ASK_MODE=governed` or
+`ATLAS_RUNTIME_MODE=governed`) enforcement is always on, whatever
+`ATLAS_GOVERNANCE` says.
+
 With governance on, Ask's DuckDB session also attaches the Atlas catalog so
 governed datasets are queryable as `atlas.<namespace>.<table>`. See
 [runtime data-access governance](apply.md#runtime-data-access-governance).
