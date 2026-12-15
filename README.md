@@ -16,12 +16,11 @@
 
 Seeknal is an all-in-one platform for data and AI/ML engineering. Define pipelines in YAML or Python, run them through a safe `draft → dry-run → apply` workflow, and materialize outputs to PostgreSQL and Apache Iceberg simultaneously. Python 3.11+ required.
 
-**This branch prepares Seeknal 2.14.0.** The minor release combines the
-dependency and Docker fixes originally planned for 2.13.1 with configurable
-Ask limits/model settings and resilient HTTP worker event delivery. Read the
-[2.14.0 release notes](docs/releases/2.14.0.md) and
-[upgrade guide](docs/cli/upgrade.md); the PyPI badge and `pip install seeknal`
-refer to published packages.
+**Seeknal 2.15.0** adds ontology context and two Atlas-facing Ask features,
+makes Atlas governance enforcement opt-in (`ATLAS_GOVERNANCE=enforce`), and
+stops PostgreSQL passwords from reaching run logs. Ask behaves as in 2.14.0
+unless you opt in. Read the [2.15.0 release notes](docs/releases/2.15.0.md) and
+[upgrade guide](docs/cli/upgrade.md).
 
 ## Quick Start
 
@@ -144,6 +143,8 @@ seeknal ask chat --web                  # Enable web search for benchmarks
 
 Ask it to answer questions against existing read-only databases with `seeknal source connect`, reuse project SQL examples from `seeknal/sql_pairs/`, and validate important questions with executable `seeknal/tests/` QA oracles. Ask it to build a pipeline from scratch, and it will draft a plan, walk you through the design, and wait for your go-ahead before generating code. Publish reports to a self-hosted **Seeknal Report Server** and share them with your team via a URL.
 
+Give Ask a curated business vocabulary by placing an ontology in `context/ontology/`, so terms map to the right tables, columns and joins. Behind the gateway, Ask can hand users a download button for a query result or an existing project `.csv`/`.xlsx` (`upload_to_s3`). Atlas governance is optional: Ask runs without Atlas, and access checks and column masking apply only after you opt in with `ATLAS_GOVERNANCE=enforce` ([details](docs/cli/ask.md#atlas-governance-optional)).
+
 For editable installs (`pip install -e .`), set `SEEKNAL_TUI_BINARY_PATH` to your local TUI build. See `src/seeknal/ask/tui/README.md` for full TypeScript contributing guide and development workflow.
 
 ```bash
@@ -164,13 +165,27 @@ Supports Google Gemini (default), OpenAI-compatible providers, Anthropic-compati
 | **[CLI Docs Search](docs/cli/docs.md)** | Search documentation from the terminal (`seeknal docs`) |
 | **Tutorials** | [YAML Pipelines](docs/tutorials/yaml-pipeline-tutorial.md) · [Python Pipelines](docs/tutorials/python-pipelines-tutorial.md) · [Mixed](docs/tutorials/mixed-yaml-python-pipelines.md) · [Seeknal Ask Agent](docs/tutorials/seeknal-ask-agent.md) · [Report Exposures](docs/tutorials/report-exposures.md) |
 | **Guides** | [Python Pipelines](docs/guides/python-pipelines.md) · [Testing & Audits](docs/guides/testing-and-audits.md) · [Iceberg Materialization](docs/iceberg-materialization.md) · [Training to Serving](docs/guides/training-to-serving.md) |
-| **Releases** | [2.14.0 release notes](docs/releases/2.14.0.md) · [2.13.0 release notes](docs/releases/2.13.0.md) · [Upgrade guidance](docs/cli/upgrade.md) · [Conditional Iceberg upsert](docs/cli/iceberg-upsert.md) |
+| **Releases** | [2.15.0 release notes](docs/releases/2.15.0.md) · [2.14.0 release notes](docs/releases/2.14.0.md) · [2.13.0 release notes](docs/releases/2.13.0.md) · [Upgrade guidance](docs/cli/upgrade.md) · [Conditional Iceberg upsert](docs/cli/iceberg-upsert.md) |
 | **Servers** | [Gateway Server](docs/cli/gateway.md) · [Report Server](docs/cli/report-server.md) |
 | **Concepts** | [Point-in-Time Joins](docs/concepts/point-in-time-joins.md) · [Virtual Environments](docs/concepts/virtual-environments.md) · [Exposures](docs/concepts/exposures.md) · [Glossary](docs/concepts/glossary.md) |
 
 ## Changelog
 
-### 2.14.0 (unreleased)
+### 2.15.0 (December 2026)
+
+- Atlas governance enforcement is opt-in (`ATLAS_GOVERNANCE=enforce` or
+  `seeknal auth config set --governance`). **Breaking** for deployments that
+  relied on `ATLAS_API_URL` alone. Without the opt-in, Ask does not contact Atlas.
+- Ask uses a curated ontology in `context/ontology/`, can upload a project-local
+  `.csv`/`.xlsx` with `upload_to_s3(file_path=...)`, and the gateway premises
+  worker reads governed Atlas tables through an Ask session.
+- PostgreSQL passwords no longer appear in run logs, warnings or errors
+  ([#145](https://github.com/mta-tech/seeknal/issues/145)).
+- Removes the legacy `atlas-data-platform` commands (`seeknal atlas info`,
+  `seeknal atlas api ...`). See the
+  [2.15.0 release notes](docs/releases/2.15.0.md).
+
+### 2.14.0 (October 2026)
 
 - Configure per-turn Ask tool-call limits and optional model sampling settings.
 - Make HTTP worker event delivery idempotent, persist completion delivery, and

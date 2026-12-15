@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from seeknal.ask.agents.tools._security import is_ontology_path
+
 _MAX_BYTES = 64 * 1024
 _SUPPORTED_SUFFIXES = {".md", ".yml", ".yaml", ".jsonl", ".txt"}
 
@@ -28,6 +30,8 @@ def read_source_context(path: str) -> str:
         target.relative_to(root)
     except ValueError:
         return "Error: path escapes source context root."
+    if is_ontology_path(target, ctx.project_path):
+        return "Error: use the ontology term tools for ontology context."
     if target.suffix.lower() not in _SUPPORTED_SUFFIXES:
         return f"Error: unsupported file extension `{target.suffix}`."
     if not target.exists() or not target.is_file():

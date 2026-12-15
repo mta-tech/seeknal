@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "seeknal"
-version = "2.14.0"
+version = "2.15.0"
 description = "All-in-one platform for data and AI/ML engineering"
 authors = [
     {name = "Fitra Kacamarga"}
@@ -65,14 +65,6 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# Atlas Data Platform integration for governance, lineage, and API features
-# NOTE: Temporarily disabled - atlas-data-platform is not available in PyPI
-# To enable when the package is available:
-# atlas = [
-#     "atlas-data-platform>=0.1.0",
-#     "uvicorn[standard]>=0.27.0",
-# ]
-
 # Prefect orchestration for scheduled pipeline execution
 prefect = [
     "prefect>=3.1.10,<4.0",
@@ -136,8 +128,6 @@ all = [
     "seeknal[prefect]",
     "seeknal[spark]",
     "seeknal[temporal]",
-    # Note: atlas requires internal package atlas-data-platform, install separately with:
-    # uv pip install -e ".[atlas]" when the package is available
 ]
 
 [dependency-groups]

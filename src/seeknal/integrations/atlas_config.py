@@ -40,6 +40,8 @@ class AtlasConfig:
     portal_url: str = ""
     keycloak_issuer: str = ""
     oidc_client_id: str = ""
+    #: Opt-in for runtime Atlas governance enforcement (``ATLAS_GOVERNANCE`` overrides).
+    governance: bool = False
 
 
 def config_path() -> Path:
@@ -70,6 +72,7 @@ def atlas_config() -> AtlasConfig:
         portal_url=_str("portal_url").rstrip("/"),
         keycloak_issuer=_str("keycloak_issuer").rstrip("/"),
         oidc_client_id=_str("oidc_client_id"),
+        governance=data.get("governance") is True,
     )
 
 
@@ -83,6 +86,7 @@ def save_atlas_config(config: AtlasConfig) -> Path:
         "portal_url": config.portal_url,
         "keycloak_issuer": config.keycloak_issuer,
         "oidc_client_id": config.oidc_client_id,
+        "governance": config.governance,
     }
     fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".atlas-", suffix=".tmp")
     try:

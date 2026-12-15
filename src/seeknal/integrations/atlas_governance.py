@@ -48,6 +48,7 @@ __all__ = [
     "AccessDecision",
     "GovernanceGate",
     "create_governance_gate_from_env",
+    "governance_enabled",
     "apply_column_masks",
     "mask_rows",
     "govern_read",
@@ -329,13 +330,40 @@ class AccessDecision:
         return bool(self.masked_columns)
 
 
-def create_governance_gate_from_env() -> "GovernanceGate | None":
-    """Build a gate only when Atlas access enforcement is configured.
+#: ``ATLAS_GOVERNANCE`` values that explicitly disable enforcement. Any other
+#: non-empty value (``enforce``, ``true``, ``1``, ``yes``, ``on``, or a typo)
+#: enables it, so a misspelt opt-in fails closed rather than silently open.
+_GOVERNANCE_OFF_VALUES = frozenset({"0", "false", "no", "off"})
 
-    Returns ``None`` when ``ATLAS_API_URL`` is unset, signalling that governance is
-    inactive and callers should pass data through unchanged.
+
+def governance_enabled() -> bool:
+    """Return ``True`` when runtime Atlas governance enforcement is opted in.
+
+    Enforcement is **opt-in**: connecting to Atlas (``ATLAS_API_URL`` or
+    ``seeknal auth login``) alone does not enable it. Precedence is the
+    ``ATLAS_GOVERNANCE`` environment variable, then ``governance: true`` in the
+    persisted Atlas config, then off.
     """
 
+    raw = os.getenv("ATLAS_GOVERNANCE", "").strip().lower()
+    if raw:
+        return raw not in _GOVERNANCE_OFF_VALUES
+    return atlas_config().governance
+
+
+def create_governance_gate_from_env(*, require_enabled: bool = True) -> "GovernanceGate | None":
+    """Build a gate when Atlas is configured and enforcement is opted in.
+
+    Returns ``None`` when no Atlas API URL is configured, or when
+    ``require_enabled`` is true and :func:`governance_enabled` is false, signalling
+    that governance is inactive and callers should pass data through unchanged.
+    Explicit access-decision commands (``seeknal atlas governance check``, the
+    ``seeknal dataset`` catalog commands) pass ``require_enabled=False`` so they
+    work whenever Atlas is connected.
+    """
+
+    if require_enabled and not governance_enabled():
+        return None
     base_url = os.getenv("ATLAS_API_URL", "").strip() or atlas_config().api_url
     if not base_url:
         return None

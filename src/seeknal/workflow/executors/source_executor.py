@@ -876,7 +876,10 @@ class SourceExecutor(BaseExecutor):
         Raises:
             ExecutorExecutionError: If loading fails
         """
-        from seeknal.connections.postgresql import mask_password  # ty: ignore[unresolved-import]
+        from seeknal.connections.postgresql import (  # ty: ignore[unresolved-import]
+            attach_postgres,
+            mask_password,
+        )
 
         config = self._resolve_postgresql_config(params)
 
@@ -902,10 +905,7 @@ class SourceExecutor(BaseExecutor):
             # Attach PostgreSQL database (use unique alias to avoid conflicts)
             pg_alias = f"pg_{view_name}"
             try:
-                con.execute(f"""
-                ATTACH '{conn_str}'
-                AS {pg_alias} (TYPE postgres)
-                """)
+                attach_postgres(con, conn_str, pg_alias)
             except Exception as e:
                 # May already be attached from a previous source
                 if "already exists" not in str(e):

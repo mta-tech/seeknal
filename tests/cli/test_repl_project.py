@@ -40,7 +40,10 @@ def test_repl_command_detects_project(tmp_path):
             MockREPL.return_value = instance
             run_repl(project_path=tmp_path, profile_path=None)
             MockREPL.assert_called_once_with(
-                project_path=tmp_path, profile_path=None, env_name=None
+                project_path=tmp_path,
+                profile_path=None,
+                env_name=None,
+                attach_atlas_catalog=True,
             )
 
 
@@ -54,7 +57,10 @@ def test_repl_command_no_project(tmp_path):
             MockREPL.return_value = instance
             run_repl(project_path=None, profile_path=None)
             MockREPL.assert_called_once_with(
-                project_path=None, profile_path=None, env_name=None
+                project_path=None,
+                profile_path=None,
+                env_name=None,
+                attach_atlas_catalog=True,
             )
 
 
@@ -194,7 +200,7 @@ def test_register_postgresql_connections(tmp_path, mock_duckdb):
     # Verify ATTACH was called with READ_ONLY and connect_timeout
     attach_calls = [
         c for c in mock_duckdb.execute.call_args_list
-        if "TYPE postgres" in str(c) and "READ_ONLY" in str(c)
+        if "TYPE POSTGRES" in str(c).upper() and "READ_ONLY" in str(c)
     ]
     assert len(attach_calls) == 1
     assert "connect_timeout=5" in str(attach_calls[0])
@@ -218,7 +224,7 @@ def test_register_postgresql_connection_failure(tmp_path, mock_duckdb):
     }
 
     def execute_side_effect(sql, *args, **kwargs):
-        if "TYPE postgres" in sql:
+        if "TYPE POSTGRES" in sql.upper():
             raise Exception("Connection refused")
         return MagicMock()
 

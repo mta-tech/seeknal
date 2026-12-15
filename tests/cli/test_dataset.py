@@ -50,7 +50,7 @@ def _patch(monkeypatch, *, client, gate="allow"):
         gate = MagicMock()
         gate.check_access.return_value = AccessDecision(allowed=True)
         gate.enforce_access.return_value = AccessDecision(allowed=True)
-    monkeypatch.setattr(dataset_mod, "create_governance_gate_from_env", lambda: gate)
+    monkeypatch.setattr(dataset_mod, "create_governance_gate_from_env", lambda **_: gate)
     return gate
 
 

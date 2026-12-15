@@ -285,6 +285,8 @@ Client (browser/app/bot)
 | `SEEKNAL_WORKER_TRANSPORT` | Worker transport: `auto` (default), `temporal`, or `http` |
 | `SEEKNAL_WORKER_CONCURRENCY` | HTTP worker — max concurrent agent runs per process (default `1`) |
 | `SEEKNAL_WORKER_SHUTDOWN_TIMEOUT` | HTTP worker — seconds to drain in-flight tasks on shutdown (default `60`) |
+| `IBA_STORAGE_URL` / `IBA_STORAGE_API_KEY` | Storage service for `upload_to_s3` downloads (falls back to the `SEEKNAL_GATEWAY_URL` storage proxy) |
+| `ATLAS_GOVERNANCE` | Set to `enforce` to opt in to Atlas access checks and masking for Ask (default off; `ATLAS_API_URL` alone does not enforce) |
 
 ## Docker images
 

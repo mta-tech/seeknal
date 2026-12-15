@@ -8,7 +8,6 @@ import re
 
 import pytest
 from typer.testing import CliRunner
-from unittest.mock import patch, MagicMock
 
 from seeknal.cli.main import app
 from seeknal.cli.atlas import atlas_app
@@ -43,50 +42,27 @@ class TestAtlasCliIntegration:
         """Test 'seeknal atlas --help' works."""
         result = runner.invoke(app, ["atlas", "--help"])
         assert result.exit_code == 0
-        assert "api" in result.output.lower()
         assert "governance" in result.output.lower()
         assert "lineage" in result.output.lower()
 
 
-class TestAtlasInfoCommand:
-    """Test 'seeknal atlas info' command."""
+class TestLegacyAtlasCommandsRemoved:
+    """The atlas-data-platform package commands (info, api start/status) are gone."""
 
-    def test_atlas_info_shows_status(self):
-        """Test that atlas info shows installation status."""
-        result = runner.invoke(app, ["atlas", "info"])
-        assert result.exit_code == 0
-        assert "Atlas" in result.output
-        # Should show either installed or not installed
-        assert "installed" in result.output.lower()
+    @pytest.mark.parametrize(
+        "argv",
+        [["atlas", "info"], ["atlas", "api", "start"], ["atlas", "api", "status"]],
+    )
+    def test_legacy_command_is_not_registered(self, argv):
+        result = runner.invoke(app, argv)
+        assert result.exit_code != 0
+        assert "no such command" in _ANSI_ESCAPE_RE.sub("", result.output).lower()
 
+    def test_atlas_module_has_no_package_helpers(self):
+        from seeknal.cli import atlas
 
-class TestAtlasApiCommands:
-    """Test 'seeknal atlas api' commands."""
-
-    def test_api_help(self):
-        """Test 'seeknal atlas api --help' works."""
-        result = runner.invoke(app, ["atlas", "api", "--help"])
-        assert result.exit_code == 0
-        assert "start" in result.output.lower()
-        assert "status" in result.output.lower()
-
-    def test_api_start_help(self):
-        """Test 'seeknal atlas api start --help' shows options."""
-        result = runner.invoke(app, ["atlas", "api", "start", "--help"])
-        assert result.exit_code == 0
-        _assert_help_option(result.output, "host")
-        _assert_help_option(result.output, "port")
-        _assert_help_option(result.output, "reload")
-
-    @patch("httpx.get")
-    def test_api_status_connection_error(self, mock_get):
-        """Test api status when server is not running."""
-        import httpx
-        mock_get.side_effect = httpx.ConnectError("Connection refused")
-
-        result = runner.invoke(app, ["atlas", "api", "status"])
-        assert result.exit_code == 1
-        assert "cannot connect" in result.output.lower()
+        assert not hasattr(atlas, "_check_atlas_installed")
+        assert not hasattr(atlas, "_require_atlas")
 
 
 class TestAtlasGovernanceCommands:
@@ -155,23 +131,8 @@ class TestAtlasLineageCommands:
         assert "inputs" in result.output.lower() or "outputs" in result.output.lower()
 
 
-class TestAtlasModuleAvailability:
-    """Test Atlas module availability checks."""
-
-    def test_check_atlas_installed(self):
-        """Test that _check_atlas_installed returns correct status."""
-        from seeknal.cli.atlas import _check_atlas_installed
-        # Atlas is an optional integration; the default CI environment does not
-        # install the private atlas-data-platform package.  The helper should
-        # report the actual import availability instead of forcing the default
-        # test environment to include that extra.
-        try:
-            import atlas.seeknal  # noqa: F401
-            expected = True
-        except ImportError:
-            expected = False
-
-        assert _check_atlas_installed() is expected
+class TestAtlasModuleHelpers:
+    """Test Atlas CLI module helpers."""
 
     def test_helper_functions_exist(self):
         """Test that helper functions exist in atlas module."""
@@ -180,7 +141,6 @@ class TestAtlasModuleAvailability:
         assert hasattr(atlas, "_echo_success")
         assert hasattr(atlas, "_echo_info")
         assert hasattr(atlas, "_echo_warning")
-        assert hasattr(atlas, "_require_atlas")
 
 
 class TestAtlasAppExport:
@@ -196,6 +156,5 @@ class TestAtlasAppExport:
         # Test by invoking help - this validates the structure
         result = runner.invoke(atlas_app, ["--help"])
         assert result.exit_code == 0
-        assert "api" in result.output
         assert "governance" in result.output
         assert "lineage" in result.output

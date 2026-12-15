@@ -31,6 +31,8 @@ _VIEWER_TOOLS = {
     "list_sql_pairs",
     "list_context_files",
     "list_source_context",
+    "list_ontology_terms",
+    "read_ontology_term",
     "read_tabular",
     "show_lineage",
     "get_entities",

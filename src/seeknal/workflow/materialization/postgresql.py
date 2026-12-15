@@ -94,7 +94,9 @@ class PostgresMaterializationHelper:
             _mask_password(libpq),
         )
         con.execute("INSTALL postgres; LOAD postgres;")
-        con.execute(f"ATTACH '{libpq}' AS {self.PG_ALIAS} (TYPE POSTGRES)")
+        from seeknal.connections.postgresql import attach_postgres  # ty: ignore[unresolved-import]
+
+        attach_postgres(con, libpq, self.PG_ALIAS)
 
     def _detach(self, con: Any) -> None:
         """Detach the PostgreSQL database, ignoring errors."""

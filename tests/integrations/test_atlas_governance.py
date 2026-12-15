@@ -2,7 +2,7 @@
 
 These exercise the gate in isolation using an injected ``httpx.MockTransport`` so no
 real Atlas backend is required. The behaviours under test are the ones that make the
-gate trustworthy: it is inactive unless configured, it delegates decisions to Atlas,
+gate trustworthy: it is inactive unless configured and opted in, it delegates decisions to Atlas,
 it is fail-closed by default, and audit logging can never break a read.
 """
 
@@ -29,6 +29,7 @@ from seeknal.integrations.atlas_governance import (
     GovernanceGate,
     apply_column_masks,
     create_governance_gate_from_env,
+    governance_enabled,
     govern_query,
     govern_read,
     mask_rows,
@@ -54,6 +55,17 @@ def _gate(
     return GovernanceGate(config, fail_open=fail_open, client=client)
 
 
+@pytest.fixture(autouse=True)
+def _governance_opted_in(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Opt in to enforcement and isolate the persisted Atlas config for every test.
+
+    Activation tests that exercise the opt-in itself clear ``ATLAS_GOVERNANCE``.
+    """
+
+    monkeypatch.setenv("ATLAS_GOVERNANCE", "enforce")
+    monkeypatch.setenv("SEEKNAL_ATLAS_CONFIG_PATH", str(tmp_path / "atlas.json"))
+
+
 # ---------------------------------------------------------------------------
 # Activation
 # ---------------------------------------------------------------------------
@@ -62,6 +74,61 @@ def _gate(
 def test_gate_inactive_without_atlas_url(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("ATLAS_API_URL", raising=False)
     assert create_governance_gate_from_env() is None
+
+
+def test_gate_inactive_by_default_even_with_atlas_url(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Connecting to Atlas alone must not enable enforcement (opt-in)."""
+
+    monkeypatch.delenv("ATLAS_GOVERNANCE", raising=False)
+    monkeypatch.setenv("ATLAS_API_URL", "https://atlas.example.com")
+    assert governance_enabled() is False
+    assert create_governance_gate_from_env() is None
+
+
+def test_gate_inactive_when_only_login_config_has_url(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("ATLAS_GOVERNANCE", raising=False)
+    monkeypatch.delenv("ATLAS_API_URL", raising=False)
+    (tmp_path / "atlas.json").write_text(json.dumps({"api_url": "https://atlas.example.com"}))
+    assert create_governance_gate_from_env() is None
+
+
+def test_gate_active_when_config_opts_in(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("ATLAS_GOVERNANCE", raising=False)
+    monkeypatch.delenv("ATLAS_API_URL", raising=False)
+    (tmp_path / "atlas.json").write_text(
+        json.dumps({"api_url": "https://atlas.example.com", "governance": True})
+    )
+    gate = create_governance_gate_from_env()
+    assert isinstance(gate, GovernanceGate)
+    assert gate.config.base_url == "https://atlas.example.com"
+
+
+@pytest.mark.parametrize("value", ["off", "false", "0", "no", "OFF"])
+def test_env_off_overrides_config_opt_in(
+    value: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ATLAS_GOVERNANCE", value)
+    monkeypatch.setenv("ATLAS_API_URL", "https://atlas.example.com")
+    (tmp_path / "atlas.json").write_text(json.dumps({"governance": True}))
+    assert create_governance_gate_from_env() is None
+
+
+@pytest.mark.parametrize("value", ["enforce", "true", "1", "yes", "on", "ENFORCE", "enfroce"])
+def test_env_opt_in_values_enable_and_typos_fail_closed(
+    value: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ATLAS_GOVERNANCE", value)
+    assert governance_enabled() is True
+
+
+def test_require_enabled_false_builds_gate_without_opt_in(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Explicit access-decision commands work whenever Atlas is connected."""
+
+    monkeypatch.delenv("ATLAS_GOVERNANCE", raising=False)
+    monkeypatch.setenv("ATLAS_API_URL", "https://atlas.example.com")
+    assert isinstance(create_governance_gate_from_env(require_enabled=False), GovernanceGate)
 
 
 def test_gate_active_when_atlas_url_set(monkeypatch: pytest.MonkeyPatch) -> None:

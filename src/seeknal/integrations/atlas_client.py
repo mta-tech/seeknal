@@ -465,9 +465,8 @@ class AtlasContractClient:
     ) -> dict[str, Any]:
         """Publish an ``asset → upstreams`` lineage edge set to Atlas/DataHub.
 
-        Standalone counterpart to the apply-time lineage publish, usable from
-        ``seeknal atlas lineage publish`` without the optional
-        ``atlas-data-platform`` package — it hits the same
+        Standalone counterpart to the apply-time lineage publish, used by
+        ``seeknal atlas lineage publish`` — it hits the same
         ``/api/contracts/lineage/publish`` endpoint over plain HTTP.
         """
 

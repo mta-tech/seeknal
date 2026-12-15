@@ -4,6 +4,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from seeknal.ask.agents.tools._security import is_ontology_path
+
 _SUPPORTED_SUFFIXES = {".yml", ".yaml", ".md"}
 _MAX_ITEMS = 80
 
@@ -31,6 +33,8 @@ def list_sql_pairs(query: str | None = None) -> str:
             continue
         for path in sorted(root.rglob("*")):
             if not path.is_file() or path.suffix.lower() not in _SUPPORTED_SUFFIXES:
+                continue
+            if is_ontology_path(path, project_root):
                 continue
             rel = path.relative_to(project_root).as_posix()
             hint = _sql_pair_hint(path)

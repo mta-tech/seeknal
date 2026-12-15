@@ -21,7 +21,7 @@ def test_connect_postgres(repl):
 
     mock_conn.execute.assert_called()
     call_args = str(mock_conn.execute.call_args)
-    assert "TYPE postgres" in call_args
+    assert "TYPE POSTGRES" in call_args.upper()
     assert "db0" in r.attached
 
 

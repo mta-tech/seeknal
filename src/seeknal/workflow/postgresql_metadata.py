@@ -14,6 +14,7 @@ import duckdb
 
 from seeknal.connections.postgresql import (
     parse_postgresql_config,
+    attach_postgres,
     mask_password,
 )
 from seeknal.validation import validate_column_name
@@ -72,10 +73,7 @@ def get_max_watermark(
             # Attach PostgreSQL database with unique alias
             pg_alias = "_pg_watermark_check"
             try:
-                con.execute(f"""
-                ATTACH '{conn_str}'
-                AS {pg_alias} (TYPE postgres, READ_ONLY)
-                """)
+                attach_postgres(con, conn_str, pg_alias, read_only=True)
             except Exception as attach_err:
                 # May already be attached
                 if "already exists" not in str(attach_err).lower():

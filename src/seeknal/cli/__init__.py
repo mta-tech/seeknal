@@ -11,19 +11,12 @@ Core commands:
 - seeknal validate: Validate configurations
 - seeknal version: Manage feature group versions
 
-Atlas integration (optional):
-- seeknal atlas api: Manage Atlas API server
+Atlas integration:
 - seeknal atlas governance: Governance operations
 - seeknal atlas lineage: Lineage tracking
-
-Enable Atlas with: pip install seeknal[atlas]
 """
 
 from .main import app
+from .atlas import atlas_app
 
-# Conditionally export Atlas CLI if available
-try:
-    from .atlas import atlas_app
-    __all__ = ["app", "atlas_app"]
-except ImportError:
-    __all__ = ["app"]
+__all__ = ["app", "atlas_app"]

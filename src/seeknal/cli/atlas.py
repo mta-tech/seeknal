@@ -2,13 +2,13 @@
 Seeknal Atlas CLI - Atlas Data Platform integration commands.
 
 This module provides CLI commands for Atlas Data Platform integration,
-enabling governance, lineage tracking, and API operations from the
-Seeknal command line.
+enabling governance and lineage tracking from the Seeknal command line.
+The Atlas platform itself runs as a separate service; these commands only
+talk to it over HTTP.
 
 Usage:
-    seeknal atlas api start           Start the Atlas Seeknal API server
-    seeknal atlas api status          Check API server status
-
+    seeknal atlas governance status   Show whether enforcement is active
+    seeknal atlas governance check    Check an access decision
     seeknal atlas governance stats    Get governance statistics
     seeknal atlas governance policies List governance policies
 
@@ -16,16 +16,11 @@ Usage:
     seeknal atlas lineage publish     Publish lineage to DataHub
 
 Examples:
-    # Start the Atlas API server
-    $ seeknal atlas api start --port 8000
-
     # Check governance compliance
     $ seeknal atlas governance stats
 
     # View feature group lineage
     $ seeknal atlas lineage show user_features
-
-Requires: pip install seeknal[atlas]
 """
 
 import typer
@@ -40,26 +35,17 @@ atlas_app = typer.Typer(
     name="atlas",
     help="""Atlas Data Platform integration commands.
 
-Provides access to Atlas governance, lineage, and API capabilities
+Provides access to Atlas governance and lineage capabilities
 from the Seeknal CLI.
 
 Commands:
-  api         Manage the Atlas Seeknal API server
   governance  Data governance operations (policies, access, audit)
   lineage     Lineage tracking and publishing
-
-Enable with: pip install seeknal[atlas]
 """,
     add_completion=False,
 )
 
 # Sub-groups
-api_app = typer.Typer(
-    name="api",
-    help="Manage the Atlas Seeknal API server",
-)
-atlas_app.add_typer(api_app, name="api")
-
 governance_app = typer.Typer(
     name="governance",
     help="Data governance operations",
@@ -73,155 +59,12 @@ lineage_app = typer.Typer(
 atlas_app.add_typer(lineage_app, name="lineage")
 
 
-def _check_atlas_installed() -> bool:
-    """Check if atlas-data-platform is installed."""
-    try:
-        import atlas.seeknal
-        return True
-    except ImportError:
-        return False
-
-
 from seeknal.ui.output import (
     echo_success as _echo_success,
     echo_error as _echo_error,
     echo_warning as _echo_warning,
     echo_info as _echo_info,
 )
-
-
-def _require_atlas():
-    """Check if Atlas is available, exit with helpful message if not."""
-    if not _check_atlas_installed():
-        _echo_error("Atlas Data Platform is not installed.")
-        typer.echo("")
-        typer.echo("Install Atlas integration with:")
-        typer.echo(typer.style("  pip install seeknal[atlas]", fg=typer.colors.CYAN))
-        typer.echo("")
-        typer.echo("Or install Atlas directly:")
-        typer.echo(typer.style("  pip install atlas-data-platform", fg=typer.colors.CYAN))
-        raise typer.Exit(1)
-
-
-# =============================================================================
-# API Commands
-# =============================================================================
-
-
-@api_app.command("start")
-def api_start(
-    host: str = typer.Option(
-        "0.0.0.0", "--host", "-h",
-        help="Host to bind the API server"
-    ),
-    port: int = typer.Option(
-        8000, "--port", "-p",
-        help="Port to bind the API server"
-    ),
-    reload: bool = typer.Option(
-        False, "--reload", "-r",
-        help="Enable auto-reload for development"
-    ),
-    workers: int = typer.Option(
-        1, "--workers", "-w",
-        help="Number of worker processes"
-    ),
-    log_level: str = typer.Option(
-        "info", "--log-level", "-l",
-        help="Log level (debug, info, warning, error)"
-    ),
-):
-    """Start the Atlas Seeknal API server.
-
-    Launches a FastAPI server providing REST endpoints for:
-    - Entity management (/entities)
-    - Feature group management (/feature-groups)
-    - Flow execution (/flows)
-    - Governance operations (/governance)
-
-    Example:
-        seeknal atlas api start --port 8000 --reload
-    """
-    _require_atlas()
-
-    typer.echo(f"Starting Atlas Seeknal API server on {host}:{port}")
-    typer.echo(f"  Workers: {workers}")
-    typer.echo(f"  Log level: {log_level}")
-    typer.echo(f"  Reload: {reload}")
-    typer.echo("")
-
-    try:
-        import uvicorn
-        from atlas.seeknal.api import get_app
-
-        _echo_info(f"API docs available at http://{host}:{port}/docs")
-
-        uvicorn.run(
-            "atlas.seeknal.api:get_app",
-            host=host,
-            port=port,
-            reload=reload,
-            workers=workers,
-            log_level=log_level,
-            factory=True,
-        )
-    except ImportError as e:
-        _echo_error(f"Missing dependency: {e}")
-        typer.echo("Install with: pip install uvicorn[standard]")
-        raise typer.Exit(1)
-    except Exception as e:
-        _echo_error(f"Failed to start API server: {e}")
-        raise typer.Exit(1)
-
-
-@api_app.command("status")
-def api_status(
-    host: str = typer.Option(
-        "localhost", "--host", "-h",
-        help="API server host to check"
-    ),
-    port: int = typer.Option(
-        8000, "--port", "-p",
-        help="API server port to check"
-    ),
-):
-    """Check the Atlas Seeknal API server status.
-
-    Verifies if the API server is running and healthy by
-    calling the /health endpoint.
-    """
-    import httpx
-
-    url = f"http://{host}:{port}/health"
-    typer.echo(f"Checking API status at {url}...")
-
-    try:
-        response = httpx.get(url, timeout=5.0)
-
-        if response.status_code == 200:
-            data = response.json()
-            _echo_success("API server is running")
-            typer.echo(f"  Version: {data.get('version', 'unknown')}")
-            typer.echo(f"  Healthy: {data.get('healthy', False)}")
-            typer.echo(f"  Uptime: {data.get('uptime_seconds', 0):.1f}s")
-
-            deps = data.get('dependencies', {})
-            if deps:
-                typer.echo("  Dependencies:")
-                for dep, status in deps.items():
-                    status_str = typer.style("✓", fg=typer.colors.GREEN) if status else typer.style("✗", fg=typer.colors.RED)
-                    typer.echo(f"    {status_str} {dep}")
-        else:
-            _echo_warning(f"API returned status {response.status_code}")
-    except httpx.ConnectError:
-        _echo_error(f"Cannot connect to API server at {url}")
-        typer.echo("")
-        typer.echo("Start the server with:")
-        typer.echo(typer.style("  seeknal atlas api start", fg=typer.colors.CYAN))
-        raise typer.Exit(1)
-    except Exception as e:
-        _echo_error(f"Error checking API status: {e}")
-        raise typer.Exit(1)
 
 
 # =============================================================================
@@ -276,7 +119,6 @@ def governance_stats(
 
     except httpx.ConnectError:
         _echo_error(f"Cannot connect to API server at http://{host}:{port}")
-        typer.echo("Start the server with: seeknal atlas api start")
         raise typer.Exit(1)
     except httpx.HTTPStatusError as e:
         _echo_error(f"API error: {e.response.status_code}")
@@ -611,22 +453,34 @@ def governance_audit_logs(
 def governance_status():
     """Show whether runtime Atlas governance enforcement is active.
 
-    Enforcement activates when ``ATLAS_API_URL`` is configured. When active, Seeknal
-    delegates data-access decisions and column masking to the Atlas backend on every
-    governed read — the rules live in Atlas, not in editable local files.
+    Enforcement is opt-in: it activates when Atlas is configured (``ATLAS_API_URL``
+    or ``seeknal auth config set``) AND ``ATLAS_GOVERNANCE=enforce`` is set (or
+    ``seeknal auth config set --governance``). When active, Seeknal delegates
+    data-access decisions and column masking to the Atlas backend on every governed
+    read — the rules live in Atlas, not in editable local files.
 
     Example:
         seeknal atlas governance status
     """
-    from seeknal.integrations.atlas_governance import create_governance_gate_from_env
+    from seeknal.integrations.atlas_governance import (
+        create_governance_gate_from_env,
+        governance_enabled,
+    )
 
     gate = create_governance_gate_from_env()
     typer.echo("")
     typer.echo(typer.style("Atlas Runtime Governance", bold=True))
     typer.echo("=" * 40)
     if gate is None:
-        _echo_warning("Inactive — ATLAS_API_URL is not set.")
-        typer.echo("Reads pass through ungoverned. Set ATLAS_API_URL to enable enforcement.")
+        if not governance_enabled():
+            _echo_warning("Inactive — enforcement is not enabled.")
+            typer.echo(
+                "Reads pass through ungoverned. Set ATLAS_GOVERNANCE=enforce "
+                "(or `seeknal auth config set --governance`) to enable enforcement."
+            )
+        else:
+            _echo_warning("Inactive — ATLAS_API_URL is not set.")
+            typer.echo("Reads pass through ungoverned. Configure the Atlas API URL to enforce.")
         typer.echo("")
         return
     _echo_success("Active — access decisions delegated to Atlas.")
@@ -658,7 +512,7 @@ def governance_check(
     """
     from seeknal.integrations.atlas_governance import create_governance_gate_from_env
 
-    gate = create_governance_gate_from_env()
+    gate = create_governance_gate_from_env(require_enabled=False)
     if gate is None:
         _echo_error("Atlas governance is not configured (set ATLAS_API_URL).")
         raise typer.Exit(2)
@@ -712,8 +566,7 @@ def lineage_show(
 
     Reads DataHub-backed upstream/downstream lineage through the Atlas catalog
     (the same source as ``seeknal dataset lineage``). Requires only
-    ``ATLAS_API_URL`` — the optional ``atlas-data-platform`` package is not
-    needed.
+    ``ATLAS_API_URL``.
 
     Example:
         seeknal atlas lineage show user_features --direction upstream
@@ -817,10 +670,8 @@ def lineage_publish(
         create_atlas_contract_client_from_env,
     )
 
-    # Route through the always-available contract client (same
-    # /api/contracts/lineage/publish path the apply flow uses) so manual
-    # lineage publishing works in a standard install without the optional
-    # atlas-data-platform package.
+    # Route through the contract client (same /api/contracts/lineage/publish
+    # path the apply flow uses).
     client = create_atlas_contract_client_from_env()
     if client is None:
         _echo_error("Atlas is not configured (set ATLAS_API_URL).")
@@ -865,76 +716,6 @@ def lineage_publish(
     _echo_success("Lineage published successfully")
     typer.echo(f"  Upstream datasets: {len(input_list)}")
     typer.echo(f"  Downstream datasets: {len(output_list)}")
-
-
-# =============================================================================
-# Info Command
-# =============================================================================
-
-
-@atlas_app.command("info")
-def atlas_info():
-    """Show Atlas integration information.
-
-    Displays version information and configuration status.
-    """
-    typer.echo("")
-    typer.echo(typer.style("Atlas Data Platform Integration", bold=True))
-    typer.echo("=" * 40)
-
-    # Check Atlas installation
-    if _check_atlas_installed():
-        try:
-            import atlas.seeknal
-            _echo_success("Atlas is installed")
-
-            # Show available modules
-            typer.echo("")
-            typer.echo("Available modules:")
-            modules = [
-                ("API Server", "atlas.seeknal.api"),
-                ("Governance Tools", "atlas.seeknal.governance_tools"),
-                ("Feature Tools", "atlas.seeknal.feature_tools"),
-                ("Quality Tools", "atlas.seeknal.quality_tools"),
-                ("Platform Tools", "atlas.seeknal.platform_tools"),
-            ]
-            for name, module in modules:
-                try:
-                    __import__(module, fromlist=[""])
-                    typer.echo(f"  ✓ {name}")
-                except ImportError:
-                    typer.echo(f"  ✗ {name} (not available)")
-
-            # Show environment configuration
-            typer.echo("")
-            typer.echo("Configuration (from environment):")
-            env_vars = [
-                "DATAHUB_GMS_URL",
-                "OPENFGA_URL",
-                "KEYCLOAK_URL",
-                "LAKEKEEPER_URI",
-                "LAKEKEEPER_URL",
-                "CUBE_URL",
-            ]
-            for var in env_vars:
-                value = os.environ.get(var)
-                if value:
-                    typer.echo(f"  {var}: {value[:30]}...")
-                else:
-                    typer.echo(typer.style(f"  {var}: (not set)", dim=True))
-
-        except Exception as e:
-            _echo_warning(f"Error checking Atlas: {e}")
-    else:
-        _echo_warning("Atlas is not installed")
-        typer.echo("")
-        typer.echo("Install with:")
-        typer.echo(typer.style("  pip install seeknal[atlas]", fg=typer.colors.CYAN))
-        typer.echo("")
-        typer.echo("Or install Atlas directly:")
-        typer.echo(typer.style("  pip install atlas-data-platform", fg=typer.colors.CYAN))
-
-    typer.echo("")
 
 
 # Export for registration with main CLI

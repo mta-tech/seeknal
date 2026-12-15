@@ -29,6 +29,7 @@ import secrets
 import threading
 import urllib.parse
 import webbrowser
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Optional
 
@@ -348,7 +349,10 @@ def login(
     """
 
     if host or api_url:
-        cfg = derive_config(host=host or "", api_url=api_url or "")
+        cfg = replace(
+            derive_config(host=host or "", api_url=api_url or ""),
+            governance=atlas_config().governance,
+        )
         path = save_atlas_config(cfg)
         echo_info(
             f"Configured Atlas ({path}): api={cfg.api_url} portal={cfg.portal_url} "
@@ -488,12 +492,18 @@ def config_set(
     client_id: Optional[str] = typer.Option(
         None, "--client-id", help="OIDC client id (default seeknal-cli)."
     ),
+    governance: Optional[bool] = typer.Option(
+        None,
+        "--governance/--no-governance",
+        help="Opt in/out of runtime Atlas governance enforcement (default: keep current, off).",
+    ),
 ) -> None:
     """Persist the Atlas connection so commands don't need env vars.
 
     Give ``--host`` to derive all three URLs from one host, or set them explicitly.
-    Environment variables (ATLAS_API_URL, ATLAS_PORTAL_URL, KEYCLOAK_ISSUER) still
-    override this file.
+    Environment variables (ATLAS_API_URL, ATLAS_PORTAL_URL, KEYCLOAK_ISSUER,
+    ATLAS_GOVERNANCE) still override this file. Governance enforcement is off
+    unless ``--governance`` is given (or ``ATLAS_GOVERNANCE=enforce`` is set).
     """
 
     if not host and not api_url:
@@ -507,12 +517,16 @@ def config_set(
         realm=realm,
         oidc_client_id=client_id or "",
     )
+    cfg = replace(
+        cfg, governance=atlas_config().governance if governance is None else governance
+    )
     path = save_atlas_config(cfg)
     echo_success(f"Wrote Atlas config to {path}")
     typer.echo(f"  api_url        : {cfg.api_url}")
     typer.echo(f"  portal_url     : {cfg.portal_url}")
     typer.echo(f"  keycloak_issuer: {cfg.keycloak_issuer}")
     typer.echo(f"  oidc_client_id : {cfg.oidc_client_id}")
+    typer.echo(f"  governance     : {'enforce' if cfg.governance else 'off'}")
     echo_info("Run `seeknal auth login` to sign in.")
 
 
@@ -536,3 +550,10 @@ def config_show() -> None:
         else:
             value, source = "(unset)", "default"
         typer.echo(f"  {label:16}: {value}  [{source}]")
+    env_gov = os.getenv("ATLAS_GOVERNANCE", "").strip()
+    if env_gov:
+        gov_value, gov_source = env_gov, "env"
+    else:
+        gov_value = "enforce" if cfg.governance else "off"
+        gov_source = "config" if cfg.governance else "default"
+    typer.echo(f"  {'governance':16}: {gov_value}  [{gov_source}]")

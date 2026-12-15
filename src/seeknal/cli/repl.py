@@ -90,6 +90,7 @@ class REPL:
         profile_path: Optional[Path] = None,
         env_name: Optional[str] = None,
         skip_history: bool = False,
+        attach_atlas_catalog: Optional[bool] = None,
     ) -> None:
         self.conn = duckdb.connect(":memory:")
         self.attached: set[str] = set()
@@ -98,6 +99,15 @@ class REPL:
         self.project_path = project_path
         self.profile_path = profile_path
         self.env_name = env_name
+        # ``seeknal repl`` passes True. Every other REPL (Ask/agent, sandbox, tests)
+        # attaches the Atlas catalog only when governance is opted in
+        # (ATLAS_GOVERNANCE / ``seeknal auth config set --governance``), so merely
+        # configuring Atlas never makes them contact it (see _register_atlas_catalog).
+        if attach_atlas_catalog is None:
+            from seeknal.integrations.atlas_governance import governance_enabled
+
+            attach_atlas_catalog = governance_enabled()
+        self.attach_atlas_catalog = attach_atlas_catalog
         self._registered_parquets: int = 0
         self._registered_pg: int = 0
         self._registered_iceberg: int = 0
@@ -197,11 +207,13 @@ class REPL:
         except Exception as e:
             warnings.warn(f"REPL: Failed to attach Iceberg catalogs: {e}")
 
-        # Phase 3b: Attach the Atlas governed catalog (config-gated, best-effort)
-        try:
-            self._register_atlas_catalog()
-        except Exception as e:
-            warnings.warn(f"REPL: Failed to attach Atlas catalog: {e}")
+        # Phase 3b: Attach the Atlas governed catalog (``seeknal repl`` only,
+        # config-gated, best-effort)
+        if self.attach_atlas_catalog:
+            try:
+                self._register_atlas_catalog()
+            except Exception as e:
+                warnings.warn(f"REPL: Failed to attach Atlas catalog: {e}")
 
         # Phase 1c: Register ask-ingested parquets
         try:
@@ -378,6 +390,7 @@ class REPL:
         """Phase 2: Attach PostgreSQL connections read-only via DuckDB ATTACH."""
         from seeknal.workflow.materialization.profile_loader import ProfileLoader
         from seeknal.connections.postgresql import (
+            attach_postgres,
             build_attach_string,
             parse_postgresql_config,
             parse_postgresql_url,
@@ -433,9 +446,8 @@ class REPL:
                         pg_config = parse_postgresql_config(raw_config)
 
                     conn_str = build_attach_string(pg_config)
-                    self.conn.execute(
-                        f"ATTACH '{conn_str}' AS \"{source.namespace}\" "
-                        "(TYPE postgres, READ_ONLY)"
+                    attach_postgres(
+                        self.conn, conn_str, f'"{source.namespace}"', read_only=True
                     )
                     self.attached.add(source.namespace)
                     self._registered_pg += 1
@@ -452,9 +464,7 @@ class REPL:
                 pg_config = parse_postgresql_config(config)
                 pg_config.connect_timeout = min(pg_config.connect_timeout, 5)
                 conn_str = build_attach_string(pg_config)
-                self.conn.execute(
-                    f"ATTACH '{conn_str}' AS \"{name}\" (TYPE postgres, READ_ONLY)"
-                )
+                attach_postgres(self.conn, conn_str, f'"{name}"', read_only=True)
                 self.attached.add(name)
                 self._registered_pg += 1
             except Exception:
@@ -894,16 +904,18 @@ Manage sources:
         """Attach PostgreSQL database."""
         from urllib.parse import urlparse
 
+        from seeknal.connections.postgresql import attach_postgres, libpq_quote
+
         parsed = urlparse(url)
 
         conn_str = (
-            f"host={parsed.hostname or 'localhost'} "
+            f"host={libpq_quote(parsed.hostname or 'localhost')} "
             f"port={parsed.port or 5432} "
-            f"dbname={parsed.path.lstrip('/')} "
-            f"user={parsed.username or ''} "
-            f"password={parsed.password or ''}"
+            f"dbname={libpq_quote(parsed.path.lstrip('/'))} "
+            f"user={libpq_quote(parsed.username or '')} "
+            f"password={libpq_quote(parsed.password or '')}"
         )
-        self.conn.execute(f"ATTACH '{conn_str}' AS {alias} (TYPE postgres)")
+        attach_postgres(self.conn, conn_str, alias)
 
     def _attach_mysql(self, alias: str, url: str) -> None:
         """Attach MySQL database."""
@@ -1184,5 +1196,10 @@ def run_repl(
     env_name: Optional[str] = None,
 ) -> None:
     """Entry point for REPL."""
-    repl = REPL(project_path=project_path, profile_path=profile_path, env_name=env_name)
+    repl = REPL(
+        project_path=project_path,
+        profile_path=profile_path,
+        env_name=env_name,
+        attach_atlas_catalog=True,
+    )
     repl.run()

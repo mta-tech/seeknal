@@ -51,6 +51,40 @@ range 0 through 60. A claimed item returns `200` with this shape:
 }
 ```
 
+A work item may also carry an optional `atlas` block. It enables governed
+Atlas reads for that one run (the premises worker); without it, the run gets no
+Atlas tools and makes no Atlas request:
+
+```json
+"atlas": {
+  "catalog_url": "https://atlas.example.com",
+  "ask_session": "<caller-bound Atlas Ask session bearer>",
+  "tables": [
+    {
+      "workspace_table_id": "wt_orders",
+      "catalog": "iceberg_prod",
+      "schema": "sales",
+      "table": "orders",
+      "qualified_name": "iceberg_prod.sales.orders",
+      "columns": [{"name": "order_id", "type": "BIGINT"}]
+    }
+  ]
+}
+```
+
+- `catalog_url` must be `https` (plain `http` only for loopback hosts) with no
+  credentials, query or fragment.
+- `ask_session` is required. The worker redacts it from logs, events and errors.
+- `tables` is a non-empty list of at most 128 entries; `qualified_name` must
+  equal `catalog.schema.table`; `columns` (optional, at most 1024) carry
+  `name` and `type`.
+- Fields such as `rows`, `bearer` or `access_token` are refused.
+
+With a valid block, Ask registers `query_atlas_table` (one read-only `SELECT`
+per call through `POST /api/ask/v1/query`, default 1000 rows, max 10000) and
+`describe_atlas_table` (`GET /api/ask/v1/schema`). An invalid block fails the
+work item with a safe error instead of running ungoverned.
+
 The gateway returns `204` when no work becomes available before the poll
 expires. The worker applies backoff and polls again after gateway or transport
 failures.

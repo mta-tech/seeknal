@@ -156,6 +156,20 @@ project root or the default location (`~/.seeknal/profiles.yml`):
 seeknal repl --profile ./profiles-dev.yml
 ```
 
+## Atlas Catalog
+
+When Atlas is connected (`ATLAS_API_URL` or `seeknal auth login`),
+`seeknal repl` (interactive and `-e`) lists the Atlas governed catalog and, when
+`LAKEKEEPER_URI` is configured, attaches it so datasets are queryable as
+`atlas.<namespace>.<table>`. Attaching is best-effort: an unreachable Atlas
+prints a warning and the rest of the REPL still works.
+
+Other commands that build the same DuckDB session programmatically (Seeknal
+Ask, `seeknal ask test`, `seeknal source`, `seeknal document`) attach the Atlas
+catalog only when governance is opted in (`ATLAS_GOVERNANCE=enforce` or
+`seeknal auth config set --governance`). Merely configuring Atlas never makes
+them contact it.
+
 ## REPL Commands
 
 | Command | Description |

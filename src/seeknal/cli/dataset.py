@@ -226,7 +226,7 @@ def list_datasets(
         raise typer.Exit(1)
 
     if accessible:
-        gate = create_governance_gate_from_env()
+        gate = create_governance_gate_from_env(require_enabled=False)
         if gate is None:
             echo_error("--accessible needs the governance gate (set ATLAS_API_URL).")
             raise typer.Exit(2)
@@ -271,7 +271,7 @@ def show_dataset(
     client = _require_catalog()
     resolved = _resolve_dataset(client, dataset)
 
-    gate = create_governance_gate_from_env()
+    gate = create_governance_gate_from_env(require_enabled=False)
     decision: Optional[AccessDecision] = None
     if gate is not None:
         try:
@@ -435,7 +435,7 @@ def query_dataset(
     client = _require_catalog()
     resolved = _resolve_dataset(client, dataset)
 
-    gate = create_governance_gate_from_env()
+    gate = create_governance_gate_from_env(require_enabled=False)
     decision: Optional[AccessDecision] = None
     if gate is not None:
         try:

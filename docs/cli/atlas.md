@@ -9,8 +9,8 @@ related:
 # seeknal atlas
 
 The Atlas command group provides integration with the Atlas Data Platform for
-data governance, lineage tracking, and API services. This is an optional feature
-that requires the `atlas-data-platform` package.
+data governance and lineage tracking. The commands talk to an Atlas deployment
+over HTTP; no extra package is needed.
 
 ## Synopsis
 
@@ -22,22 +22,23 @@ seeknal atlas [COMMAND] [OPTIONS]
 
 Atlas commands enable advanced data platform features including:
 
-- **API Server**: Start a REST API for feature serving
-- **Governance**: View governance statistics, policies, and violations
+- **Governance**: Check enforcement status and access decisions; view
+  governance statistics, policies, and violations
 - **Lineage**: Track and publish data lineage information
 
-**Note:** Atlas integration requires installing the optional dependency:
-```bash
-pip install seeknal[atlas]
-```
+Runtime governance enforcement is **opt-in** (since 2.15.0). Connecting to
+Atlas does not enforce anything by itself; set `ATLAS_GOVERNANCE=enforce` or run
+`seeknal auth config set --governance`. `atlas governance status` reports
+whether enforcement is active; `atlas governance check` works whenever Atlas is
+connected. The legacy `atlas info` and `atlas api start|status` commands
+(which required the `atlas-data-platform` package) were removed in 2.15.0.
 
 ## Commands
 
 | Command | Description |
 |---------|-------------|
-| `atlas info` | Show Atlas integration information |
-| `atlas api start` | Start the Atlas API server |
-| `atlas api status` | Check API server status |
+| `atlas governance status` | Show whether runtime enforcement is active |
+| `atlas governance check <resource>` | Check the Atlas access decision for a resource |
 | `atlas governance stats` | Display governance statistics |
 | `atlas governance policies` | List governance policies |
 | `atlas governance violations` | List policy violations |
@@ -46,16 +47,17 @@ pip install seeknal[atlas]
 
 ## Examples
 
-### Check Atlas status
+### Check whether governance enforcement is active
 
 ```bash
-seeknal atlas info
+seeknal atlas governance status
 ```
 
-### Start the API server
+To turn enforcement on for this machine or deployment:
 
 ```bash
-seeknal atlas api start --port 8000
+seeknal auth config set --host atlas-dev --governance   # persisted
+export ATLAS_GOVERNANCE=enforce                          # or per shell
 ```
 
 ### View governance statistics

@@ -14,6 +14,8 @@ from urllib.parse import urlparse
 
 import yaml
 
+from seeknal.ask.agents.tools._security import is_ontology_path
+
 _SUPPORTED_SUFFIXES_BY_ROOT = {
     "context": {".md", ".yml", ".yaml", ".txt"},
     "seeknal/sql_pairs": {".yml", ".yaml"},
@@ -70,6 +72,8 @@ def write_seeknal_project_asset(
     rel_path = validation
 
     target = (project_root / rel_path).resolve()
+    if is_ontology_path(target, project_root):
+        return "Error: ontology documents are read-only Ask context."
     try:
         target.relative_to(project_root)
     except ValueError:
