@@ -1,19 +1,37 @@
 ---
-summary: Upgrade to Seeknal 2.15.0 and migrate existing pipeline configuration
-read_when: You are upgrading a 2.14.0, 2.13.0 or 2.12.1 project, checking Atlas governance opt-in, or checking conditional Iceberg backfill behavior
+summary: Upgrade to Seeknal 2.15.1 and migrate existing pipeline configuration
+read_when: You are upgrading a 2.15.0, 2.14.0, 2.13.0 or 2.12.1 project, configuring report-server API keys, checking Atlas governance opt-in, or checking conditional Iceberg backfill behavior
 related:
   - run
   - iceberg-upsert
   - docs
 ---
 
-# Upgrading to 2.15.0
+# Upgrading to 2.15.1
 
-2.14.0 was [released on 2026-10-28](https://github.com/mta-tech/seeknal/releases/tag/v2.14.0).
-This branch prepares 2.15.0, which makes Atlas governance enforcement opt-in and
-adds ontology context and Atlas-facing Ask features. See the
+2.15.0 was [released on 2026-12-15](https://github.com/mta-tech/seeknal/releases/tag/v2.15.0).
+2.15.1 is a security fix release on top of it. See the
+[2.15.1 release notes](../releases/2.15.1.md) and the
 [2.15.0 release notes](../releases/2.15.0.md).
-`pip install seeknal` continues to select a published package until 2.15.0 is published.
+
+## Upgrading from 2.15.0 to 2.15.1
+
+No database, catalog, or project-file migration is required.
+
+- **Report server requires API keys (breaking).** `seeknal report-server`
+  now defaults to `auth_mode: api_key` and refuses to start without
+  `SEEKNAL_REPORT_SERVER_KEYS`. Set keys before upgrading, or opt back in to
+  unauthenticated publishing with `SEEKNAL_REPORT_SERVER_AUTH_MODE=open`. The
+  compose file and deploy script now bind to `127.0.0.1` unless
+  `SEEKNAL_REPORT_SERVER_BIND_ADDRESS` is set. See
+  [report-server](report-server.md).
+- **Database exposures and PostgreSQL targets fail loudly.** A pipeline with
+  `kind: exposure` and `type: database` is rejected at validation, and a
+  failed required `type: postgresql` materialization target now fails the node.
+  Runs that used to report success while skipping those writes will now fail.
+- **Governed Atlas cells enforce.** `ATLAS_ASK_MODE=governed` or
+  `ATLAS_RUNTIME_MODE=governed` turns on Atlas access checks and masking
+  without `ATLAS_GOVERNANCE`. Nothing changes outside Atlas cells.
 
 ## Upgrading from 2.14.0 to 2.15.0
 
