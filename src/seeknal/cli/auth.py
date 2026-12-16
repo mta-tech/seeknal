@@ -231,7 +231,7 @@ def _exchange_code(
     return response.json()
 
 
-def _write_credentials(tokens: dict[str, Any]) -> Path:
+def _write_credentials(tokens: dict[str, Any], issuer: str | None = None) -> Path:
     """Persist the OIDC token response to the seeknal credentials file.
 
     Writes ``access_token``, ``refresh_token``, ``expires_in`` and
@@ -241,6 +241,7 @@ def _write_credentials(tokens: dict[str, Any]) -> Path:
 
     Args:
         tokens: The token response from :func:`_exchange_code`.
+        issuer: The Keycloak issuer that granted them; refreshes go only there.
 
     Returns:
         The path the credentials were written to.
@@ -254,6 +255,8 @@ def _write_credentials(tokens: dict[str, Any]) -> Path:
         "expires_in": tokens.get("expires_in"),
         "refresh_expires_in": tokens.get("refresh_expires_in"),
     }
+    if issuer:
+        payload["issuer"] = issuer
     path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
     os.chmod(path, 0o600)
     return path
@@ -422,7 +425,7 @@ def login(
         echo_error("Token exchange returned no access token.")
         raise typer.Exit(1)
 
-    path = _write_credentials(tokens)
+    path = _write_credentials(tokens, issuer)
 
     sub = user_sub_from_credentials()
     email = user_email_from_credentials()

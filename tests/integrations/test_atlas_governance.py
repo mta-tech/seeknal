@@ -720,3 +720,25 @@ def test_enforce_access_on_expired_session_raises_policy_denied_not_auth_error()
     # Not an AtlasAuthError (sibling type that `seeknal run` would not catch).
     assert not isinstance(excinfo.value, AtlasAuthError)
     assert str(excinfo.value) == SESSION_EXPIRED_HINT
+
+
+def test_refresh_goes_to_the_issuer_used_at_login(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    creds = tmp_path / "credentials.json"
+    creds.write_text(
+        json.dumps({"access_token": "a", "refresh_token": "r", "issuer": "http://login.test/realms/x/"})
+    )
+    monkeypatch.setenv("SEEKNAL_CREDENTIALS_PATH", str(creds))
+    monkeypatch.setenv("KEYCLOAK_ISSUER", "http://other.test/realms/y")
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(str(request.url))
+        return httpx.Response(200, json={"access_token": "new"})
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    assert refresh_access_token(client=client) == "new"
+    assert seen == ["http://login.test/realms/x/protocol/openid-connect/token"]
+    # The issuer survives the rewrite, so the next refresh is bound as well.
+    assert json.loads(creds.read_text())["issuer"] == "http://login.test/realms/x/"

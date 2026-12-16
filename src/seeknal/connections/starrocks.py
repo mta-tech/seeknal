@@ -28,6 +28,8 @@ from dataclasses import dataclass
 from typing import Any, Dict
 from urllib.parse import urlparse
 
+from seeknal.utils.project_env import check_project_reference
+
 
 @dataclass
 class StarRocksConfig:
@@ -92,6 +94,7 @@ def _interpolate_env_vars(value: str) -> str:
     """
     def replacer(match: re.Match) -> str:
         var_name = match.group(1) or match.group(2)
+        check_project_reference(var_name)
         val = os.environ.get(var_name)
         if val is None:
             raise ValueError(

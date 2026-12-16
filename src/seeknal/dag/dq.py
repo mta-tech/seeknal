@@ -23,6 +23,7 @@ import jinja2  # ty: ignore[unresolved-import]
 
 from seeknal.dag.manifest import Manifest, NodeType  # ty: ignore[unresolved-import]
 from seeknal.utils.path_security import is_insecure_path  # ty: ignore[unresolved-import]
+from seeknal.utils.sql_names import quote_literal
 from seeknal.workflow.state import RunState, NodeStatus  # ty: ignore[unresolved-import]
 
 logger = logging.getLogger(__name__)
@@ -241,7 +242,7 @@ class DQDataBuilder:
         try:
             rows = con.execute(
                 f"SELECT column_name, metric, value, detail "
-                f"FROM '{parquet_path}' ORDER BY column_name, metric"
+                f"FROM {quote_literal(parquet_path)} ORDER BY column_name, metric"
             ).fetchall()
         finally:
             con.close()
@@ -330,7 +331,7 @@ class DQDataBuilder:
         try:
             rows = con.execute(
                 f"SELECT node_id, column_name, metric, run_id, timestamp, value "
-                f"FROM '{history_path}' "
+                f"FROM {quote_literal(history_path)} "
                 f"ORDER BY timestamp ASC"
             ).fetchall()
         except Exception:

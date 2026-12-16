@@ -20,6 +20,8 @@ import json
 import re
 from dataclasses import dataclass
 
+from seeknal.utils.sql_names import quote_identifier
+
 _INGEST_VIEW_PREFIX = "ingest_"
 _TABLE_NAME_RE = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]*$")
 
@@ -230,7 +232,7 @@ def _load_existing_tables(ctx) -> dict[str, list[tuple[str, str]]]:
     for (view_name,) in rows:
         try:
             with ctx.db_lock:
-                cols = ctx.repl.conn.execute(f'DESCRIBE "{view_name}"').fetchall()
+                cols = ctx.repl.conn.execute(f"DESCRIBE {quote_identifier(view_name)}").fetchall()
             out[view_name] = [(c[0], c[1]) for c in cols]
         except Exception:
             continue

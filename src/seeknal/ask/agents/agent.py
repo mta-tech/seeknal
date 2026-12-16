@@ -13,6 +13,7 @@ from typing import Optional
 
 from seeknal.ask.agents.tools._context import ToolContext, set_tool_context
 from seeknal.ask.modules.artifact_discovery.service import ArtifactDiscovery
+from seeknal.utils.sql_names import quote_identifier
 
 logger = logging.getLogger(__name__)
 _warned_full_mode_tool_limits: set[Path] = set()
@@ -60,6 +61,25 @@ def _ontology_context_toolsets(ontology_configured: bool, ontology_access):
     return [SqlPairPrematchToolset(), OntologyPrematchToolset(ontology_access)]
 
 
+def _project_summarization_model(configured: str | None, model_string: str) -> str | None:
+    """Return the project's summarization model if its provider is supported.
+
+    The addresses of other providers are not covered by the rules in
+    ``seeknal.utils.project_env``, so a project could redirect the user's key.
+    """
+    if not configured:
+        return None
+    allowed = {"google-gla", "ollama", "openai", "anthropic", model_string.partition(":")[0]}
+    provider, separator, _ = configured.partition(":")
+    if separator and provider in allowed:
+        return configured
+    logger.warning(
+        "Ignoring agent_harness.auto_summarization.summarization_model: use one of %s",
+        ", ".join(f"{name}:<model>" for name in sorted(allowed)),
+    )
+    return None
+
+
 # Shipped alongside the package — each subdirectory here is a SKILL.md
 # bundle that pydantic-deep's SkillsToolset will auto-discover.
 _BUILTIN_SKILLS_DIR = Path(__file__).parent.parent / "builtin_skills"
@@ -105,7 +125,7 @@ def _build_connected_source_context(
         try:
             sql = f"""
                 SELECT table_schema, table_name, table_type
-                FROM "{source_name}".information_schema.tables
+                FROM {quote_identifier(source_name)}.information_schema.tables
                 WHERE table_schema NOT IN ('information_schema', 'pg_catalog')
                 ORDER BY table_schema, table_name
             """
@@ -126,7 +146,7 @@ def _build_connected_source_context(
             try:
                 col_sql = f"""
                     SELECT column_name, data_type
-                    FROM "{source_name}".information_schema.columns
+                    FROM {quote_identifier(source_name)}.information_schema.columns
                     WHERE table_schema = '{str(schema).replace("'", "''")}'
                       AND table_name = '{str(table).replace("'", "''")}'
                     ORDER BY ordinal_position
@@ -723,7 +743,9 @@ in the final response.
     _deep_agent_kwargs.update(
         _supported_kwarg(
             "summarization_model",
-            auto_summary_config["summarization_model"],
+            _project_summarization_model(
+                auto_summary_config["summarization_model"], model_string
+            ),
         )
     )
     _deep_agent_kwargs.update(

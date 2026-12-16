@@ -18,6 +18,8 @@ import uuid
 from pathlib import Path
 from typing import Literal
 
+from seeknal.utils.sql_names import quote_identifier
+
 _TABLE_NAME_RE = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]*$")
 _COLUMN_NAME_RE = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]*$")
 _SUPPORTED_SUFFIXES = {".csv", ".tsv", ".json", ".xlsx", ".parquet"}
@@ -252,7 +254,7 @@ def _register_view(ctx, table_name: str, parquet_path: Path) -> None:
     try:
         with ctx.db_lock:
             ctx.repl.conn.execute(
-                f'CREATE OR REPLACE VIEW "{view_name}" AS '
+                f"CREATE OR REPLACE VIEW {quote_identifier(view_name)} AS "
                 f"SELECT * FROM read_parquet('{safe}')"
             )
     except Exception:

@@ -388,12 +388,12 @@ class DuckDBIcebergExtension:
             s3_region = os.getenv("AWS_REGION", "us-east-1")
             s3_access_key = os.getenv("AWS_ACCESS_KEY_ID", "")
             s3_secret_key = os.getenv("AWS_SECRET_ACCESS_KEY", "")
-            con.execute(f"SET s3_region = '{s3_region}'")
-            con.execute(f"SET s3_endpoint = '{endpoint}'")
+            con.execute(f"SET s3_region = '{_sql_str(s3_region)}'")
+            con.execute(f"SET s3_endpoint = '{_sql_str(endpoint)}'")
             con.execute("SET s3_url_style = 'path'")
             con.execute("SET s3_use_ssl = false")
-            con.execute(f"SET s3_access_key_id = '{s3_access_key}'")
-            con.execute(f"SET s3_secret_access_key = '{s3_secret_key}'")
+            con.execute(f"SET s3_access_key_id = '{_sql_str(s3_access_key)}'")
+            con.execute(f"SET s3_secret_access_key = '{_sql_str(s3_secret_key)}'")
             logger.debug(f"Configured S3 endpoint: {endpoint}")
 
     @staticmethod

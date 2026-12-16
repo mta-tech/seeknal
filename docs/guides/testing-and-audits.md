@@ -8,7 +8,7 @@ Seeknal provides built-in data quality validation at two levels: **audits** for 
 
 ### What Are Audits?
 
-Audits run data quality checks against cached pipeline outputs (Parquet files in `target/cache/`) without re-executing the pipeline. They verify that your data meets quality expectations after transformation, enabling fast quality validation in CI/CD pipelines.
+Audits run data quality checks against the results of the last run (Parquet files in `target/intermediate/`) without re-executing the pipeline. They verify that your data meets quality expectations after transformation, enabling fast quality validation in CI/CD pipelines.
 
 **Key characteristics:**
 - Execute against cached Parquet files from the last pipeline run
@@ -286,7 +286,7 @@ audits:
 seeknal audit
 ```
 
-Runs audits on all nodes that have `audits:` defined. Scans `target/cache/` for Parquet files and executes configured audit rules.
+Runs audits on all nodes that have `audits:` defined. Reads the results of the last run from `target/intermediate/` and executes configured audit rules.
 
 **Example output:**
 ```
@@ -300,7 +300,7 @@ Auditing transform.clean_orders:
   FAIL accepted_values [order_status] (warn): 3 rows with invalid values (41ms)
   PASS row_count: Row count 1543 within bounds (8ms)
 
-Audit Summary: 5 passed, 1 failed
+Audit Summary: 5 passed, 0 failed, 1 warnings
 ```
 
 ---

@@ -26,7 +26,10 @@ you need to trigger consolidation manually, for example:
 
 - After running individual nodes with `seeknal run --nodes`
 - After removing a feature group from the project
-- To prune stale feature group columns
+
+Only feature groups that are in the project and have a result are included. If a
+file cannot be read or a result is missing, `consolidate` names it and leaves
+the columns of that group out until you correct it and consolidate again.
 
 ## Options
 
@@ -34,7 +37,7 @@ you need to trigger consolidation manually, for example:
 |--------|-------------|
 | `--project`, `-p` | Project name |
 | `--path` | Project path (default: current directory) |
-| `--prune` | Remove stale FG columns not in current manifest |
+| `--prune` | No longer needed: only feature groups of the project with a result are included |
 
 ## Examples
 
@@ -51,11 +54,10 @@ seeknal run --nodes feature_group.customer_features
 seeknal consolidate    # Re-consolidate with updated data
 ```
 
-### Prune stale feature group columns
+### After removing a feature group
 
 ```bash
-# After removing a feature group from the project
-seeknal consolidate --prune
+seeknal consolidate    # The columns of the removed group are left out
 ```
 
 ### Specify project path
@@ -72,6 +74,13 @@ seeknal consolidate --path /my/project
 ✓   product: 1 FGs, 10 rows (0.0s)
 ✓ Consolidation complete: 2/2 entities
 ```
+
+## Exit Codes
+
+| Code | Description |
+|------|-------------|
+| 0 | All entities consolidated, or none found |
+| 1 | The project could not be read, or an entity failed |
 
 ## See Also
 

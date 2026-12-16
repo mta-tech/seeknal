@@ -114,6 +114,9 @@ def env_var(var_name: str, default: Optional[str] = None) -> str:
         >>> env_var("MISSING", "default")  # Returns "default"
         >>> env_var("API_KEY")  # Raises ValueError if not set
     """
+    from seeknal.utils.project_env import check_project_reference
+
+    check_project_reference(var_name)
     value = os.environ.get(var_name)
     if value is None:
         if default is not None:

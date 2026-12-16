@@ -12,6 +12,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set
 
+from seeknal.utils.sql_names import quote_identifier, quote_literal
 from seeknal.workflow.consolidation.catalog import EntityCatalog, FGCatalogEntry
 
 logger = logging.getLogger(__name__)
@@ -61,6 +62,11 @@ class ConsolidationResult:
     @property
     def success(self) -> bool:
         return self.error is None
+
+
+def _alias(fg: FGMetadata) -> str:
+    """Return the quoted view name of a feature group."""
+    return quote_identifier(f"fg_{fg.name}")
 
 
 class EntityConsolidator:
@@ -139,7 +145,7 @@ class EntityConsolidator:
                 con = duckdb.connect()
                 try:
                     cols = con.execute(
-                        f"SELECT column_name FROM (DESCRIBE SELECT * FROM '{parquet_path}')"
+                        f"SELECT column_name FROM (DESCRIBE SELECT * FROM {quote_literal(parquet_path)})"
                     ).fetchall()
                     exclude = set(join_keys) | {event_time_col, "event_time"}
                     features = [c[0] for c in cols if c[0] not in exclude]
@@ -216,44 +222,44 @@ class EntityConsolidator:
             # Register each FG as a view
             for fg in fg_list:
                 con.execute(
-                    f"CREATE OR REPLACE VIEW fg_{fg.name} AS "
-                    f"SELECT * FROM '{fg.parquet_path}'"
+                    f"CREATE OR REPLACE VIEW {_alias(fg)} AS "
+                    f"SELECT * FROM {quote_literal(fg.parquet_path)}"
                 )
 
             # Build the consolidation query:
             # Base table is the first FG, LEFT JOIN subsequent FGs
             base_fg = fg_list[0]
-            base_alias = f"fg_{base_fg.name}"
+            base_alias = _alias(base_fg)
 
             # Join key columns from base
-            join_key_cols = ", ".join(f"{base_alias}.{k}" for k in join_keys)
+            join_key_cols = ", ".join(f"{base_alias}.{quote_identifier(k)}" for k in join_keys)
             event_time_col_ref = f"{base_alias}.event_time"
 
             # Build struct_pack for each FG
             struct_cols = []
             for fg in fg_list:
-                alias = f"fg_{fg.name}"
+                alias = _alias(fg)
                 if fg.features:
                     field_assignments = ", ".join(
-                        f"{feat} := {alias}.{feat}" for feat in fg.features
+                        f"{quote_identifier(feat)} := {alias}.{quote_identifier(feat)}" for feat in fg.features
                     )
                     struct_cols.append(
-                        f"struct_pack({field_assignments}) AS {fg.name}"
+                        f"struct_pack({field_assignments}) AS {quote_identifier(fg.name)}"
                     )
                 else:
                     # FG with no features (only join keys + event_time)
-                    struct_cols.append(f"NULL AS {fg.name}")
+                    struct_cols.append(f"NULL AS {quote_identifier(fg.name)}")
 
             # Build JOIN clauses
             join_clauses = []
             for fg in fg_list[1:]:
-                alias = f"fg_{fg.name}"
+                alias = _alias(fg)
                 conditions = " AND ".join(
-                    f"{base_alias}.{k} = {alias}.{k}" for k in join_keys
+                    f"{base_alias}.{quote_identifier(k)} = {alias}.{quote_identifier(k)}" for k in join_keys
                 )
                 conditions += f" AND {base_alias}.event_time = {alias}.event_time"
                 join_clauses.append(
-                    f"LEFT JOIN fg_{fg.name} AS {alias} ON {conditions}"
+                    f"LEFT JOIN {alias} ON {conditions}"
                 )
 
             select_parts = [join_key_cols, event_time_col_ref + " AS event_time"]
@@ -261,7 +267,7 @@ class EntityConsolidator:
 
             query = (
                 f"SELECT {', '.join(select_parts)} "
-                f"FROM fg_{base_fg.name} AS {base_alias} "
+                f"FROM {base_alias} "
                 + " ".join(join_clauses)
             )
 
@@ -271,21 +277,21 @@ class EntityConsolidator:
 
             # Atomic write: write to temp file, then rename
             temp_path = output_path.with_suffix(".parquet.tmp")
-            con.execute(f"COPY ({query}) TO '{temp_path}' (FORMAT PARQUET)")
+            con.execute(f"COPY ({query}) TO {quote_literal(temp_path)} (FORMAT PARQUET)")
             temp_path.replace(output_path)
 
             # Update catalog
             for fg in fg_list:
                 # Get per-FG row count
                 fg_count_result = con.execute(
-                    f"SELECT COUNT(*) FROM fg_{fg.name}"
+                    f"SELECT COUNT(*) FROM {_alias(fg)}"
                 ).fetchone()
                 fg_row_count = fg_count_result[0] if fg_count_result else 0
 
                 # Get schema from DuckDB
                 schema_rows = con.execute(
                     f"SELECT column_name, column_type FROM "
-                    f"(DESCRIBE SELECT * FROM fg_{fg.name})"
+                    f"(DESCRIBE SELECT * FROM {_alias(fg)})"
                 ).fetchall()
                 schema = {row[0]: row[1] for row in schema_rows}
 

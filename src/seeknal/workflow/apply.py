@@ -577,7 +577,8 @@ def update_manifest(target_path: Path) -> bool:
     try:
         # Run seeknal parse
         result = subprocess.run(
-            ["seeknal", "parse"],
+            # This same version, also when it is not on the PATH; -P: never code from the project
+            [sys.executable, "-P", "-m", "seeknal.cli.main", "parse"],
             cwd=Path.cwd(),
             capture_output=True,
             text=True,
@@ -592,10 +593,6 @@ def update_manifest(target_path: Path) -> bool:
     except subprocess.TimeoutExpired:
         _echo_error("Manifest update timed out")
         return False
-    except FileNotFoundError:
-        # seeknal command not found (might be in dev mode)
-        _echo_warning("Manifest update skipped (seeknal parse not available)")
-        return True
 
 
 def apply_common_config(

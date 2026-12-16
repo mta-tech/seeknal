@@ -14,6 +14,9 @@ import json
 from pathlib import Path
 from typing import Any, Iterable, Protocol
 
+from seeknal.utils.path_security import refuse_links_out
+from seeknal.utils.sql_names import quote_identifier
+
 
 ALLOWED_SOURCE_KINDS = {"managed", "connected", "external", "virtual"}
 ALLOWED_SOURCE_TYPES = {
@@ -486,6 +489,12 @@ def write_source_context(
     now = datetime.now(timezone.utc).isoformat()
     context_root = project_path / CONTEXT_ROOT
     catalog_root = project_path / CATALOG_ROOT
+    try:
+        # A namespace is free text, so it can also name a folder elsewhere.
+        folders = [context_root / source.namespace for source in selected]
+        refuse_links_out(project_path, context_root, catalog_root, *folders)
+    except ValueError as exc:
+        raise SourceConfigError(str(exc)) from None
     context_root.mkdir(parents=True, exist_ok=True)
     catalog_root.mkdir(parents=True, exist_ok=True)
 
@@ -636,6 +645,7 @@ def _sync_attached_database_context(
         table_name = table["table"]
         table_type = table["type"]
         qualified = f"{source.namespace}.{schema}.{table_name}"
+        relation = ".".join(map(quote_identifier, (source.namespace, schema, table_name)))
         table_dir = tables_dir / _safe_context_name(f"{schema}.{table_name}")
         table_dir.mkdir(parents=True, exist_ok=True)
 
@@ -678,6 +688,7 @@ def _sync_attached_database_context(
         if "preview" in templates and source.context_sync.sample_rows > 0:
             preview = _preview_table(
                 qualified,
+                relation,
                 repl,
                 limit=source.context_sync.sample_rows,
                 max_cell_length=source.context_sync.max_cell_length,
@@ -686,6 +697,7 @@ def _sync_attached_database_context(
         if "profiling" in templates:
             profile = _profile_table(
                 qualified,
+                relation,
                 columns,
                 repl,
                 max_columns=source.context_sync.max_columns_per_table,
@@ -718,7 +730,7 @@ def _discover_source_tables(
 ) -> list[dict[str, str]]:
     sql = f"""
         SELECT table_schema, table_name, table_type
-        FROM "{source.namespace}".information_schema.tables
+        FROM {quote_identifier(source.namespace)}.information_schema.tables
         WHERE table_schema NOT IN ('information_schema', 'pg_catalog')
         ORDER BY table_schema, table_name
     """
@@ -756,7 +768,7 @@ def _discover_source_columns(
 ) -> list[dict[str, str]]:
     sql = f"""
         SELECT column_name, data_type
-        FROM "{namespace}".information_schema.columns
+        FROM {quote_identifier(namespace)}.information_schema.columns
         WHERE table_schema = '{schema.replace("'", "''")}'
           AND table_name = '{table.replace("'", "''")}'
         ORDER BY ordinal_position
@@ -794,13 +806,14 @@ def _render_columns_markdown(qualified: str, columns: list[dict[str, str]]) -> s
 
 def _preview_table(
     qualified: str,
+    relation: str,
     repl: SourceContextRepl,
     *,
     limit: int,
     max_cell_length: int,
 ) -> str:
     try:
-        columns, rows = repl.execute_oneshot(f"SELECT * FROM {qualified}", limit=limit)
+        columns, rows = repl.execute_oneshot(f"SELECT * FROM {relation}", limit=limit)
         # Runtime governance: when Atlas is configured (ATLAS_API_URL), enforce read
         # access on the table and mask sensitive columns before sample rows are
         # persisted into the Ask context. Inactive when Atlas is not configured. A
@@ -833,6 +846,7 @@ def _preview_table(
 
 def _profile_table(
     qualified: str,
+    relation: str,
     columns: list[dict[str, str]],
     repl: SourceContextRepl,
     *,
@@ -857,7 +871,7 @@ def _profile_table(
 
     try:
         fetched_columns, rows = repl.execute_oneshot(
-            f"SELECT * FROM {qualified}",
+            f"SELECT * FROM {relation}",
             limit=scan_limit,
         )
     except Exception as exc:  # noqa: BLE001 - sync should continue

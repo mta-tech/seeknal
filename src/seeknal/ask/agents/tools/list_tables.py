@@ -84,11 +84,13 @@ def _discover_tables(ctx) -> tuple[list[tuple[str, str]], list[str]]:
     # source through its information_schema. This remains a thin discovery
     # primitive; business selection/ranking belongs in skills/prompts.
     attached = sorted(getattr(ctx.repl, "attached", set()) or [])
+    from seeknal.utils.sql_names import quote_identifier
+
     for source_name in attached:
         try:
             sql = f"""
                 SELECT table_schema, table_name, table_type
-                FROM "{source_name}".information_schema.tables
+                FROM {quote_identifier(source_name)}.information_schema.tables
                 WHERE table_schema NOT IN ('information_schema', 'pg_catalog')
                 ORDER BY table_schema, table_name
             """

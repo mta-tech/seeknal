@@ -10,6 +10,7 @@ See: https://github.com/EveryInc/proof-sdk  (agent-docs)
 from __future__ import annotations
 
 import os
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -25,6 +26,12 @@ from seeknal.ask.agents.tools.publish_to_proof import resolve_proof_base_url
 _TIMEOUT_SECONDS = 20.0
 _MAX_MARKDOWN_PREVIEW = 4000
 _MAX_ERROR_BODY = 200
+
+
+def proof_key_for(base: str, configured_base: str, api_key: str | None) -> str | None:
+    """Return *api_key* only for the configured server, not for any host in a URL."""
+    configured = urlsplit(upgrade_scheme_if_remote(configured_base))
+    return api_key if urlsplit(base).netloc == configured.netloc else None
 
 
 def _do_read(
@@ -54,7 +61,7 @@ def _do_read(
         return base_error
 
     headers = {"Accept": "application/json", "X-Agent-Id": "agent:seeknal"}
-    auth_token = token or api_key
+    auth_token = token or proof_key_for(base, fallback_base, api_key)
     if auth_token:
         headers["Authorization"] = f"Bearer {auth_token}"
 

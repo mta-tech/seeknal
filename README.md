@@ -16,13 +16,12 @@
 
 Seeknal is an all-in-one platform for data and AI/ML engineering. Define pipelines in YAML or Python, run them through a safe `draft → dry-run → apply` workflow, and materialize outputs to PostgreSQL and Apache Iceberg simultaneously. Python 3.11+ required.
 
-**Seeknal 2.15.1** is a security fix release. It closes a path traversal in
-the report server, which now requires API keys by default, makes failed
-database exposures and PostgreSQL targets fail loudly, and keeps Atlas-governed
-cells enforcing governance. 2.15.0 added ontology context, two Atlas-facing Ask
-features and opt-in Atlas governance. Read the
-[2.15.1 release notes](docs/releases/2.15.1.md) and the
-[upgrade guide](docs/cli/upgrade.md).
+**Seeknal 2.15.2** is a security fix release. It protects your Atlas login and
+AI provider keys when you open a project that someone else made, and we
+recommend that everyone updates. Seeknal is not a sandbox: use it only with
+projects you trust. Read the
+[2.15.2 release notes](docs/releases/2.15.2.md) for the limits and stricter
+settings, and the [upgrade guide](docs/cli/upgrade.md).
 
 ## Quick Start
 
@@ -167,11 +166,24 @@ Supports Google Gemini (default), OpenAI-compatible providers, Anthropic-compati
 | **[CLI Docs Search](docs/cli/docs.md)** | Search documentation from the terminal (`seeknal docs`) |
 | **Tutorials** | [YAML Pipelines](docs/tutorials/yaml-pipeline-tutorial.md) · [Python Pipelines](docs/tutorials/python-pipelines-tutorial.md) · [Mixed](docs/tutorials/mixed-yaml-python-pipelines.md) · [Seeknal Ask Agent](docs/tutorials/seeknal-ask-agent.md) · [Report Exposures](docs/tutorials/report-exposures.md) |
 | **Guides** | [Python Pipelines](docs/guides/python-pipelines.md) · [Testing & Audits](docs/guides/testing-and-audits.md) · [Iceberg Materialization](docs/iceberg-materialization.md) · [Training to Serving](docs/guides/training-to-serving.md) |
-| **Releases** | [2.15.1 release notes](docs/releases/2.15.1.md) · [2.15.0 release notes](docs/releases/2.15.0.md) · [2.14.0 release notes](docs/releases/2.14.0.md) · [2.13.0 release notes](docs/releases/2.13.0.md) · [Upgrade guidance](docs/cli/upgrade.md) · [Conditional Iceberg upsert](docs/cli/iceberg-upsert.md) |
+| **Releases** | [2.15.2 release notes](docs/releases/2.15.2.md) · [2.15.1 release notes](docs/releases/2.15.1.md) · [2.15.0 release notes](docs/releases/2.15.0.md) · [2.14.0 release notes](docs/releases/2.14.0.md) · [2.13.0 release notes](docs/releases/2.13.0.md) · [Upgrade guidance](docs/cli/upgrade.md) · [Conditional Iceberg upsert](docs/cli/iceberg-upsert.md) |
 | **Servers** | [Gateway Server](docs/cli/gateway.md) · [Report Server](docs/cli/report-server.md) |
 | **Concepts** | [Point-in-Time Joins](docs/concepts/point-in-time-joins.md) · [Virtual Environments](docs/concepts/virtual-environments.md) · [Exposures](docs/concepts/exposures.md) · [Glossary](docs/concepts/glossary.md) |
 
 ## Changelog
+
+### 2.15.2 (December 2026)
+
+- **Security:** a project's `.env` and `profiles.yml` can no longer decide where
+  your stored Atlas login or your own AI provider key is sent. Other logins are
+  only partly protected, so use Seeknal only with projects you trust.
+- `seeknal run --env` and `seeknal env apply` make the Atlas access check.
+- **Breaking:** several settings in a project's `.env` are ignored, and some
+  project SQL must be a single query. See the
+  [2.15.2 release notes](docs/releases/2.15.2.md).
+- Advanced Iceberg write modes work with DuckDB 2.0, and `upsert` with several
+  unique keys no longer crashes on larger batches.
+- `seeknal audit` and `seeknal consolidate` work again.
 
 ### 2.15.1 (December 2026)
 

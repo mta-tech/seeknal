@@ -495,7 +495,6 @@ def _publish_to_seeknal_report_action(console: Console, report_slug: str) -> Non
     section of the project's profiles.yml. Prints the share URL + owner
     secret on success.
     """
-    import os
     from pathlib import Path
 
     # Use the ask agent's tool context so `--project` (or auto-detected
@@ -514,29 +513,12 @@ def _publish_to_seeknal_report_action(console: Console, report_slug: str) -> Non
         console.print(f"  [status.error]Build directory not found: {build_dir}[/]")
         return
 
-    server = os.environ.get("SEEKNAL_PUBLISH_SERVER")
-    api_key = os.environ.get("SEEKNAL_PUBLISH_TOKEN")
-    if not server:
-        try:
-            from seeknal.workflow.materialization.profile_loader import ProfileLoader
+    from seeknal.ask.agents.tools.publish_to_seeknal_report import resolve_publish_target
 
-            # Prefer the project's local profiles.yml over ~/.seeknal/profiles.yml
-            # so publish config lives next to the project it publishes.
-            local_profiles = project_path / "profiles.yml"
-            loader = (
-                ProfileLoader(profile_path=local_profiles)
-                if local_profiles.exists()
-                else ProfileLoader()
-            )
-            profile = loader.load_publish_profile("default")
-            server = profile.get("server")
-            if not api_key:
-                api_key = profile.get("api_key")
-        except Exception as exc:  # noqa: BLE001
-            console.print(
-                f"  [status.error]Could not load publish profile: {escape(str(exc))}[/]"
-            )
-            return
+    server, api_key, problem = resolve_publish_target(None, None, project_path)
+    if problem and not api_key:
+        console.print(f"  [status.error]{escape(problem)}[/]")
+        return
     if not server:
         console.print(
             "  [status.error]No publish server configured. Set SEEKNAL_PUBLISH_SERVER or "
@@ -1399,7 +1381,7 @@ async def chat_session(
         question = _sanitize_user_input(question).strip()
         if not question:
             continue
-        if question.lower() in ("exit", "quit", "q"):
+        if question.lower() in ("exit", "quit", "q", "/exit", "/quit"):
             _save_session()
             if session_name:
                 console.print(f"Session saved: [brand.primary]{session_name}[/]")

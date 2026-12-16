@@ -51,9 +51,10 @@ def create_duckdb_from_parquets(
             if table_name in seen_names:
                 continue
             safe_path = str(pq.resolve()).replace("'", "''")
+            view = pq.stem.replace('"', '""')
             try:
                 conn.execute(
-                    f'CREATE TABLE "{table_name}" AS '
+                    f'CREATE TABLE "{view}" AS '
                     f"SELECT * FROM read_parquet('{safe_path}')"
                 )
                 seen_names.add(table_name)
@@ -68,9 +69,10 @@ def create_duckdb_from_parquets(
             if pq.stem in seen_names:
                 continue
             safe_path = str(pq.resolve()).replace("'", "''")
+            view = pq.stem.replace('"', '""')
             try:
                 conn.execute(
-                    f'CREATE TABLE "{pq.stem}" AS '
+                    f'CREATE TABLE "{view}" AS '
                     f"SELECT * FROM read_parquet('{safe_path}')"
                 )
                 seen_names.add(pq.stem)
@@ -90,9 +92,10 @@ def create_duckdb_from_parquets(
                 if table_name in seen_names:
                     continue
                 safe_path = str(features_pq.resolve()).replace("'", "''")
+                view = table_name.replace('"', '""')
                 try:
                     conn.execute(
-                        f'CREATE TABLE "{table_name}" AS '
+                        f'CREATE TABLE "{view}" AS '
                         f"SELECT * FROM read_parquet('{safe_path}')"
                     )
                     seen_names.add(table_name)

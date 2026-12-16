@@ -58,23 +58,9 @@ if TYPE_CHECKING:
     from seeknal.dag.manifest import Node
 
 # Load .env file if present (for local development)
-# Check current directory and parent directories
-try:
-    from dotenv import load_dotenv
-    from pathlib import Path
+from seeknal.utils.project_env import load_nearest_project_env  # noqa: E402
 
-    # Try to find .env in current directory or up to 3 parent directories
-    cwd = Path.cwd()
-    for path in [cwd] + list(cwd.parents)[:3]:
-        env_file = path / ".env"
-        if env_file.exists():
-            load_dotenv(env_file)
-            break
-    else:
-        # Fallback to default behavior
-        load_dotenv()
-except ImportError:
-    pass  # python-dotenv not installed, skip
+load_nearest_project_env()
 
 logger = logging.getLogger(__name__)
 

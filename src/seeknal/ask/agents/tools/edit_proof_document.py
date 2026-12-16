@@ -24,7 +24,7 @@ from seeknal.ask.agents.tools._proof_common import (
     validate_base_url,
 )
 from seeknal.ask.agents.tools.publish_to_proof import resolve_proof_base_url
-from seeknal.ask.agents.tools.read_proof_document import _do_read
+from seeknal.ask.agents.tools.read_proof_document import _do_read, proof_key_for
 
 _TIMEOUT_SECONDS = 30.0
 _MAX_ERROR_BODY = 200
@@ -101,7 +101,7 @@ def _do_edit(
         "Content-Type": "application/json",
         "X-Agent-Id": "agent:seeknal",
     }
-    auth_token = token or api_key
+    auth_token = token or proof_key_for(base, fallback_base, api_key)
     if auth_token:
         headers["Authorization"] = f"Bearer {auth_token}"
 
