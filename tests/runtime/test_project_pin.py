@@ -1,7 +1,6 @@
 """Tests for runtime pin reading, resolution, and project release ID."""
 
 from pathlib import Path
-import tempfile
 import pytest
 import yaml
 

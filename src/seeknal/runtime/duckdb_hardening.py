@@ -1591,7 +1591,7 @@ def probe_iceberg_direct(conn: Any, cfg: Any = None) -> dict[str, Any]:
     outside_file = f"{attach_dir}/probe_outside_{uuid.uuid4().hex}.duckdb"
     attach_stmts = [
         "ATTACH ':memory:' AS probe_mem_check",
-        f"/* leading comment */ ATTACH ':memory:' AS probe_mem_comment_check",
+        "/* leading comment */ ATTACH ':memory:' AS probe_mem_comment_check",
         f"ATTACH '{outside_file}' AS probe_outside_check",
     ]
     if local_allowed:

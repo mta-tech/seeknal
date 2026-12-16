@@ -14,7 +14,6 @@ from seeknal.runtime.run_grant import (
 )
 from seeknal.runtime.run_plan import (
     ConnectionAccess,
-    PlanNode,
     RunPlan,
     TableAccess,
     plan_sha256,

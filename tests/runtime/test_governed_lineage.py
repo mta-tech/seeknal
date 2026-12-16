@@ -4,8 +4,7 @@ from __future__ import annotations
 
 import logging
 import uuid
-from dataclasses import dataclass, field
-from pathlib import Path
+from dataclasses import dataclass
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -21,13 +20,7 @@ from seeknal.runtime.catalog_io import (
 )
 from seeknal.runtime.controller_client import RunRevoked
 from seeknal.runtime.lineage import (
-    COLUMN_LINEAGE_DATASET_FACET_SCHEMA_URL,
-    DATASET_VERSION_DATASET_FACET_SCHEMA_URL,
-    ERROR_MESSAGE_RUN_FACET_SCHEMA_URL,
-    OPENLINEAGE_SCHEMA_URL,
-    PRODUCER,
     RUN_NAMESPACE,
-    SCHEMA_DATASET_FACET_SCHEMA_URL,
     LineageEmitter,
 )
 from seeknal.runtime.run_plan import PlanNode, RunPlan, TableAccess
@@ -36,7 +29,6 @@ from seeknal.workflow.executors.base import (
     ExecutionContext,
     ExecutionStatus,
     ExecutorResult,
-    register_executor,
 )
 from seeknal.workflow.parallel import ParallelDAGRunner
 from seeknal.workflow.runner import DAGRunner

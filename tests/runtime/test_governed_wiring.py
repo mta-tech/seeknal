@@ -1,18 +1,15 @@
 """Tests for Governed Mode wiring and integration across executors and runners."""
 
-import json
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 from seeknal.dag.manifest import Manifest, Node, NodeType
-from seeknal.runtime.catalog_io import CatalogIO, NotInRunGrant, get_catalog_io, set_catalog_io
+from seeknal.runtime.catalog_io import CatalogIO, get_catalog_io, set_catalog_io
 from seeknal.runtime.controller_client import NodeNotAuthorized, RunRevoked
 from seeknal.workflow.executors.base import (
-    BaseExecutor,
     ExecutionContext,
-    ExecutorResult,
 )
 from seeknal.workflow.executors.source_executor import SourceExecutor
 from seeknal.workflow.materialization.dispatcher import MaterializationDispatcher

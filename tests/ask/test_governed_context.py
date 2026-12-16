@@ -8,7 +8,6 @@ from pathlib import Path
 import pytest
 
 from seeknal.ask.governed import (
-    GovernedAskConfigError,
     GovernedAskContext,
     PROHIBITED_CREDENTIAL_VARS,
 )

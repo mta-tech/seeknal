@@ -15,7 +15,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from scripts.release.build_manifest import compute_file_sha256, main
-from seeknal.runtime.release import RuntimeRelease, load_manifest, parse_manifest
+from seeknal.runtime.release import RuntimeRelease, load_manifest
 
 RT_DIGEST = "sha256:" + "a" * 64
 SERVING_DIGEST = "sha256:" + "b" * 64
