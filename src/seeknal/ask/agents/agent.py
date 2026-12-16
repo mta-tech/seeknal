@@ -296,6 +296,13 @@ def create_agent(
     from seeknal.ask.governed import GovernedAskContext, is_governed
 
     governed_mode = is_governed()
+    if governed_mode and atlas_context is not None:
+        # query_atlas_table returns rows straight to the model, so it would skip
+        # the cell's egress tier (E0-E3) and tool allowlist. Governed cells read
+        # Atlas only through the governed execute_sql.
+        logger.warning("Ignoring the atlas work-item block: this is a governed Ask cell")
+        atlas_context = None
+        atlas_transport = None
     if governed_mode:
         gov_ctx = GovernedAskContext.from_env()
         repl = gov_ctx.repl
@@ -682,8 +689,9 @@ in the final response.
         subagents_config["enabled"],
         default=not analysis_toolset,
     )
-    if governed_ontology:
-        # Project-reading subagents have no caller-filtered ontology boundary.
+    if governed_ontology or governed_mode:
+        # Project-reading subagents have no caller-filtered ontology boundary,
+        # and in a governed cell they would run outside the tool allowlist.
         subagents_enabled = False
     teams_enabled = bool(teams_config["enabled"]) and subagents_enabled
     subagent_configs = (
