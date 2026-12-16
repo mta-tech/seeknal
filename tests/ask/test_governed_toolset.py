@@ -9,7 +9,6 @@ import pytest
 
 from seeknal.ask.agents.tools._context import ToolContext, set_tool_context
 from seeknal.ask.agents.tools.toolset import (
-    GOVERNED_TOOL_ALLOWLIST,
     GOVERNED_TOOL_NAMES,
     create_ask_toolset,
 )
