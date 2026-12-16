@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- Atlas Runtime client (`seeknal.runtime`): run plans and `plan_sha256`, run-grant verification, the run-controller `nodes/start` client, governed catalog I/O, OpenLineage events, metering (`python -m seeknal.runtime meter`), release manifests and project pins. Active only with `ATLAS_RUNTIME_MODE=governed`.
+- Governed Ask (`ATLAS_ASK_MODE=governed`): Ask reads only through the Atlas Catalog, always runs in analysis mode without web, storage or engine access, and supports egress tiers E0-E3.
+
 ## [2.15.5]
 
 See the [2.15.5 release notes](docs/releases/2.15.5.md).
