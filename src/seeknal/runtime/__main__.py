@@ -19,7 +19,7 @@ from .metering import (
 )
 from .project_pin import PinError, read_runtime_pin, resolve_pin
 from .release import ManifestError, image_reference, load_manifest, manifest_sha256
-from .run_grant import RunGrantError, require_plan_covered, verify_run_grant
+from .run_grant import require_plan_covered, verify_run_grant
 from .run_plan import (
     RunPlan,
     RunPlanError,

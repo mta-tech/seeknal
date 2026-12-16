@@ -5,12 +5,9 @@ import pytest
 
 from seeknal.runtime.run_plan import (
     ConnectionAccess,
-    PlanNode,
-    RunPlan,
     RunPlanError,
     TableAccess,
     build_run_plan,
-    canonical_plan_json,
     plan_sha256,
 )
 

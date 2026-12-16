@@ -95,12 +95,12 @@ def parse_jwks(data_or_str: dict | list | str) -> dict[str, str]:
             y_bytes = _b64url_decode(y_b64)
         except Exception as exc:
             raise ServerConfigError(
-                f"JWK '{_safe_label(kid_str)}' has invalid base64url coordinate"
+                f"JWK '{kid_str}' has invalid base64url coordinate"
             ) from exc
 
         if len(x_bytes) != 32 or len(y_bytes) != 32:
             raise ServerConfigError(
-                f"JWK '{_safe_label(kid_str)}' coordinates must each be 32 bytes for P-256"
+                f"JWK '{kid_str}' coordinates must each be 32 bytes for P-256"
             )
 
         try:
@@ -115,7 +115,7 @@ def parse_jwks(data_or_str: dict | list | str) -> dict[str, str]:
             result[kid_str] = pem_bytes.decode("ascii")
         except Exception as exc:
             raise ServerConfigError(
-                f"Failed to load EC public key for kid '{_safe_label(kid_str)}'"
+                f"Failed to load EC public key for kid '{kid_str}'"
             ) from exc
 
     if not result:

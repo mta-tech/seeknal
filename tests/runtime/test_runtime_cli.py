@@ -1,9 +1,7 @@
 """Tests for seeknal.runtime CLI commands (validate and resolve)."""
 
-import copy
 import hashlib
 from pathlib import Path
-import pytest
 import yaml
 
 from seeknal.runtime.__main__ import main

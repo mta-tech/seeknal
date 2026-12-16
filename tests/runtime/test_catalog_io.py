@@ -2,8 +2,6 @@
 
 import base64
 import json
-import os
-import stat
 import time
 from pathlib import Path
 from typing import Any
@@ -23,7 +21,7 @@ from seeknal.runtime.catalog_io import (
     get_catalog_io,
     set_catalog_io,
 )
-from seeknal.runtime.run_grant import TableAccess, ConnectionAccess
+from seeknal.runtime.run_grant import ConnectionAccess
 from seeknal.runtime.grant_crypto import sign_grant_token
 from seeknal.runtime.jwks_config import ServerConfigError
 
@@ -385,7 +383,6 @@ def test_node_start_propagates_controller_exceptions(governed_env_setup):
 
 
 def test_admit_run_success_and_uncovered(governed_env_setup, monkeypatch):
-    from unittest.mock import MagicMock
     from seeknal.runtime.run_plan import RunPlan, PlanNode, TableAccess
     from seeknal.runtime.run_grant import plan_sha256
 
