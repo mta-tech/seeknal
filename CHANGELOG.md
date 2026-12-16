@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Atlas Runtime client (`seeknal.runtime`): run plans and `plan_sha256`, run-grant verification, the run-controller `nodes/start` client, governed catalog I/O, OpenLineage events, metering (`python -m seeknal.runtime meter`), release manifests and project pins. Active only with `ATLAS_RUNTIME_MODE=governed`.
+- Governed Ask (`ATLAS_ASK_MODE=governed`): Ask reads only through the Atlas Catalog, always runs in analysis mode without web, storage or engine access, and supports egress tiers E0-E3.
+
 ### Changed
 - Seeknal Ask runs on pydantic-deep 0.5.1 and pydantic-ai 2. Seeknal now needs Python 3.11.5 or newer, pydantic 2.12.5 or newer, pydantic-deep 0.5.x and pydantic-ai-slim 2.80 to 2.82. Chats saved with 2.15 resume as before.
 - pydantic-ai's startup banner and daily update check are turned off.
