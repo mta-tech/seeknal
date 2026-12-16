@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.16.0] - Unreleased
+
+### Added
+- Atlas Runtime client (`seeknal.runtime`): run plans and `plan_sha256`, run-grant verification, the run-controller `nodes/start` client, governed catalog I/O, OpenLineage events, metering (`python -m seeknal.runtime meter`), release manifests and project pins. Active only with `ATLAS_RUNTIME_MODE=governed`.
+- Governed Ask (`ATLAS_ASK_MODE=governed`): Ask reads only through the Atlas Catalog, always runs in analysis mode without web, storage or engine access, and supports egress tiers E0-E3.
+
+### Fixed
+- Support DuckDB 2.0. It removed `arrow()` and `fetch_arrow_table()` from connections, which broke Iceberg ingestion and the advanced Iceberg write modes on installs that resolved DuckDB 2.x. Seeknal now works with 1.4 and 2.0.
+
 ## [2.15.1] - Unreleased
 
 Security fix release. See the [2.15.1 release notes](docs/releases/2.15.1.md).

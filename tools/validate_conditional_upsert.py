@@ -16,6 +16,7 @@ from pathlib import Path
 import duckdb
 import pyarrow as pa
 
+from seeknal.utils.duckdb_arrow import result_to_arrow_table
 from seeknal.workflow.materialization.config import CatalogConfig
 from seeknal.workflow.materialization.operations import WriteError, write_to_iceberg
 from tests.integration.iceberg_rest_fixture import run_rest_fixture
@@ -68,8 +69,12 @@ def run_workload(directory: Path, n=2400):
             # Independent query engine and connection, reading Iceberg metadata rather than an Arrow registration.
             with duckdb.connect() as reader:
                 reader.execute('LOAD iceberg')
-                duck_rows = reader.execute('SELECT * FROM iceberg_scan(?)',
-                                           [table.metadata_location.removeprefix('file://')]).fetch_arrow_table().to_pylist()
+                duck_rows = result_to_arrow_table(
+                    reader.execute(
+                        'SELECT * FROM iceberg_scan(?)',
+                        [table.metadata_location.removeprefix('file://')],
+                    )
+                ).to_pylist()
             assert canonical(duck_rows) == canonical(expected), name
             return digest(actual)
 
@@ -225,8 +230,12 @@ def run_yaml_smoke(directory: Path):
         assert canonical(table.scan().to_arrow().to_pylist()) == canonical(expected)
         with duckdb.connect() as reader:
             reader.execute('LOAD iceberg')
-            actual = reader.execute('SELECT * FROM iceberg_scan(?)',
-                                    [table.metadata_location.removeprefix('file://')]).fetch_arrow_table().to_pylist()
+            actual = result_to_arrow_table(
+                reader.execute(
+                    'SELECT * FROM iceberg_scan(?)',
+                    [table.metadata_location.removeprefix('file://')],
+                )
+            ).to_pylist()
         assert canonical(actual) == canonical(expected)
         assert fixture.state.unauthorized_requests == 0
         return dict(case='yaml_profile_and_node_override_dispatcher_rest', final_rows=len(expected),
@@ -310,8 +319,12 @@ def run_pipeline_smoke(directory: Path):
         assert canonical(table.scan().to_arrow().to_pylist()) == canonical(expected)
         with duckdb.connect() as reader:
             reader.execute('LOAD iceberg')
-            actual = reader.execute('SELECT * FROM iceberg_scan(?)',
-                                    [table.metadata_location.removeprefix('file://')]).fetch_arrow_table().to_pylist()
+            actual = result_to_arrow_table(
+                reader.execute(
+                    'SELECT * FROM iceberg_scan(?)',
+                    [table.metadata_location.removeprefix('file://')],
+                )
+            ).to_pylist()
         assert canonical(actual) == canonical(expected)
         manifest = json.loads((project / 'target' / 'manifest.json').read_text())
         assert set(manifest['nodes']) == {'source.incoming', 'transform.silver'}

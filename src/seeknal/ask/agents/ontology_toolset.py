@@ -225,6 +225,7 @@ def build_ontology_access(
 ) -> OntologyAccess:
     """Build caller-scoped access without adopting ambient service identity."""
     _ = agent_config
+    from seeknal.ask.governed import is_governed
     from seeknal.integrations.atlas_config import atlas_config
 
     saved = atlas_config()
@@ -251,7 +252,7 @@ def build_ontology_access(
         access_token=token,
         catalogs={str(key): str(value) for key, value in catalogs.items()},
         governed=bool(
-            os.getenv("ATLAS_ASK_MODE") == "governed"
+            is_governed()
             or atlas_backend_url or atlas_portal_url or token or catalogs
         ),
     )
