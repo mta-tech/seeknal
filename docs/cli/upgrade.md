@@ -20,8 +20,8 @@ fix release. See the [2.15.3 release notes](../releases/2.15.3.md), the
 
 No database or catalog migration is required.
 
-- **Inputs of feature groups.** Plain text (`- transform.clean`) must become
-  `- ref: transform.clean`.
+- **Inputs of feature groups and aggregations.** Plain text (`- transform.clean`)
+  must become `- ref: transform.clean`.
 - **Aggregations.** If an aggregation has `inputs:` and no `source:`, run it once
   with `seeknal run --nodes aggregation.<name>`: its stored result can come from
   another transform. This also runs the steps after it, and an Iceberg target in

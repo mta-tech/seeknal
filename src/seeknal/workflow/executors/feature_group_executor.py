@@ -46,6 +46,7 @@ from ...dag.manifest import Node, NodeType
 from ...entity import Entity
 from ...featurestore.duckdbengine.feature_group import (
     FeatureGroupDuckDB,
+    FeatureStoreFileOutput,
     Materialization as DuckDBMaterialization,
     OfflineStoreDuckDB,
 )
@@ -382,27 +383,30 @@ class FeatureGroupExecutor(BaseExecutor):
         # Get or create entity
         entity.get_or_create()
 
+        # `env apply` keeps its features in the folder of the environment. All projects
+        # share the normal store, so a name there could belong to another project.
+        # SEEKNAL_ENV also sets env_name, but for runs in the normal target folder.
+        offline_store = OfflineStoreDuckDB()
+        if self.context.env_name and self.context.target_path.parent.name == "environments":
+            offline_store = OfflineStoreDuckDB(
+                value=FeatureStoreFileOutput(path=str(self.context.target_path / "offline_store"))
+            )
+
         # Parse materialization config
         mat_config = config["materialization"]
         materialization = DuckDBMaterialization(
             event_time_col=mat_config.get("event_time_col"),
             offline=mat_config.get("offline", True),
             online=mat_config.get("online", False),
-            offline_store=OfflineStoreDuckDB(),
+            offline_store=offline_store,
         )
-
-        # `env apply` has its own feature store, so it never changes production.
-        # SEEKNAL_ENV also sets env_name, but for runs in the normal target folder.
-        project = self.context.project_name
-        if self.context.env_name and self.context.target_path.parent.name == "environments":
-            project = f"{self.context.env_name}_{project}"
 
         # Create feature group
         fg = FeatureGroupDuckDB(
             name=self.node.name,
             entity=entity,
             materialization=materialization,
-            project=project,
+            project=self.context.project_name,
             description=config.get("description")
         )
 
@@ -498,7 +502,7 @@ class FeatureGroupExecutor(BaseExecutor):
                 "online": materialization.online,
                 "event_time_col": materialization.event_time_col,
                 "version": fg.version,
-                "project": project,
+                "project": self.context.project_name,
             }
         )
 

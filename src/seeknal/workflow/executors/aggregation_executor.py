@@ -293,8 +293,15 @@ class AggregationExecutor(BaseExecutor):
             # Load source data from upstream input
             source_ref = config.get("source", "")
             inputs = config.get("inputs")
-            if not source_ref and isinstance(inputs, list) and inputs and isinstance(inputs[0], dict):
-                source_ref = inputs[0].get("ref", "").removeprefix("ref:")
+            if not source_ref and inputs:
+                first_input = inputs[0] if isinstance(inputs, list) else inputs
+                source_ref = first_input.get("ref") if isinstance(first_input, dict) else None
+                if not isinstance(inputs, list) or not source_ref or not isinstance(source_ref, str):
+                    name = first_input if isinstance(first_input, str) else "transform.<name>"
+                    raise ExecutorExecutionError(
+                        self.node.id,
+                        f"Cannot read the first input. Write it as '- ref: {name}'",
+                    )
             if source_ref:
                 source_table_name = self._load_source_data(con, source_ref)
             else:

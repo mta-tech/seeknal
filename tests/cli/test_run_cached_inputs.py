@@ -1,6 +1,7 @@
 """A step that runs alone reads the stored results of the steps before it."""
 
 import shutil
+from pathlib import Path
 
 import duckdb
 import pytest
@@ -192,8 +193,16 @@ def test_an_environment_skips_the_steps_after_a_failed_step(project):
     assert "Skipping totals (upstream failed)" in result.output
 
 
-def feature_store(project_name):
-    path = f"/tmp/feature_store/{project_name}/customer/spend/data.parquet"
+def production_file(project_name):
+    return Path(f"/tmp/feature_store/{project_name}/customer/spend/data.parquet")
+
+
+def feature_store(project):
+    return read(f"SELECT amount FROM '{production_file(project.name)}' ORDER BY 1")
+
+
+def environment_store(project, environment):
+    path = project / "target" / "environments" / environment / "offline_store" / project.name / "customer" / "spend" / "data.parquet"
     return read(f"SELECT amount FROM '{path}' ORDER BY 1")
 
 
@@ -206,13 +215,47 @@ def test_an_environment_does_not_change_the_production_features(feature_project)
         result = invoke("env", command, "dev")
         assert result.exit_code == 0, result.output
 
-    assert feature_store(feature_project.name) == [(10,), (20,)]
-    assert feature_store(f"dev_{feature_project.name}") == [(1000,), (2000,)]
+    assert feature_store(feature_project) == [(10,), (20,)]
+    assert environment_store(feature_project, "dev") == [(1000,), (2000,)]
 
     promoted = CliRunner().invoke(app, ["env", "promote", "dev"], input="y\n")
     assert promoted.exit_code == 0, promoted.output
     assert invoke("run").exit_code == 0
-    assert feature_store(feature_project.name) == [(1000,), (2000,)]
+    assert feature_store(feature_project) == [(1000,), (2000,)]
+
+
+def test_an_environment_does_not_touch_a_project_with_a_similar_name(feature_project):
+    other = production_file(f"dev_{feature_project.name}")
+    other.parent.mkdir(parents=True)
+    duckdb.sql("SELECT 'C9' AS customer_id, 7 AS amount, DATE '2026-01-01' AS event_time").write_parquet(str(other))
+    before = other.read_bytes()
+
+    for command in ("plan", "apply"):
+        assert invoke("env", command, "dev").exit_code == 0
+
+    assert other.read_bytes() == before
+    assert list(other.parent.iterdir()) == [other]
+    assert environment_store(feature_project, "dev") == [(10,), (20,)]
+
+
+def test_environments_with_similar_names_stay_apart(feature_project, monkeypatch):
+    first = feature_project / f"b_{feature_project.name}"  # environment a
+    second = feature_project / "copy" / feature_project.name  # environment a_b
+    for folder, factor in ((first, 2), (second, 3)):
+        for name in ("seeknal", "data", "seeknal_project.yml"):
+            source = feature_project / name
+            folder.mkdir(parents=True, exist_ok=True)
+            (shutil.copytree if source.is_dir() else shutil.copy)(source, folder / name)
+        step = folder / "seeknal" / "feature_groups" / "spend.yml"
+        step.write_text(step.read_text().replace("amount * 1", f"amount * {factor}"))
+
+    for folder, environment in ((first, "a"), (second, "a_b")):
+        monkeypatch.chdir(folder)
+        for command in ("plan", "apply"):
+            assert invoke("env", command, environment).exit_code == 0
+
+    assert environment_store(first, "a") == [(20,), (40,)]
+    assert environment_store(second, "a_b") == [(30,), (60,)]
 
 
 def test_an_input_without_rows_gives_the_next_steps_no_rows(feature_project):
@@ -297,7 +340,7 @@ def test_steps_after_an_aggregation_read_its_result(aggregation_project, command
 
     assert result.exit_code == 0, result.output
     assert totals(aggregation_project) == [("C1", 10), ("C2", 20)]
-    assert feature_store(aggregation_project.name) == [(10,), (20,)]
+    assert feature_store(aggregation_project) == [(10,), (20,)]
 
 
 def test_an_aggregation_reads_its_own_input(aggregation_project):
@@ -312,6 +355,35 @@ def test_an_aggregation_reads_its_own_input(aggregation_project):
 
     assert result.exit_code == 0, result.output
     assert totals(aggregation_project) == [("C1", 10), ("C2", 20)]
+
+
+@pytest.mark.parametrize(
+    "inputs",
+    [
+        "inputs:\n  - transform.clean\n",
+        "inputs:\n  - table: transform.clean\n",
+        "inputs:\n  - ref: ''\n",
+        "inputs:\n  data: transform.clean\n",
+        "inputs: transform.clean\n",
+        "inputs:\n  - ref: transform.missing\n",
+    ],
+)
+def test_an_aggregation_never_guesses_its_input(aggregation_project, inputs):
+    (aggregation_project / "seeknal" / "transforms" / "times_ten.yml").write_text(
+        "kind: transform\nname: times_ten\ninputs:\n  - ref: transform.clean\n"
+        "transform: |\n  SELECT customer_id, event_time, amount * 10 AS amount FROM transform.clean\n"
+    )
+    assert invoke("run").exit_code == 0
+    assert invoke("run", "--nodes", "transform.times_ten").exit_code == 0
+    result_file = aggregation_project / "target" / "aggregation" / "daily" / "result.parquet"
+    before = result_file.read_bytes()
+    step = aggregation_project / "seeknal" / "aggregations" / "daily.yml"
+    step.write_text(step.read_text().replace("inputs:\n  - ref: transform.clean\n", inputs))
+
+    result = invoke("run", "--nodes", "aggregation.daily")
+
+    assert result.exit_code == 1, result.output
+    assert result_file.read_bytes() == before
 
 
 def test_a_changed_second_order_aggregation_runs_in_an_environment(aggregation_project):
@@ -343,5 +415,5 @@ def test_a_changed_feature_group_on_an_aggregation_runs_in_an_environment(aggreg
         assert result.exit_code == 0, result.output
 
     assert "applied successfully" in result.output
-    assert feature_store(aggregation_project.name) == [(10,), (20,)]
-    assert feature_store(f"dev_{aggregation_project.name}") == [(1000,), (2000,)]
+    assert feature_store(aggregation_project) == [(10,), (20,)]
+    assert environment_store(aggregation_project, "dev") == [(1000,), (2000,)]
