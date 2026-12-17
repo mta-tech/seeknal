@@ -206,19 +206,20 @@ def environment_store(project, environment):
     return read(f"SELECT amount FROM '{path}' ORDER BY 1")
 
 
-def test_an_environment_does_not_change_the_production_features(feature_project):
+@pytest.mark.parametrize("environment", ["dev", "feature/login"])
+def test_an_environment_does_not_change_the_production_features(feature_project, environment):
     assert invoke("run").exit_code == 0
     step = feature_project / "seeknal" / "feature_groups" / "spend.yml"
     step.write_text(step.read_text().replace("amount * 1", "amount * 100"))
 
     for command in ("plan", "apply"):
-        result = invoke("env", command, "dev")
+        result = invoke("env", command, environment)
         assert result.exit_code == 0, result.output
 
     assert feature_store(feature_project) == [(10,), (20,)]
-    assert environment_store(feature_project, "dev") == [(1000,), (2000,)]
+    assert environment_store(feature_project, environment) == [(1000,), (2000,)]
 
-    promoted = CliRunner().invoke(app, ["env", "promote", "dev"], input="y\n")
+    promoted = CliRunner().invoke(app, ["env", "promote", environment], input="y\n")
     assert promoted.exit_code == 0, promoted.output
     assert invoke("run").exit_code == 0
     assert feature_store(feature_project) == [(1000,), (2000,)]

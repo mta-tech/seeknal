@@ -387,7 +387,7 @@ class FeatureGroupExecutor(BaseExecutor):
         # share the normal store, so a name there could belong to another project.
         # SEEKNAL_ENV also sets env_name, but for runs in the normal target folder.
         offline_store = OfflineStoreDuckDB()
-        if self.context.env_name and self.context.target_path.parent.name == "environments":
+        if self.context.env_name and self.context.target_path != self.context.workspace_path / "target":
             offline_store = OfflineStoreDuckDB(
                 value=FeatureStoreFileOutput(path=str(self.context.target_path / "offline_store"))
             )
