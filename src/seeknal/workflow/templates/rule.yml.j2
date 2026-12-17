@@ -1,6 +1,6 @@
 kind: rule
 name: {{ name }}
-description: "{{ description | default('Business rule definition') }}"
+description: "{{ description | default('Business rule definition') | in_quotes }}"
 owner: "{{ owner | default('business-team@example.com') }}"
 params:
   threshold: {{ threshold | default(100) }}

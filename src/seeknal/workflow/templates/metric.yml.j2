@@ -1,6 +1,6 @@
 kind: metric
 name: {{ name }}
-description: "{{ description | default('Metric description') }}"
+description: "{{ description | default('Metric description') | in_quotes }}"
 
 # Metric type: simple, ratio, cumulative, or derived
 type: ratio

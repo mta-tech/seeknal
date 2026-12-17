@@ -23,6 +23,7 @@ Key Components:
 
 from __future__ import annotations
 
+import logging
 import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
@@ -31,6 +32,8 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Type, Union
 
 from seeknal.dag.manifest import Node, NodeType
+
+logger = logging.getLogger(__name__)
 
 
 class ExecutionStatus(Enum):
@@ -354,6 +357,56 @@ class BaseExecutor(ABC):
             ...     output_path.mkdir(parents=True, exist_ok=True)
         """
         pass
+
+    def _load_views_from_inputs(self, conn) -> None:
+        """Load the stored results of inputs that did not run now as DuckDB views."""
+        inputs = self.node.config.get("inputs", [])
+        if not inputs:
+            return
+        if isinstance(inputs, dict):
+            inputs = inputs.values()
+
+        for inp in inputs:
+            if isinstance(inp, dict):
+                ref = inp.get("ref", "")
+            elif isinstance(inp, str):
+                ref = inp
+            else:
+                continue
+
+            if not ref:
+                continue
+            ref = ref.removeprefix("ref:")
+
+            # Check if view exists in DuckDB
+            try:
+                conn.execute(f"SELECT 1 FROM {ref} LIMIT 0")
+            except Exception:
+                # View doesn't exist - try to load from cache
+                parts = ref.split(".")
+                if len(parts) == 2:
+                    kind, name = parts
+                    # Transforms store their result only in intermediate/.
+                    cache_path = self.context.target_path / "intermediate" / f"{kind}_{name}.parquet"
+                    if not cache_path.exists():
+                        cache_path = self.context.target_path / "cache" / kind / f"{name}.parquet"
+                    if cache_path.exists():
+                        escaped_path = str(cache_path).replace("'", "''")
+                        try:
+                            # Register schema-qualified ("source"."name") so a
+                            # transform's `FROM source.name` resolves. A quoted
+                            # literal view "source.name" would NOT — DuckDB
+                            # parses the unquoted reference as schema.table.
+                            # This also matches the existence check above
+                            # (`SELECT 1 FROM {ref}`), which is schema-qualified.
+                            conn.execute(f'CREATE SCHEMA IF NOT EXISTS "{kind}"')
+                            conn.execute(
+                                f'CREATE OR REPLACE VIEW "{kind}"."{name}" AS '
+                                f"SELECT * FROM read_parquet('{escaped_path}')"
+                            )
+                            logger.info(f"Loaded cached view: {ref} from {cache_path}")
+                        except Exception as e:
+                            logger.warning(f"Failed to load cache for {ref}: {e}")
 
     @abstractmethod
     def execute(self) -> ExecutorResult:

@@ -2553,6 +2553,7 @@ def _run_yaml_pipeline(
     successful = 0
     failed = 0
     cached = 0
+    skipped: set[str] = set()
     rule_quality = []  # Track rule results: (node_id, passed, severity, message)
 
     for idx, node_id in enumerate(execution_order, 1):
@@ -2566,6 +2567,20 @@ def _run_yaml_pipeline(
                 )
                 cached += 1
                 run_logger.log_node(node_id, "CACHED")
+            continue
+
+        # A step after a failed step would run on the old result of that step.
+        if any(
+            up in skipped
+            or (up in run_state.nodes and run_state.nodes[up].status == NodeStatus.FAILED.value)
+            for up in dag_builder.get_upstream(node_id)
+        ):
+            typer.echo(
+                f"{idx}/{len(execution_order)}: {node.name} "
+                f"[{typer.style('SKIPPED', fg=typer.colors.YELLOW)}] (upstream failed)"
+            )
+            skipped.add(node_id)
+            run_logger.log_node(node_id, "SKIPPED", error_message="Upstream node failed")
             continue
 
         # Execute the node
@@ -2858,6 +2873,8 @@ def _run_yaml_pipeline(
     if failed > 0:
         failed_msg = typer.style(str(failed), fg=typer.colors.RED, bold=True)
         typer.echo(f"  Failed:         {failed_msg}")
+    if skipped:
+        typer.echo(f"  Skipped:        {len(skipped)}")
     typer.echo(f"  Duration:       {total_duration:.2f}s")
     if run_logger.log_path.exists():
         typer.echo(f"  Log:            {run_logger.log_path}")
@@ -5868,8 +5885,7 @@ def _run_in_environment(
                 node_id_ref = ref["node_id"]
                 dest_name = f"{node_id_ref.replace('.', '_')}.parquet"
                 dest = env_intermediate / dest_name
-                if not dest.exists():
-                    shutil.copy2(src_path, dest)
+                shutil.copy2(src_path, dest)
                 copied_refs.add(node_id_ref)
 
     # If upstream nodes have no production output (no prior seeknal run),
@@ -5932,6 +5948,7 @@ def _run_in_environment(
 
         successful = 0
         failed = 0
+        not_run: set[str] = set()  # failed steps and the steps after them
         order = runner._get_topological_order()
 
         for node_id in order:
@@ -5946,6 +5963,11 @@ def _run_in_environment(
                 successful += 1
                 continue
 
+            if not_run & manifest.get_upstream_nodes(node_id):
+                _echo_warning(f"  Skipping {node_name} (upstream failed)")
+                not_run.add(node_id)
+                continue
+
             _echo_info(f"  Executing: {node_name}...")
             result = runner._execute_node(node_id)
 
@@ -5955,6 +5977,7 @@ def _run_in_environment(
             else:
                 _echo_error(f"  {node_name} failed: {result.error_message}")
                 failed += 1
+                not_run.add(node_id)
                 if not continue_on_error:
                     break
 

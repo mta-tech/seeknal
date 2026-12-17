@@ -16,7 +16,7 @@ from seeknal.pipeline import transform
 
 @transform(
     name="{{ name }}",
-    description="{{ description or 'Validation rule' }}",
+    description="{{ (description or 'Validation rule') | in_quotes }}",
     # inputs=["feature_group.user_features"],  # Input to validate
 )
 def {{ name }}(ctx):

@@ -18,7 +18,7 @@ from seeknal.pipeline import source
     name="{{ name }}",
     source="csv",  # Options: csv, parquet, postgres, hive, etc.
     table="data/{{ name }}.csv",  # File path or table name
-    description="{{ description or 'External data source' }}",
+    description="{{ (description or 'External data source') | in_quotes }}",
     # columns={"column1": "int", "column2": "str"},  # Optional column definitions
     # tags=["raw", "production"],  # Optional tags
 )

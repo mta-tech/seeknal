@@ -10,16 +10,22 @@ related:
 # Upgrading to 2.15.3
 
 2.15.0 was [released on 2026-12-15](https://github.com/mta-tech/seeknal/releases/tag/v2.15.0).
-2.15.1 and 2.15.2 are security fix releases on top of it, and 2.15.3 fixes two
-bugs. See the [2.15.3 release notes](../releases/2.15.3.md), the
+2.15.1 and 2.15.2 are security fix releases on top of it, and 2.15.3 is a
+fix release. See the [2.15.3 release notes](../releases/2.15.3.md), the
 [2.15.2 release notes](../releases/2.15.2.md), the
 [2.15.1 release notes](../releases/2.15.1.md) and the
 [2.15.0 release notes](../releases/2.15.0.md).
 
 ## Upgrading from 2.15.2 to 2.15.3
 
-No change is needed. See the [release notes](../releases/2.15.3.md#upgrading) if
-you have drafts with a broken description.
+No database, catalog, or project-file migration is required.
+
+- **Feature groups.** Run `seeknal run --full` once: a feature group that was
+  changed on its own with an earlier version can still have old features.
+- **Environments.** Run `seeknal env plan` and `seeknal env apply` again before
+  you promote an environment that was applied more than once.
+
+See the [release notes](../releases/2.15.3.md).
 
 ## Upgrading from 2.15.1 to 2.15.2
 

@@ -75,3 +75,108 @@ def test_an_older_result_in_the_cache_folder_is_not_used(project):
 
     assert result.exit_code == 0, result.output
     assert totals(project) == [("C1", 15)]
+
+
+FEATURE_GROUP = """kind: feature_group
+name: spend
+entity:
+  name: customer
+  join_keys: [customer_id]
+materialization:
+  event_time_col: event_time
+transform: |
+  SELECT customer_id, event_time, amount * 1 AS amount FROM {table}
+inputs:
+  - ref: transform.clean
+"""
+
+
+@pytest.fixture
+def feature_project(project):
+    """orders -> clean -> feature group spend -> totals"""
+    (project / "data" / "orders.csv").write_text(
+        "customer_id,amount,event_time\nC1,10,2026-01-01\nC2,20,2026-01-02\n"
+    )
+    (project / "seeknal" / "feature_groups").mkdir()
+    (project / "seeknal" / "feature_groups" / "spend.yml").write_text(FEATURE_GROUP.format(table="source"))
+    (project / "seeknal" / "transforms" / "totals.yml").write_text(
+        TOTALS.format(table="feature_group.spend").replace("ref: transform.clean", "ref: feature_group.spend")
+    )
+    return project
+
+
+@pytest.mark.parametrize("table", ["source", "transform.clean"])
+def test_a_changed_feature_group_reads_the_stored_result_of_its_input(feature_project, table):
+    step = feature_project / "seeknal" / "feature_groups" / "spend.yml"
+    step.write_text(FEATURE_GROUP.format(table=table))
+    first = invoke("run")
+    assert first.exit_code == 0, first.output
+    assert totals(feature_project) == [("C1", 10), ("C2", 20)]
+    step.write_text(step.read_text().replace("amount * 1", "amount * 100"))
+
+    result = invoke("run")
+
+    assert result.exit_code == 0, result.output
+    assert totals(feature_project) == [("C1", 1000), ("C2", 2000)]
+
+
+def test_a_feature_group_without_the_result_of_its_input_fails(feature_project):
+    result = invoke("run", "--nodes", "feature_group.spend")
+
+    assert result.exit_code == 1
+    assert "transform.clean" in result.output
+    assert "seeknal run" in result.output
+
+
+def test_a_step_after_a_failed_step_does_not_run_on_old_data(project):
+    (project / "seeknal" / "transforms" / "last.yml").write_text(
+        "kind: transform\nname: last\ninputs:\n  - ref: transform.totals\n"
+        "transform: |\n  SELECT * FROM transform.totals\n"
+    )
+    assert invoke("run").exit_code == 0
+    step = project / "seeknal" / "transforms" / "clean.yml"
+    good = step.read_text()
+    step.write_text(good.replace("amount > 0", "no_such_column > 0"))
+    stored = project / "target" / "intermediate" / "transform_totals.parquet"
+    before = stored.stat().st_mtime_ns
+
+    result = invoke("run", "--continue-on-error")
+
+    assert result.exit_code == 1
+    assert result.output.count("SKIPPED") == 2
+    assert stored.stat().st_mtime_ns == before
+
+    step.write_text(good.replace("amount > 0", "amount > 5"))
+    fixed = invoke("run")
+    assert fixed.exit_code == 0, fixed.output
+    assert totals(project) == [("C1", 10)]
+
+
+def test_an_environment_uses_the_newest_production_result(project):
+    def change_totals(factor):
+        step = project / "seeknal" / "transforms" / "totals.yml"
+        step.write_text(TOTALS.format(table="transform.clean").replace("SUM(amount)", f"SUM(amount) * {factor}"))
+        for command in ("plan", "apply"):
+            result = invoke("env", command, "dev")
+            assert result.exit_code == 0, result.output
+        path = project / "target" / "environments" / "dev" / "intermediate" / "transform_totals.parquet"
+        return duckdb.sql(f"SELECT amount FROM '{path}'").fetchall()
+
+    assert invoke("run").exit_code == 0
+    assert change_totals(2) == [(30,)]
+    (project / "data" / "orders.csv").write_text("customer_id,amount\nC1,1000\n")
+    assert invoke("run", "--full").exit_code == 0
+
+    assert change_totals(3) == [(3000,)]
+
+
+def test_an_environment_skips_the_steps_after_a_failed_step(project):
+    assert invoke("run").exit_code == 0
+    assert invoke("env", "plan", "dev").exit_code == 0
+    step = project / "seeknal" / "transforms" / "clean.yml"
+    step.write_text(step.read_text().replace("amount > 0", "no_such_column > 0"))
+    assert invoke("env", "plan", "dev").exit_code == 0
+
+    result = invoke("env", "apply", "dev", "--continue-on-error")
+
+    assert "Skipping totals (upstream failed)" in result.output

@@ -8,6 +8,7 @@ import typer
 from pathlib import Path
 from typing import Optional
 import json
+import re
 import sys
 import os
 
@@ -92,12 +93,20 @@ def get_template_env() -> Environment:
     package_templates = Path(__file__).parent / "templates"
     template_paths.append(str(package_templates))
 
-    return Environment(
+    env = Environment(
         loader=FileSystemLoader(template_paths),
         autoescape=select_autoescape(),
         trim_blocks=True,
         lstrip_blocks=True,
     )
+    env.filters["in_quotes"] = _in_quotes
+    return env
+
+
+def _in_quotes(text: str) -> str:
+    """Escape text for use between double quotes, in YAML and in Python."""
+    escaped = json.dumps(text, ensure_ascii=False)[1:-1]
+    return re.sub(r"[\x7f-\x9f]", lambda match: f"\\u{ord(match[0]):04x}", escaped)
 
 
 def validate_node_type(node_type: str) -> str:
@@ -216,8 +225,7 @@ def render_template(template_env: Environment, node_type: str, name: str, descri
     # Template context
     context = {
         "name": name,
-        # The templates put this between double quotes, where YAML and Python read the same escapes as JSON.
-        "description": json.dumps(description or f"{node_type.replace('_', ' ')} node", ensure_ascii=False)[1:-1],
+        "description": description or f"{node_type.replace('_', ' ')} node",
         "deps": normalize_python_deps(deps) if python else [],
     }
 

@@ -10,8 +10,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 See the [2.15.3 release notes](docs/releases/2.15.3.md).
 
 ### Fixed
-- A YAML transform that reads another transform by name (`FROM transform.clean_orders`) failed when that transform did not run again: with `seeknal run --nodes`, and with `seeknal run` after only the later step was changed. It now reads the stored result.
-- `seeknal draft --description` makes a valid draft when the text has double quotes, backslashes or line breaks, for YAML and Python.
+- A YAML transform that reads another transform by name (`FROM transform.clean_orders`) failed when that transform did not run again: with `seeknal run --nodes`, with `seeknal run` after only the later step was changed, and with `seeknal env apply`. It now reads the stored result.
+- A feature group whose input did not run again reported success without writing anything. It now reads the stored result of its input, and fails if there is none.
+- With `--continue-on-error`, steps after a failed step are skipped instead of running on old data, in `seeknal run` and `seeknal env apply`.
+- `seeknal env apply` uses the newest production results of unchanged steps each time, not the copies of the first apply.
+- `seeknal draft --description` makes a valid draft when the text has double quotes, backslashes or line breaks, for YAML and Python. Project templates can use the new `in_quotes` filter.
 
 ## [2.15.2]
 

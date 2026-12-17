@@ -241,7 +241,7 @@ class FeatureGroupExecutor(BaseExecutor):
         For feature groups, upstream data comes from SOURCE or TRANSFORM nodes.
         This method:
         1. Checks for DuckDB views created by upstream transforms/sources
-        2. Falls back to cache files if views aren't available
+        2. Falls back to the stored results of inputs that did not run now
         3. Falls back to source file references if cache isn't available
 
         Returns:
@@ -281,17 +281,17 @@ class FeatureGroupExecutor(BaseExecutor):
                         upstream_ref = first_value
             
             if upstream_ref:
+                self._load_views_from_inputs(con)
                 # Check if the view exists in DuckDB
                 # View naming: {kind}.{name} (e.g., transform.customer_orders)
+                if "." in upstream_ref:
+                    schema, name = upstream_ref.split(".", 1)
+                else:
+                    schema, name = "main", upstream_ref
                 try:
                     # Check if view exists
-                    if "." in upstream_ref:
-                        schema, name = upstream_ref.split(".", 1)
-                    else:
-                        schema, name = "main", upstream_ref
-                    
                     view_exists = con.execute(
-                        f"SELECT EXISTS (SELECT * FROM information_schema.views WHERE table_schema = '{schema}' AND table_name = '{name}')"
+                        f"SELECT EXISTS (SELECT * FROM information_schema.tables WHERE table_schema = '{schema}' AND table_name = '{name}')"
                     ).fetchone()[0]
                     
                     if view_exists:
@@ -301,7 +301,11 @@ class FeatureGroupExecutor(BaseExecutor):
                         return df
                 except Exception as e:
                     logger.warning(f"Failed to load from DuckDB view '{upstream_ref}': {e}")
-                    # Continue to try other methods
+
+                raise ExecutorExecutionError(
+                    self.node.id,
+                    f"No result found for input '{upstream_ref}'. Run it first: seeknal run --nodes {upstream_ref}",
+                )
 
         # Try to load from cache
         cache_path = self.context.get_cache_path(self.node)

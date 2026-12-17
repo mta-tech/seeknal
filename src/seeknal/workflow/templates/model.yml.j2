@@ -1,6 +1,6 @@
 kind: model
 name: {{ name }}
-description: "{{ description | default('ML model definition') }}"
+description: "{{ description | default('ML model definition') | in_quotes }}"
 owner: "{{ owner | default('ml-team@example.com') }}"
 tags: {{ tags | default(['ml', 'model']) | tojson }}
 output_columns:

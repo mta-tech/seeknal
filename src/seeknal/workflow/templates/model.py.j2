@@ -16,7 +16,7 @@ from seeknal.pipeline import transform
 
 @transform(
     name="{{ name }}",
-    description="{{ description or 'Machine learning model' }}",
+    description="{{ (description or 'Machine learning model') | in_quotes }}",
     # inputs=["feature_group.user_features"],  # Input feature group
 )
 def {{ name }}(ctx):

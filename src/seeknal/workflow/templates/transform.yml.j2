@@ -1,6 +1,6 @@
 kind: transform
 name: {{ name }}
-description: "{{ description | default('Data transformation') }}"
+description: "{{ description | default('Data transformation') | in_quotes }}"
 owner: "{{ owner | default('data-team@example.com') }}"
 tags: {{ tags | default(['transform']) | tojson }}
 inputs:

@@ -288,7 +288,7 @@ seeknal run [OPTIONS]
 | `--types`, `-t` | TEXT (multiple) | None | Filter by node types (e.g., --types transform,feature_group,second_order_aggregation) |
 | `--tags` | TEXT (multiple) | None | Run nodes with any of these tags plus all their upstream dependencies (the added upstream nodes are listed when the run starts) |
 | `--exclude-tags` | TEXT (multiple) | None | Skip nodes with these tags |
-| `--continue-on-error` | FLAG | False | Continue execution after failures |
+| `--continue-on-error` | FLAG | False | Continue after failures; steps after a failed step are skipped |
 | `--retry`, `-r` | INTEGER | 0 | Number of retries for failed nodes |
 | `--show-plan`, `-p` | FLAG | False | Show execution plan without running |
 | `--parallel` | FLAG | False | Execute independent nodes in parallel (layer-based concurrency) |
@@ -1422,7 +1422,7 @@ seeknal env apply ENV_NAME [OPTIONS]
 | `--force/--no-force` | FLAG | False | Apply even if plan is stale |
 | `--parallel` | FLAG | False | Run nodes in parallel |
 | `--max-workers` | INTEGER | 4 | Max parallel workers |
-| `--continue-on-error` | FLAG | False | Continue past failures |
+| `--continue-on-error` | FLAG | False | Continue past failures; steps after a failed step are skipped |
 | `--dry-run` | FLAG | False | Show what would execute without running |
 | `--profile` | PATH | None | Path to profiles.yml (overrides plan.json) |
 | `--project-path` | PATH | "." | Project directory |

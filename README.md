@@ -16,8 +16,9 @@
 
 Seeknal is an all-in-one platform for data and AI/ML engineering. Define pipelines in YAML or Python, run them through a safe `draft → dry-run → apply` workflow, and materialize outputs to PostgreSQL and Apache Iceberg simultaneously. Python 3.11+ required.
 
-**Seeknal 2.15.3** fixes running a single changed step and draft descriptions
-with quotes; see the [2.15.3 release notes](docs/releases/2.15.3.md). It includes
+**Seeknal 2.15.3** fixes runs where only some steps changed, which could leave old
+data in feature groups and environments; see the
+[2.15.3 release notes](docs/releases/2.15.3.md). It includes
 the security fixes of 2.15.2, which protect your Atlas login and AI provider keys
 when you open a project that someone else made, so we recommend that everyone
 updates. Seeknal is not a sandbox: use it only with projects you trust. Read the
@@ -175,8 +176,11 @@ Supports Google Gemini (default), OpenAI-compatible providers, Anthropic-compati
 
 ### 2.15.3 (December 2026)
 
-- `seeknal run --nodes`, and `seeknal run` after one changed step, work when the
-  step reads another transform by name.
+- A step that runs alone reads the stored results of the steps before it: for
+  transforms that name another transform, and for feature groups, which reported
+  success without writing anything.
+- `seeknal env apply` uses the newest production results, and
+  `--continue-on-error` skips the steps after a failed step.
 - `seeknal draft --description` accepts quotes, backslashes and line breaks. See
   the [2.15.3 release notes](docs/releases/2.15.3.md).
 
