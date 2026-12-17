@@ -18,8 +18,13 @@ fix release. See the [2.15.3 release notes](../releases/2.15.3.md), the
 
 ## Upgrading from 2.15.2 to 2.15.3
 
-No database, catalog, or project-file migration is required.
+No database or catalog migration is required.
 
+- **Inputs of feature groups.** Plain text (`- transform.clean`) must become
+  `- ref: transform.clean`.
+- **Aggregations.** If an aggregation has `inputs:` and no `source:`, run it once
+  with `seeknal run --nodes aggregation.<name>`: its stored result can come from
+  another transform.
 - **Feature groups.** A feature group that was changed on its own with an earlier
   version can still have old features. Run it once with
   `seeknal run --nodes feature_group.<name>`. This also runs the steps after it,
