@@ -16,10 +16,11 @@
 
 Seeknal is an all-in-one platform for data and AI/ML engineering. Define pipelines in YAML or Python, run them through a safe `draft → dry-run → apply` workflow, and materialize outputs to PostgreSQL and Apache Iceberg simultaneously. Python 3.11+ required.
 
-**Seeknal 2.15.2** is a security fix release. It protects your Atlas login and
-AI provider keys when you open a project that someone else made, and we
-recommend that everyone updates. Seeknal is not a sandbox: use it only with
-projects you trust. Read the
+**Seeknal 2.15.3** fixes running a single changed step and draft descriptions
+with quotes; see the [2.15.3 release notes](docs/releases/2.15.3.md). It includes
+the security fixes of 2.15.2, which protect your Atlas login and AI provider keys
+when you open a project that someone else made, so we recommend that everyone
+updates. Seeknal is not a sandbox: use it only with projects you trust. Read the
 [2.15.2 release notes](docs/releases/2.15.2.md) for the limits and stricter
 settings, and the [upgrade guide](docs/cli/upgrade.md).
 
@@ -166,11 +167,18 @@ Supports Google Gemini (default), OpenAI-compatible providers, Anthropic-compati
 | **[CLI Docs Search](docs/cli/docs.md)** | Search documentation from the terminal (`seeknal docs`) |
 | **Tutorials** | [YAML Pipelines](docs/tutorials/yaml-pipeline-tutorial.md) · [Python Pipelines](docs/tutorials/python-pipelines-tutorial.md) · [Mixed](docs/tutorials/mixed-yaml-python-pipelines.md) · [Seeknal Ask Agent](docs/tutorials/seeknal-ask-agent.md) · [Report Exposures](docs/tutorials/report-exposures.md) |
 | **Guides** | [Python Pipelines](docs/guides/python-pipelines.md) · [Testing & Audits](docs/guides/testing-and-audits.md) · [Iceberg Materialization](docs/iceberg-materialization.md) · [Training to Serving](docs/guides/training-to-serving.md) |
-| **Releases** | [2.15.2 release notes](docs/releases/2.15.2.md) · [2.15.1 release notes](docs/releases/2.15.1.md) · [2.15.0 release notes](docs/releases/2.15.0.md) · [2.14.0 release notes](docs/releases/2.14.0.md) · [2.13.0 release notes](docs/releases/2.13.0.md) · [Upgrade guidance](docs/cli/upgrade.md) · [Conditional Iceberg upsert](docs/cli/iceberg-upsert.md) |
+| **Releases** | [2.15.3 release notes](docs/releases/2.15.3.md) · [2.15.2 release notes](docs/releases/2.15.2.md) · [2.15.1 release notes](docs/releases/2.15.1.md) · [2.15.0 release notes](docs/releases/2.15.0.md) · [2.14.0 release notes](docs/releases/2.14.0.md) · [2.13.0 release notes](docs/releases/2.13.0.md) · [Upgrade guidance](docs/cli/upgrade.md) · [Conditional Iceberg upsert](docs/cli/iceberg-upsert.md) |
 | **Servers** | [Gateway Server](docs/cli/gateway.md) · [Report Server](docs/cli/report-server.md) |
 | **Concepts** | [Point-in-Time Joins](docs/concepts/point-in-time-joins.md) · [Virtual Environments](docs/concepts/virtual-environments.md) · [Exposures](docs/concepts/exposures.md) · [Glossary](docs/concepts/glossary.md) |
 
 ## Changelog
+
+### 2.15.3 (December 2026)
+
+- `seeknal run --nodes`, and `seeknal run` after one changed step, work when the
+  step reads another transform by name.
+- `seeknal draft --description` accepts quotes, backslashes and line breaks. See
+  the [2.15.3 release notes](docs/releases/2.15.3.md).
 
 ### 2.15.2 (December 2026)
 

@@ -1,19 +1,25 @@
 ---
-summary: Upgrade to Seeknal 2.15.2 and migrate existing pipeline configuration
-read_when: You are upgrading a 2.15.1, 2.15.0, 2.14.0, 2.13.0 or 2.12.1 project, configuring report-server API keys, checking Atlas governance opt-in, or checking conditional Iceberg backfill behavior
+summary: Upgrade to Seeknal 2.15.3 and migrate existing pipeline configuration
+read_when: You are upgrading a 2.15.2, 2.15.1, 2.15.0, 2.14.0, 2.13.0 or 2.12.1 project, configuring report-server API keys, checking Atlas governance opt-in, or checking conditional Iceberg backfill behavior
 related:
   - run
   - iceberg-upsert
   - docs
 ---
 
-# Upgrading to 2.15.2
+# Upgrading to 2.15.3
 
 2.15.0 was [released on 2026-12-15](https://github.com/mta-tech/seeknal/releases/tag/v2.15.0).
-2.15.1 and 2.15.2 are security fix releases on top of it. See the
+2.15.1 and 2.15.2 are security fix releases on top of it, and 2.15.3 fixes two
+bugs. See the [2.15.3 release notes](../releases/2.15.3.md), the
 [2.15.2 release notes](../releases/2.15.2.md), the
 [2.15.1 release notes](../releases/2.15.1.md) and the
 [2.15.0 release notes](../releases/2.15.0.md).
+
+## Upgrading from 2.15.2 to 2.15.3
+
+No change is needed. See the [release notes](../releases/2.15.3.md#upgrading) if
+you have drafts with a broken description.
 
 ## Upgrading from 2.15.1 to 2.15.2
 

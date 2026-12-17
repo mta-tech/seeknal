@@ -222,7 +222,10 @@ class TransformExecutor(BaseExecutor):
                 parts = ref.split(".")
                 if len(parts) == 2:
                     kind, name = parts
-                    cache_path = self.context.target_path / "cache" / kind / f"{name}.parquet"
+                    # Transforms store their result only in intermediate/.
+                    cache_path = self.context.target_path / "intermediate" / f"{kind}_{name}.parquet"
+                    if not cache_path.exists():
+                        cache_path = self.context.target_path / "cache" / kind / f"{name}.parquet"
                     if cache_path.exists():
                         try:
                             # Register schema-qualified ("source"."name") so a

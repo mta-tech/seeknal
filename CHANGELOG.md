@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.15.3]
+
+See the [2.15.3 release notes](docs/releases/2.15.3.md).
+
+### Fixed
+- A YAML transform that reads another transform by name (`FROM transform.clean_orders`) failed when that transform did not run again: with `seeknal run --nodes`, and with `seeknal run` after only the later step was changed. It now reads the stored result.
+- `seeknal draft --description` makes a valid draft when the text has double quotes, backslashes or line breaks, for YAML and Python.
+
 ## [2.15.2]
 
 Security fix release. See the [2.15.2 release notes](docs/releases/2.15.2.md).

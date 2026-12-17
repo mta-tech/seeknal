@@ -7,6 +7,7 @@ Generates YAML templates from Jinja2 templates for node creation.
 import typer
 from pathlib import Path
 from typing import Optional
+import json
 import sys
 import os
 
@@ -215,7 +216,8 @@ def render_template(template_env: Environment, node_type: str, name: str, descri
     # Template context
     context = {
         "name": name,
-        "description": description or f"{node_type.replace('_', ' ')} node",
+        # The templates put this between double quotes, where YAML and Python read the same escapes as JSON.
+        "description": json.dumps(description or f"{node_type.replace('_', ' ')} node", ensure_ascii=False)[1:-1],
         "deps": normalize_python_deps(deps) if python else [],
     }
 
