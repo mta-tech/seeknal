@@ -1,6 +1,6 @@
 kind: second_order_aggregation
 name: {{ name }}
-description: "{{ description | default('Aggregates aggregated features to meta-features') }}"
+description: "{{ description | default('Aggregates aggregated features to meta-features') | in_quotes }}"
 owner: "{{ owner | default('ml-team@example.com') }}"
 id_col: {{ id_col | default('region_id') }}
 feature_date_col: {{ feature_date_col | default('date') }}

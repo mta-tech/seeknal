@@ -46,6 +46,7 @@ from ...dag.manifest import Node, NodeType
 from ...entity import Entity
 from ...featurestore.duckdbengine.feature_group import (
     FeatureGroupDuckDB,
+    FeatureStoreFileOutput,
     Materialization as DuckDBMaterialization,
     OfflineStoreDuckDB,
 )
@@ -56,6 +57,13 @@ from ...context import context as seeknal_context
 from ...workflow.materialization.yaml_integration import materialize_node_if_enabled
 
 logger = logging.getLogger(__name__)
+
+
+def _keep_text_columns(df: pd.DataFrame) -> pd.DataFrame:
+    """Give text columns without rows a type; DuckDB and Parquet would lose it."""
+    if not df.empty:
+        return df
+    return df.astype({column: "string" for column in df.select_dtypes("object").columns})
 
 
 @register_executor(NodeType.FEATURE_GROUP)
@@ -241,7 +249,7 @@ class FeatureGroupExecutor(BaseExecutor):
         For feature groups, upstream data comes from SOURCE or TRANSFORM nodes.
         This method:
         1. Checks for DuckDB views created by upstream transforms/sources
-        2. Falls back to cache files if views aren't available
+        2. Falls back to the stored results of inputs that did not run now
         3. Falls back to source file references if cache isn't available
 
         Returns:
@@ -271,6 +279,12 @@ class FeatureGroupExecutor(BaseExecutor):
                 first_input = inputs[0]
                 if isinstance(first_input, dict) and "ref" in first_input:
                     upstream_ref = first_input["ref"]
+                elif isinstance(first_input, str):
+                    # The project loader ignores plain text, so the order of the steps would be wrong.
+                    raise ExecutorExecutionError(
+                        self.node.id,
+                        f"Write the input '{first_input}' as '- ref: {first_input}'",
+                    )
             elif isinstance(inputs, dict):
                 # Dict format - use the first value
                 first_value = next(iter(inputs.values()), None)
@@ -281,17 +295,17 @@ class FeatureGroupExecutor(BaseExecutor):
                         upstream_ref = first_value
             
             if upstream_ref:
+                self._load_views_from_inputs(con)
                 # Check if the view exists in DuckDB
                 # View naming: {kind}.{name} (e.g., transform.customer_orders)
+                if "." in upstream_ref:
+                    schema, name = upstream_ref.split(".", 1)
+                else:
+                    schema, name = "main", upstream_ref
                 try:
                     # Check if view exists
-                    if "." in upstream_ref:
-                        schema, name = upstream_ref.split(".", 1)
-                    else:
-                        schema, name = "main", upstream_ref
-                    
                     view_exists = con.execute(
-                        f"SELECT EXISTS (SELECT * FROM information_schema.views WHERE table_schema = '{schema}' AND table_name = '{name}')"
+                        f"SELECT EXISTS (SELECT * FROM information_schema.tables WHERE table_schema = '{schema}' AND table_name = '{name}')"
                     ).fetchone()[0]
                     
                     if view_exists:
@@ -301,7 +315,11 @@ class FeatureGroupExecutor(BaseExecutor):
                         return df
                 except Exception as e:
                     logger.warning(f"Failed to load from DuckDB view '{upstream_ref}': {e}")
-                    # Continue to try other methods
+
+                raise ExecutorExecutionError(
+                    self.node.id,
+                    f"No result found for input '{upstream_ref}'. Run it first: seeknal run --nodes {upstream_ref}",
+                )
 
         # Try to load from cache
         cache_path = self.context.get_cache_path(self.node)
@@ -365,13 +383,22 @@ class FeatureGroupExecutor(BaseExecutor):
         # Get or create entity
         entity.get_or_create()
 
+        # `env apply` keeps its features in the folder of the environment. All projects
+        # share the normal store, so a name there could belong to another project.
+        # SEEKNAL_ENV also sets env_name, but for runs in the normal target folder.
+        offline_store = OfflineStoreDuckDB()
+        if self.context.env_name and self.context.target_path != self.context.workspace_path / "target":
+            offline_store = OfflineStoreDuckDB(
+                value=FeatureStoreFileOutput(path=str(self.context.target_path / "offline_store"))
+            )
+
         # Parse materialization config
         mat_config = config["materialization"]
         materialization = DuckDBMaterialization(
             event_time_col=mat_config.get("event_time_col"),
             offline=mat_config.get("offline", True),
             online=mat_config.get("online", False),
-            offline_store=OfflineStoreDuckDB(),
+            offline_store=offline_store,
         )
 
         # Create feature group
@@ -383,13 +410,15 @@ class FeatureGroupExecutor(BaseExecutor):
             description=config.get("description")
         )
 
-        # Set source data
-        if not source_df.empty:
+        # Set source data. An input with no rows gives an empty result for the next steps;
+        # the feature store itself skips empty writes and keeps its features.
+        if len(source_df.columns) > 0:
+            source_df = _keep_text_columns(source_df)
             fg.set_dataframe(source_df)
 
             # Apply transform if specified
             if "transform" in config and config["transform"]:
-                source_df = self._apply_transform_duckdb(source_df, config["transform"])
+                source_df = _keep_text_columns(self._apply_transform_duckdb(source_df, config["transform"]))
                 fg.set_dataframe(source_df)
 
             # Set features

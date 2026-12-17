@@ -1,6 +1,6 @@
 kind: semantic_model
 name: {{ name }}
-description: "{{ description | default('Semantic model description') }}"
+description: "{{ description | default('Semantic model description') | in_quotes }}"
 model: "ref('transform.{{ name }}')"
 default_time_dimension: event_date
 

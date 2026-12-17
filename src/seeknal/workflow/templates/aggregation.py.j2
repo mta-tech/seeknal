@@ -16,7 +16,7 @@ from seeknal.pipeline import transform
 
 @transform(
     name="{{ name }}",
-    description="{{ description or 'Aggregation node' }}",
+    description="{{ (description or 'Aggregation node') | in_quotes }}",
     # inputs=["feature_group.user_features"],  # Input feature group
 )
 def {{ name }}(ctx):

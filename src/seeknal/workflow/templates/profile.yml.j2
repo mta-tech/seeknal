@@ -1,6 +1,6 @@
 kind: profile
 name: {{ name }}
-description: "{{ description }}"
+description: "{{ description | in_quotes }}"
 inputs:
   - ref: source.CHANGE_ME
 # profile:

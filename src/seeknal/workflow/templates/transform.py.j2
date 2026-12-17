@@ -19,7 +19,7 @@ from seeknal.tasks.duckdb import transformers as T
 
 @transform(
     name="{{ name }}",
-    description="{{ description or 'TODO: Add description' }}",
+    description="{{ (description or 'TODO: Add description') | in_quotes }}",
     # inputs=["source.your_source"],  # Uncomment and set upstream dependency
 )
 def {{ name }}(ctx):

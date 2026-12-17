@@ -197,49 +197,6 @@ class TransformExecutor(BaseExecutor):
                 continue
             self._ensure_view_loaded(conn, up_node)
 
-    def _load_views_from_inputs(self, conn) -> None:
-        """Load cached views based on input refs in the node config."""
-        inputs = self.node.config.get("inputs", [])
-        if not inputs:
-            return
-
-        for inp in inputs:
-            if isinstance(inp, dict):
-                ref = inp.get("ref", "")
-            elif isinstance(inp, str):
-                ref = inp
-            else:
-                continue
-
-            if not ref:
-                continue
-
-            # Check if view exists in DuckDB
-            try:
-                conn.execute(f"SELECT 1 FROM {ref} LIMIT 0")
-            except Exception:
-                # View doesn't exist - try to load from cache
-                parts = ref.split(".")
-                if len(parts) == 2:
-                    kind, name = parts
-                    cache_path = self.context.target_path / "cache" / kind / f"{name}.parquet"
-                    if cache_path.exists():
-                        try:
-                            # Register schema-qualified ("source"."name") so a
-                            # transform's `FROM source.name` resolves. A quoted
-                            # literal view "source.name" would NOT — DuckDB
-                            # parses the unquoted reference as schema.table.
-                            # This also matches the existence check above
-                            # (`SELECT 1 FROM {ref}`), which is schema-qualified.
-                            conn.execute(f'CREATE SCHEMA IF NOT EXISTS "{kind}"')
-                            conn.execute(
-                                f'CREATE OR REPLACE VIEW "{kind}"."{name}" AS '
-                                f"SELECT * FROM read_parquet('{cache_path}')"
-                            )
-                            logger.info(f"Loaded cached view: {ref} from {cache_path}")
-                        except Exception as e:
-                            logger.warning(f"Failed to load cache for {ref}: {e}")
-
     def _ensure_view_loaded(self, conn, node: Node) -> None:
         """Ensure a node's view is loaded in DuckDB, from cache if needed."""
         view_name = f"{node.node_type.value}.{node.name}"

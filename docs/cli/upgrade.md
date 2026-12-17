@@ -1,19 +1,40 @@
 ---
-summary: Upgrade to Seeknal 2.15.2 and migrate existing pipeline configuration
-read_when: You are upgrading a 2.15.1, 2.15.0, 2.14.0, 2.13.0 or 2.12.1 project, configuring report-server API keys, checking Atlas governance opt-in, or checking conditional Iceberg backfill behavior
+summary: Upgrade to Seeknal 2.15.3 and migrate existing pipeline configuration
+read_when: You are upgrading a 2.15.2, 2.15.1, 2.15.0, 2.14.0, 2.13.0 or 2.12.1 project, configuring report-server API keys, checking Atlas governance opt-in, or checking conditional Iceberg backfill behavior
 related:
   - run
   - iceberg-upsert
   - docs
 ---
 
-# Upgrading to 2.15.2
+# Upgrading to 2.15.3
 
 2.15.0 was [released on 2026-12-15](https://github.com/mta-tech/seeknal/releases/tag/v2.15.0).
-2.15.1 and 2.15.2 are security fix releases on top of it. See the
+2.15.1 and 2.15.2 are security fix releases on top of it, and 2.15.3 is a
+fix release. See the [2.15.3 release notes](../releases/2.15.3.md), the
 [2.15.2 release notes](../releases/2.15.2.md), the
 [2.15.1 release notes](../releases/2.15.1.md) and the
 [2.15.0 release notes](../releases/2.15.0.md).
+
+## Upgrading from 2.15.2 to 2.15.3
+
+No database or catalog migration is required.
+
+- **Inputs of feature groups and aggregations.** Plain text (`- transform.clean`)
+  must become `- ref: transform.clean`.
+- **Aggregations.** If an aggregation has `inputs:` and no `source:`, run it once
+  with `seeknal run --nodes aggregation.<name>`: its stored result can come from
+  another transform. This also runs the steps after it, and an Iceberg target in
+  `append` mode gets those rows again. If it has more than one input, first put the
+  one it must read at the top of the list, or name it with `source:`.
+- **Feature groups.** A feature group that was changed on its own with an earlier
+  version can still have old features. Run it once with
+  `seeknal run --nodes feature_group.<name>`. This also runs the steps after it,
+  and an Iceberg target in `append` mode gets those rows again.
+- **Environments.** Run `seeknal env plan` and `seeknal env apply` again before
+  you promote an environment that was applied more than once.
+
+See the [release notes](../releases/2.15.3.md).
 
 ## Upgrading from 2.15.1 to 2.15.2
 

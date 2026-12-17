@@ -16,7 +16,7 @@ from seeknal.pipeline import transform
 
 @transform(
     name="{{ name }}",
-    description="{{ description or 'Exposure definition' }}",
+    description="{{ (description or 'Exposure definition') | in_quotes }}",
     # inputs=["model.predictions"],  # Model or output to expose
 )
 def {{ name }}(ctx):

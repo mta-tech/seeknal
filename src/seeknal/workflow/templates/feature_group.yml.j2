@@ -1,6 +1,6 @@
 kind: feature_group
 name: {{ name }}
-description: "{{ description | default('Feature group definition') }}"
+description: "{{ description | default('Feature group definition') | in_quotes }}"
 owner: "{{ owner | default('ml-team@example.com') }}"
 tags: {{ tags | default(['features']) | tojson }}
 entity:

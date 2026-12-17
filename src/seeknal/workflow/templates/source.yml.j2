@@ -1,6 +1,6 @@
 kind: source
 name: {{ name }}
-description: "{{ description | default('External data source') }}"
+description: "{{ description | default('External data source') | in_quotes }}"
 owner: "{{ owner | default('team@example.com') }}"
 tags: {{ tags | default(['source']) | tojson }}
 source: {{ source_type | default('hive') }}

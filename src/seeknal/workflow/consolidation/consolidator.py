@@ -227,8 +227,11 @@ class EntityConsolidator:
                 )
 
             # Build the consolidation query:
-            # Base table is the first FG, LEFT JOIN subsequent FGs
-            base_fg = fg_list[0]
+            # Base table is the first FG with rows, LEFT JOIN the other FGs
+            base_fg = next(
+                (fg for fg in fg_list if con.execute(f"SELECT 1 FROM {_alias(fg)} LIMIT 1").fetchone()),
+                fg_list[0],
+            )
             base_alias = _alias(base_fg)
 
             # Join key columns from base
@@ -252,7 +255,9 @@ class EntityConsolidator:
 
             # Build JOIN clauses
             join_clauses = []
-            for fg in fg_list[1:]:
+            for fg in fg_list:
+                if fg is base_fg:
+                    continue
                 alias = _alias(fg)
                 conditions = " AND ".join(
                     f"{base_alias}.{quote_identifier(k)} = {alias}.{quote_identifier(k)}" for k in join_keys

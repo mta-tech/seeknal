@@ -21,7 +21,7 @@ from seeknal.pipeline import second_order_aggregation
     id_col="{{ id_col or 'region_id' }}",
     feature_date_col="{{ feature_date_col or 'date' }}",
     application_date_col="{{ application_date_col or 'application_date' }}",
-    description="{{ description or 'Second-order aggregation of aggregated features' }}",
+    description="{{ (description or 'Second-order aggregation of aggregated features') | in_quotes }}",
     features={
         # TODO: Define your aggregation features here
         # Each key is a column from the upstream source to aggregate.

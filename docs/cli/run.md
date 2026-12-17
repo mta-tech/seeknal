@@ -36,7 +36,7 @@ into per-entity views in `target/feature_store/`.
 | `--types`, `-t` | Filter by node types (e.g., `transform,feature_group`) |
 | `--tags` | Select tagged nodes plus their upstream dependencies (repeatable) |
 | `--exclude-tags` | Skip nodes with these tags |
-| `--continue-on-error` | Continue execution after failures |
+| `--continue-on-error` | Continue after failures; steps after a failed step are skipped |
 | `--retry`, `-r` | Number of retries for failed nodes (default: 0) |
 | `--show-plan`, `-p` | Show execution plan without running |
 | `--parallel` | Execute independent nodes in parallel |

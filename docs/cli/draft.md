@@ -27,6 +27,11 @@ Template discovery order:
 1. Project templates: `seeknal/templates/*.j2`
 2. Package default templates
 
+In your own template, `{{ name }}` and `{{ description }}` hold the text as you
+typed it. To put the description between double quotes, write
+`"{{ description | in_quotes }}"`: the `in_quotes` filter escapes quotes,
+backslashes and line breaks for YAML and Python.
+
 ## Options
 
 | Option | Description |
