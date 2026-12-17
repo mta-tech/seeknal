@@ -217,3 +217,30 @@ def warn_if_insecure_path(
         return True, secure_alternative
 
     return False, None
+
+
+def refuse_links_out(project_path: Path, *places: Path) -> None:
+    """Raise ValueError if writing to *places* could leave the project.
+
+    Follows every link in a folder, because a link can lead to another link.
+    """
+
+    def follow(path: Path) -> Path:
+        try:
+            return path.resolve()
+        except RuntimeError:  # Python 3.11 and 3.12: links that point at each other
+            raise ValueError(f"{path} is a link that leads back to itself; remove it") from None
+
+    root = project_path.resolve()
+    to_check = [follow(place) for place in places]
+    seen: set[Path] = set()
+    while to_check:
+        path = to_check.pop()
+        if not path.is_relative_to(root):
+            raise ValueError(
+                f"{path} is outside this project, but a link or a name in the project leads there"
+            )
+        if path not in seen:
+            seen.add(path)
+            if path.is_dir():
+                to_check.extend(follow(child) for child in path.iterdir())

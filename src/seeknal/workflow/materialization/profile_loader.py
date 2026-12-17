@@ -35,6 +35,7 @@ import yaml  # ty: ignore[unresolved-import]
 
 from seeknal.context import CONFIG_BASE_URL  # ty: ignore[unresolved-import]
 from seeknal.utils.lakekeeper import lakekeeper_uri_from_env  # ty: ignore[unresolved-import]
+from seeknal.utils.project_env import check_project_reference
 from seeknal.workflow.materialization.config import (  # ty: ignore[unresolved-import]
     MaterializationConfig,
     CatalogConfig,
@@ -88,6 +89,7 @@ def interpolate_env_vars(value: str) -> str:
         bare_name = match.group(3)
 
         var_name = braced_name or bare_name
+        check_project_reference(var_name)
         val = os.environ.get(var_name)
 
         if val is not None:

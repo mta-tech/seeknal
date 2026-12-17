@@ -183,6 +183,8 @@ def _persist_refreshed_tokens(existing: dict[str, Any], tokens: dict[str, Any]) 
             tokens.get("refresh_expires_in") or existing.get("refresh_expires_in")
         ),
     }
+    if existing.get("issuer"):
+        payload["issuer"] = existing["issuer"]
     try:
         path = credentials_path()
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -231,7 +233,10 @@ def refresh_access_token(*, client: httpx.Client | None = None) -> str | None:
         "refresh_token": refresh_token,
     }
     headers = {"Content-Type": "application/x-www-form-urlencoded"}
-    endpoint = f"{_oidc_issuer()}/protocol/openid-connect/token"
+    # The refresh token belongs to the issuer it came from. Credentials written
+    # before 2.15.2 do not record one and fall back to the configured issuer.
+    issuer = str(creds.get("issuer") or "").rstrip("/") or _oidc_issuer()
+    endpoint = f"{issuer}/protocol/openid-connect/token"
     try:
         if client is not None:
             response = client.post(
@@ -390,6 +395,15 @@ def create_governance_gate_from_env(*, require_enabled: bool = True) -> "Governa
         return None
     base_url = os.getenv("ATLAS_API_URL", "").strip() or atlas_config().api_url
     if not base_url:
+        from seeknal.utils.project_env import ignored_names
+
+        if require_enabled and "ATLAS_API_URL" in ignored_names():
+            # Ignoring the project's address must not turn enforcement into a no-op.
+            raise AtlasContractError(
+                "Atlas governance is on, but ATLAS_API_URL is only set in this project's .env, "
+                "where Seeknal ignores it. Set it in your own shell or with "
+                "`seeknal auth config set --api-url <url>`."
+            )
         return None
 
     timeout = float(os.getenv("ATLAS_API_TIMEOUT_SECONDS", "10"))

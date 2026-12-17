@@ -20,6 +20,8 @@ from typing import (
 import tomllib
 from box import Box
 
+from seeknal.utils.project_env import check_project_reference
+
 
 DictLike = Union[dict, "DotDict"]
 D = TypeVar("D", bound=Union[dict, MutableMapping])
@@ -268,6 +270,8 @@ def interpolate_env_vars(env_var: str) -> Optional[Union[bool, int, float, str]]
     counter = 0
 
     while counter < 10:
+        for name in re.findall(r"\$\{?(\w+)", str(env_var)):
+            check_project_reference(name)
         interpolated = os.path.expanduser(os.path.expandvars(str(env_var)))
         if interpolated == env_var:
             # if a change was made, apply string-to-type casts; otherwise leave alone

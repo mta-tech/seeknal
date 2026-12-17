@@ -8,6 +8,7 @@ import duckdb
 from pathlib import Path
 from typing import Any, Dict, Optional, Set
 import sys
+import tempfile
 import time
 import yaml
 
@@ -16,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
 from seeknal.ui.output import echo_error as _echo_error, echo_info as _echo_info, echo_warning as _echo_warning
 from seeknal.utils.path_security import is_insecure_path
+from seeknal.utils.sql_names import lock_to_files, require_select
 from tabulate import tabulate
 import typer
 
@@ -263,7 +265,7 @@ def execute_transform(
     """Execute transform node for preview.
 
     Resolves upstream refs to actual data sources and executes the transform SQL.
-    Creates ``input_0``, ``input_1``, … views that match what the real pipeline
+    Creates ``input_0``, ``input_1``, … tables that match what the real pipeline
     executor provides, so the transform SQL can run unmodified.
 
     Data loading priority for each input:
@@ -291,10 +293,12 @@ def execute_transform(
     # Get inputs (dependencies)
     inputs = yaml_data.get("inputs", [])
 
-    # Create DuckDB connection for preview
-    con = duckdb.connect(":memory:")
+    # Copy the inputs into a private database, so that the project's SQL needs no files.
+    # It is on disk because inputs can be larger than memory; it goes when this returns.
+    private = tempfile.TemporaryDirectory(prefix="seeknal-preview-")
+    con = duckdb.connect(f"{private.name}/preview.duckdb")
 
-    # Resolve each input ref and register as input_N views
+    # Resolve each input ref and register as input_N tables
     # This matches the naming convention used by the real transform executor
     loaded_inputs: list[str] = []
 
@@ -317,7 +321,7 @@ def execute_transform(
         if intermediate_path.exists():
             try:
                 safe_path = str(intermediate_path.resolve()).replace("'", "''")
-                con.execute(f"CREATE OR REPLACE VIEW {input_view} AS SELECT * FROM read_parquet('{safe_path}')")
+                con.execute(f"CREATE OR REPLACE TABLE {input_view} AS SELECT * FROM read_parquet('{safe_path}')")
                 _echo_info(f"Loaded {input_view} <- {kind}.{ref_name} (from previous run)")
                 loaded_inputs.append(input_view)
                 continue
@@ -342,7 +346,7 @@ def execute_transform(
 
                         if table_path.exists():
                             safe_path = str(table_path.resolve()).replace("'", "''")
-                            con.execute(f"CREATE OR REPLACE VIEW {input_view} AS SELECT * FROM read_csv_auto('{safe_path}')")
+                            con.execute(f"CREATE OR REPLACE TABLE {input_view} AS SELECT * FROM read_csv_auto('{safe_path}')")
                             _echo_info(f"Loaded {input_view} <- source.{ref_name} (from {table_path.name})")
                             loaded_inputs.append(input_view)
                             continue
@@ -388,11 +392,13 @@ def execute_transform(
 
     # Execute the transform SQL with limit
     try:
+        lock_to_files(con, [])
         if "LIMIT" not in resolved_sql.upper() and "limit" not in resolved_sql:
             final_sql = f"SELECT * FROM ({resolved_sql}) AS subquery LIMIT {limit}"
         else:
             final_sql = resolved_sql
 
+        require_select(final_sql)
         result = con.execute(final_sql)
         rows = result.fetchall()
         columns = [desc[0] for desc in result.description]
@@ -411,6 +417,8 @@ def execute_transform(
 
     except Exception as e:
         _echo_warning(f"Could not execute transform: {e}")
+        if "disabled by configuration" in str(e):
+            _echo_info("A preview can read only the transform's inputs. Use 'seeknal run' for the rest.")
         _echo_info("Transform SQL:")
         print(transform_sql)
 
@@ -418,6 +426,8 @@ def execute_transform(
             "duration": time.time() - start_time,
             "row_count": 0,
             "preview_available": False,
+            # Without all inputs the file itself may be right
+            "failed": len(loaded_inputs) == len(inputs),
         }
 
 

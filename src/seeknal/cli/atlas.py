@@ -467,7 +467,13 @@ def governance_status():
         governance_enabled,
     )
 
-    gate = create_governance_gate_from_env()
+    from seeknal.integrations.atlas_client import AtlasContractError
+
+    try:
+        gate = create_governance_gate_from_env()
+    except AtlasContractError as exc:
+        _echo_error(str(exc))
+        raise typer.Exit(1)
     typer.echo("")
     typer.echo(typer.style("Atlas Runtime Governance", bold=True))
     typer.echo("=" * 40)

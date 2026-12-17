@@ -207,6 +207,7 @@ nav:
       - Deployment: semantic-layer/deployment.md
       - Querying: semantic-layer/querying.md
   - Reference:
+      - 2.15.2 Release Notes: releases/2.15.2.md
       - 2.15.1 Release Notes: releases/2.15.1.md
       - 2.15.0 Release Notes: releases/2.15.0.md
       - 2.14.0 Release Notes: releases/2.14.0.md

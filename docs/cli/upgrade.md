@@ -1,18 +1,36 @@
 ---
-summary: Upgrade to Seeknal 2.15.1 and migrate existing pipeline configuration
-read_when: You are upgrading a 2.15.0, 2.14.0, 2.13.0 or 2.12.1 project, configuring report-server API keys, checking Atlas governance opt-in, or checking conditional Iceberg backfill behavior
+summary: Upgrade to Seeknal 2.15.2 and migrate existing pipeline configuration
+read_when: You are upgrading a 2.15.1, 2.15.0, 2.14.0, 2.13.0 or 2.12.1 project, configuring report-server API keys, checking Atlas governance opt-in, or checking conditional Iceberg backfill behavior
 related:
   - run
   - iceberg-upsert
   - docs
 ---
 
-# Upgrading to 2.15.1
+# Upgrading to 2.15.2
 
 2.15.0 was [released on 2026-12-15](https://github.com/mta-tech/seeknal/releases/tag/v2.15.0).
-2.15.1 is a security fix release on top of it. See the
+2.15.1 and 2.15.2 are security fix releases on top of it. See the
+[2.15.2 release notes](../releases/2.15.2.md), the
 [2.15.1 release notes](../releases/2.15.1.md) and the
 [2.15.0 release notes](../releases/2.15.0.md).
+
+## Upgrading from 2.15.1 to 2.15.2
+
+No database, catalog, or project-file migration is required.
+
+- **Settings in a project's `.env` (breaking).** Atlas, proxy, certificate and
+  several PostgreSQL settings there are ignored. Set them in your shell, or save
+  the Atlas settings with `seeknal auth config set`.
+- **Login protection.** If `repl`, `ask` or `dry-run` warns that a password or
+  token was not sent, set `PGHOST` or `LAKEKEEPER_URI` in your shell.
+- **Project SQL.** `custom_sql` audits, and SQL in `dry-run` previews of YAML
+  transforms, `query` and `audit`, must be a single query.
+- **Environments.** `seeknal run --env` and `seeknal env apply` make the Atlas
+  access check, so Atlas can refuse a run that passed before.
+
+The [release notes](../releases/2.15.2.md#what-may-need-a-change) have the full
+list, and the limits for projects you do not trust.
 
 ## Upgrading from 2.15.0 to 2.15.1
 

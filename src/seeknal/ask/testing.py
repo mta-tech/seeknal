@@ -19,6 +19,7 @@ from typing import Any
 import yaml
 
 from seeknal.ask.agents.tools._security import is_ontology_path
+from seeknal.utils.path_security import refuse_links_out
 
 TEST_ROOTS = (
     Path("seeknal") / "tests",
@@ -216,6 +217,8 @@ def run_ask_sql_tests(
     # _value_variants can emit dot-thousands-separator forms (e.g. '30.276')
     # for Indonesian / German / etc. agents.
     locale_tag = _read_project_number_locale(project_path)
+    if save and output_dir is None:
+        refuse_links_out(project_path, default_output_dir(project_path))
     results = [
         _run_one_case(
             case,

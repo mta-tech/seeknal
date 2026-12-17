@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Dict, List, Optional
 
+from seeknal.utils.sql_names import quote_identifier, quote_literal, require_select
 from seeknal.validation import validate_column_name
 
 
@@ -225,8 +226,8 @@ class AuditRunner:
 
     def _audit_not_null(self, audit: AuditConfig, table_name: str) -> AuditResult:
         """Check that columns have no NULL values."""
-        conditions = " OR ".join(f'"{col}" IS NULL' for col in audit.columns)
-        sql = f'SELECT COUNT(*) FROM "{table_name}" WHERE {conditions}'
+        conditions = " OR ".join(f"{quote_identifier(col)} IS NULL" for col in audit.columns)
+        sql = f'SELECT COUNT(*) FROM {quote_identifier(table_name)} WHERE {conditions}'
         count = self.conn.execute(sql).fetchone()[0]
         return AuditResult(
             audit_type="not_null",
@@ -239,8 +240,8 @@ class AuditRunner:
 
     def _audit_unique(self, audit: AuditConfig, table_name: str) -> AuditResult:
         """Check that column combinations are unique."""
-        cols = ", ".join(f'"{col}"' for col in audit.columns)
-        sql = f'SELECT COUNT(*) FROM (SELECT {cols}, COUNT(*) as cnt FROM "{table_name}" GROUP BY {cols} HAVING cnt > 1)'
+        cols = ", ".join(quote_identifier(col) for col in audit.columns)
+        sql = f'SELECT COUNT(*) FROM (SELECT {cols}, COUNT(*) as cnt FROM {quote_identifier(table_name)} GROUP BY {cols} HAVING cnt > 1)'
         count = self.conn.execute(sql).fetchone()[0]
         return AuditResult(
             audit_type="unique",
@@ -255,8 +256,8 @@ class AuditRunner:
         """Check that column values are in the accepted set."""
         col = audit.columns[0]
         validate_column_name(col)
-        placeholders = ", ".join(f"'{v}'" for v in audit.values)
-        sql = f'SELECT COUNT(*) FROM "{table_name}" WHERE "{col}" NOT IN ({placeholders})'
+        placeholders = ", ".join(quote_literal(v) for v in audit.values)
+        sql = f'SELECT COUNT(*) FROM {quote_identifier(table_name)} WHERE {quote_identifier(col)} NOT IN ({placeholders})'
         count = self.conn.execute(sql).fetchone()[0]
         return AuditResult(
             audit_type="accepted_values",
@@ -269,7 +270,7 @@ class AuditRunner:
 
     def _audit_row_count(self, audit: AuditConfig, table_name: str) -> AuditResult:
         """Check that row count is within bounds."""
-        sql = f'SELECT COUNT(*) FROM "{table_name}"'
+        sql = f'SELECT COUNT(*) FROM {quote_identifier(table_name)}'
         count = self.conn.execute(sql).fetchone()[0]
         passed = True
         msgs = []
@@ -290,9 +291,10 @@ class AuditRunner:
     def _audit_custom_sql(self, audit: AuditConfig, table_name: str) -> AuditResult:
         """Execute custom SQL that returns failing rows."""
         # Replace __THIS__ with the actual table name
-        sql = audit.sql.replace("__THIS__", f'"{table_name}"')
+        sql = audit.sql.replace("__THIS__", quote_identifier(table_name))
         # Wrap to count failing rows
         count_sql = f"SELECT COUNT(*) FROM ({sql})"
+        require_select(count_sql)
         count = self.conn.execute(count_sql).fetchone()[0]
         return AuditResult(
             audit_type="custom_sql",

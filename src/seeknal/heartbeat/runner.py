@@ -46,9 +46,9 @@ logger = logging.getLogger("seeknal.heartbeat.runner")
 def _try_load_dotenv() -> None:
     """Best-effort .env loader for non-CLI heartbeat startup. No-op if missing."""
     try:
-        from dotenv import load_dotenv  # type: ignore
+        from seeknal.utils.project_env import load_nearest_project_env
 
-        load_dotenv(usecwd=True)
+        load_nearest_project_env()
     except Exception:  # noqa: BLE001
         pass
 

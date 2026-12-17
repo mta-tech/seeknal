@@ -10,6 +10,7 @@ from copy import copy
 from dataclasses import dataclass
 from typing import Any, Optional, Sequence
 
+from seeknal.utils.duckdb_arrow import result_to_arrow_table
 from seeknal.workflow.materialization.config import CatalogConfig
 
 
@@ -137,9 +138,7 @@ def _load_catalog(catalog_name: str, config: CatalogConfig) -> Any:
 def _freeze_arrow_batch(con: Any, view_name: str) -> Any:
     try:
         result = con.execute(f"SELECT * FROM {_quoted_relation(view_name)}")
-        if hasattr(result, "fetch_arrow_table"):
-            return result.fetch_arrow_table()
-        return result.arrow().read_all()
+        return result_to_arrow_table(result)
     except Exception as exc:
         raise IcebergMutationError(
             f"Failed to freeze source relation {view_name!r} as an Arrow batch: {exc}"
@@ -184,6 +183,90 @@ def _validate_finite(batch: Any, columns: Sequence[str], label: str) -> None:
 def _row_tuples(batch: Any, columns: Sequence[str]) -> list[tuple[Any, ...]]:
     values = [batch[column].to_pylist() for column in columns]
     return list(zip(*values))
+
+
+def _key_scope(batch: Any, unique_keys: Sequence[str]) -> Any:
+    """Return a filter that covers every key in the batch, and possibly more rows.
+
+    One exact condition per key would nest as deep as the batch is long, which
+    crashes PyArrow from about 1,000 rows. The callers compare the keys themselves.
+
+    Floating-point keys are left out: PyArrow can skip a file that holds only 0.0
+    when it reads, but not when it deletes, so rows would be lost.
+    """
+    from pyiceberg.expressions import AlwaysTrue, And, In
+
+    scope: Any = AlwaysTrue()
+    for key in unique_keys:
+        if not _is_floating(batch, key):
+            scope = And(scope, In(key, batch[key].unique().to_pylist()))
+    return scope
+
+
+def _is_floating(batch: Any, column: str) -> bool:
+    import pyarrow as pa
+
+    return pa.types.is_floating(batch.schema.field(column).type)
+
+
+def _plain_zero(rows: Any, unique_keys: Sequence[str]) -> Any:
+    """Turn -0.0 into 0.0 in the keys: they are equal, but an Arrow join tells them apart."""
+    import pyarrow as pa
+    import pyarrow.compute as pc
+
+    for key in unique_keys:
+        if _is_floating(rows, key):
+            field = rows.schema.field(key)
+            zero = pa.scalar(0.0, field.type)
+            rows = rows.set_column(rows.schema.get_field_index(key), field, pc.add(rows[key], zero))
+    return rows
+
+
+def _matching_rows(rows: Any, keys: set[tuple[Any, ...]], unique_keys: Sequence[str]) -> Any:
+    """Return an Arrow mask of the rows whose key is in *keys*."""
+    import pyarrow as pa
+
+    return pa.array([key in keys for key in _row_tuples(rows, unique_keys)], pa.bool_())
+
+
+def _stage_scoped_upsert(
+    transaction: Any, table: Any, batch: Any, unique_keys: Sequence[str]
+) -> tuple[int, int]:
+    """Stage an upsert on several or floating-point keys; return (inserted, updated).
+
+    Replaces everything in the key scope at once: changed rows with their new
+    values and all other rows as they were.
+    """
+    import pyarrow as pa
+    import pyarrow.compute as pc
+    from pyiceberg.table import DataScan, upsert_util
+
+    batch = _plain_zero(batch, unique_keys)
+    scope = _key_scope(batch, unique_keys)
+    current = _plain_zero(table.scan(row_filter=scope).to_arrow(), unique_keys)
+    matched = current.filter(
+        _matching_rows(current, set(_row_tuples(batch, unique_keys)), unique_keys)
+    )
+    changed = upsert_util.get_rows_to_update(batch, matched, list(unique_keys))
+    new = batch.filter(
+        pc.invert(_matching_rows(batch, set(_row_tuples(matched, unique_keys)), unique_keys))
+    )
+    if changed.num_rows:
+        kept = current.filter(
+            pc.invert(_matching_rows(current, set(_row_tuples(changed, unique_keys)), unique_keys))
+        )
+        transaction.overwrite(
+            pa.concat_tables([kept, changed.cast(kept.schema)]), overwrite_filter=scope
+        )
+    if new.num_rows:
+        transaction.append(new)
+
+    # Rows outside the batch must survive, so stop before the commit if any are gone
+    expected = table.scan().count() + new.num_rows
+    staged = DataScan(table_metadata=transaction.table_metadata, io=table.io).count()
+    if staged != expected:
+        raise IcebergMutationError(f"upsert would leave {staged} rows instead of {expected}")
+    return new.num_rows, changed.num_rows
 
 
 def _validate_source_keys(batch: Any, unique_keys: Sequence[str]) -> None:
@@ -277,13 +360,13 @@ def _validate_target_key_uniqueness(
     if batch.num_rows == 0:
         return batch.select(selected_fields).slice(0, 0)
     try:
-        from pyiceberg.table import upsert_util
-
-        match_filter = upsert_util.create_match_filter(batch, list(unique_keys))
         target_keys = table.scan(
-            row_filter=match_filter,
+            row_filter=_key_scope(batch, unique_keys),
             selected_fields=selected_fields,
         ).to_arrow().select(selected_fields)
+        target_keys = target_keys.filter(
+            _matching_rows(target_keys, set(_row_tuples(batch, unique_keys)), unique_keys)
+        )
     except Exception as exc:
         raise IcebergMutationError(f"Failed to validate target unique keys: {exc}") from exc
     counts = Counter(_row_tuples(target_keys, unique_keys))
@@ -352,13 +435,15 @@ def _filter_matched_rows(
                 batch.append_column(index, pa.array(range(batch.num_rows), pa.int64())),
             )
             con.register("target", current)
-            decisions = con.execute(
-                f'SELECT numbered.{quoted(index)}, {matched} AS matched, '
-                f'CASE WHEN {matched} THEN (({condition or "TRUE"}) IS TRUE) ELSE FALSE END AS allowed '
-                f'FROM indexed_source AS numbered '
-                f'CROSS JOIN LATERAL (SELECT {source_projection}) AS source '
-                f'LEFT JOIN target ON {join} ORDER BY numbered.{quoted(index)}'
-            ).fetch_arrow_table()
+            decisions = result_to_arrow_table(
+                con.execute(
+                    f'SELECT numbered.{quoted(index)}, {matched} AS matched, '
+                    f'CASE WHEN {matched} THEN (({condition or "TRUE"}) IS TRUE) ELSE FALSE END AS allowed '
+                    f'FROM indexed_source AS numbered '
+                    f'CROSS JOIN LATERAL (SELECT {source_projection}) AS source '
+                    f'LEFT JOIN target ON {join} ORDER BY numbered.{quoted(index)}'
+                )
+            )
         is_matched = decisions.column(1)
         allowed = pc.fill_null(decisions.column(2), False)
         skipped_by_condition = pc.sum(pc.and_(is_matched, pc.invert(allowed))).as_py() or 0
@@ -586,7 +671,10 @@ def write_advanced_iceberg_mutation(
         (AssertRefSnapshotId(ref="main", snapshot_id=before_snapshot),),
     )
     try:
-        if mode == "upsert":
+        if mode == "upsert" and (len(keys) > 1 or _is_floating(batch, keys[0])):
+            inserted, updated = _stage_scoped_upsert(transaction, table, batch, keys)
+            affected_partitions = None
+        elif mode == "upsert":
             upsert_result = transaction.upsert(batch, join_cols=keys)
             inserted = upsert_result.rows_inserted
             updated = upsert_result.rows_updated

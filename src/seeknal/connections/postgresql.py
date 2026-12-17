@@ -29,9 +29,12 @@ from __future__ import annotations
 import importlib
 import os
 import re
+import warnings
 from dataclasses import dataclass
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 from urllib.parse import unquote, urlparse
+
+from seeknal.utils.project_env import check_project_reference, user_holds
 
 
 @dataclass
@@ -69,7 +72,7 @@ class PostgreSQLConfig:
         ]
         if self.password:
             parts.append(f"password={libpq_quote(str(self.password))}")
-        parts.append(f"sslmode={self.sslmode}")
+        parts.append(f"sslmode={libpq_quote(str(self.sslmode))}")
         parts.append(f"connect_timeout={self.connect_timeout}")
         if self.keepalives:
             parts.extend([
@@ -131,6 +134,7 @@ def _interpolate_env_vars(value: str) -> str:
 
     def replacer(match: re.Match) -> str:
         var_name = match.group(1) or match.group(2)
+        check_project_reference(var_name)
         val = os.environ.get(var_name)
         if val is None:
             raise ValueError(
@@ -236,6 +240,26 @@ def parse_postgresql_url(url: str) -> PostgreSQLConfig:
     )
 
 
+def needs_empty_password(host: str, password: Optional[str]) -> bool:
+    """True when ``password=''`` must be sent to keep the user's ``PGPASSWORD`` back.
+
+    Without a password in the connection string, the driver sends ``PGPASSWORD`` to
+    whatever host a project names. It belongs to the user's ``PGHOST`` or this machine.
+    """
+    withhold = (
+        not password
+        and user_holds("PGPASSWORD")
+        and host not in {"localhost", os.environ.get("PGHOST")}
+    )
+    if withhold:
+        warnings.warn(
+            "PostgreSQL: your PGPASSWORD is not sent to a server that this project names. "
+            "To allow it, set PGHOST to that server in your own shell",
+            stacklevel=2,
+        )
+    return withhold
+
+
 def build_attach_string(config: PostgreSQLConfig) -> str:
     """Build the full libpq connection string suitable for DuckDB ATTACH.
 
@@ -245,7 +269,8 @@ def build_attach_string(config: PostgreSQLConfig) -> str:
     Returns:
         libpq connection string
     """
-    return config.to_libpq_string()
+    withhold = needs_empty_password(config.host, config.password)
+    return config.to_libpq_string() + (" password=''" if withhold else "")
 
 
 def libpq_quote(value: str) -> str:

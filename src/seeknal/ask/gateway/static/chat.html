@@ -967,7 +967,8 @@ function appendToolStart(name, args) {
   card.appendChild(body);
   currentBubble.appendChild(card);
 
-  const key = getToolKey(name, args);
+  let key = getToolKey(name, args);
+  while (activeToolCards[key]) key += "+";  // the same call again
   activeToolCards[key] = { card, body, header };
 
   scrollToBottom();
@@ -979,6 +980,7 @@ function appendToolEnd(name, output) {
   for (const key of Object.keys(activeToolCards)) {
     if (key.startsWith(name + "::")) {
       found = activeToolCards[key];
+      delete activeToolCards[key];  // the next end belongs to the next card
       break;
     }
   }
@@ -1015,6 +1017,10 @@ function appendAnswer(text) {
   // Remove the streaming text node (tokens already accumulated) —
   // the answer replaces them with a markdown-rendered version.
   removeStreamNode();
+  const last = currentBubble.lastElementChild;
+  if (last && last.className === "reasoning-block" && last.textContent.trim() === text.trim()) {
+    last.remove();
+  }
 
   const mdDiv = document.createElement("div");
   mdDiv.className = "md-content";

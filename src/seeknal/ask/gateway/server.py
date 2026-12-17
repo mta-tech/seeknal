@@ -1225,6 +1225,21 @@ async def ask_oneshot(request: Request) -> JSONResponse:
             events.append(event)
             if event["type"] == "answer":
                 answer = event["data"]
+    except Exception as exc:
+        from pydantic_ai.exceptions import ModelAPIError
+
+        logger.exception("[gateway] /ask failed session=%s tenant=%s", session_id, tenant_id)
+        # The cause can hold addresses or data, so it goes to the log only.
+        if isinstance(exc, ModelAPIError):
+            return JSONResponse(
+                {"error": "The AI service did not answer. Check the model, address and key in the "
+                          "Ask settings, then try again. The gateway log has the details."},
+                status_code=502,
+            )
+        return JSONResponse(
+            {"error": "The question could not be answered. The gateway log has the details."},
+            status_code=500,
+        )
     finally:
         for _staged in staged_paths:
             try:

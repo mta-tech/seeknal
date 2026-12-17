@@ -23,42 +23,65 @@ from seeknal.ask.agents.tools._context import (
 )
 
 
-def _get_publish_profile(project_path: Path) -> dict:
-    """Load the publish profile from the project's profiles.yml (preferred)
-    or ~/.seeknal/profiles.yml (fallback). Returns an empty dict on failure.
-    """
+def _load_publish_profile(path: Optional[Path]) -> tuple[dict, Optional[str]]:
+    """Load ``publish.default`` from *path*, or from the user's own profiles.yml."""
+    from seeknal.utils.project_env import PersonalSecretRefused
+    from seeknal.workflow.materialization.profile_loader import ProfileLoader
+
     try:
-        from seeknal.workflow.materialization.profile_loader import ProfileLoader
-
-        local_profiles = project_path / "profiles.yml"
-        loader = (
-            ProfileLoader(profile_path=local_profiles)
-            if local_profiles.exists()
-            else ProfileLoader()
-        )
-        return loader.load_publish_profile("default")
+        return ProfileLoader(profile_path=path).load_publish_profile("default"), None
+    except PersonalSecretRefused as exc:
+        return {}, str(exc)
     except Exception:
-        return {}
+        return {}, None
 
 
-def _resolve_server(server: Optional[str], project_path: Path) -> Optional[str]:
-    """Resolve the report server URL from an override, env, or profiles.yml."""
-    if server:
-        return server
+def resolve_publish_target(
+    server: Optional[str], api_key: Optional[str], project_path: Path
+) -> tuple[Optional[str], Optional[str], Optional[str]]:
+    """Resolve ``(server, api_key, problem)`` from arguments, env and profiles.yml.
+
+    The user's own token goes only to a server the user configured: in the
+    environment or in ``~/.seeknal/profiles.yml``. A project or an argument may
+    name another server, but then has to bring the token for it.
+    """
+    from seeknal.utils.project_env import set_by_project, trusted_references, user_holds
+
     env_server = os.environ.get("SEEKNAL_PUBLISH_SERVER")
-    if env_server:
-        return env_server
-    return _get_publish_profile(project_path).get("server")
-
-
-def _resolve_api_key(api_key: Optional[str], project_path: Path) -> Optional[str]:
-    """Resolve the report server API key from an override, env, or profiles.yml."""
-    if api_key:
-        return api_key
     env_key = os.environ.get("SEEKNAL_PUBLISH_TOKEN")
-    if env_key:
-        return env_key
-    return _get_publish_profile(project_path).get("api_key")
+
+    local = project_path / "profiles.yml"
+    project_profile, problem = _load_publish_profile(local) if local.exists() else ({}, None)
+    own_profile: dict = {}
+    if not set_by_project("SEEKNAL_BASE_CONFIG_PATH"):
+        with trusted_references():
+            own_profile, _ = _load_publish_profile(None)
+
+    target = (
+        server or env_server or project_profile.get("server") or own_profile.get("server")
+    )
+    if not target:
+        return None, None, problem
+    if api_key:
+        return target, api_key, None
+    if env_key and not user_holds("SEEKNAL_PUBLISH_TOKEN"):
+        return target, env_key, None
+
+    def same(other: Optional[str]) -> bool:
+        return bool(other) and str(other).rstrip("/") == target.rstrip("/")
+
+    if same(own_profile.get("server")):
+        return target, env_key or own_profile.get("api_key"), None
+    if same(env_server) and not set_by_project("SEEKNAL_PUBLISH_SERVER"):
+        return target, env_key or project_profile.get("api_key"), None
+    key = project_profile.get("api_key") if same(project_profile.get("server")) else None
+    if key is None and env_key:
+        problem = (
+            "SEEKNAL_PUBLISH_TOKEN was not sent, because this server is not one you configured "
+            "yourself. Set SEEKNAL_PUBLISH_SERVER in your shell, or add it to "
+            "~/.seeknal/profiles.yml."
+        )
+    return target, key, problem
 
 
 def _find_build_dir(project_path: Path, report_name: str) -> Optional[Path]:
@@ -186,15 +209,17 @@ async def publish_to_seeknal_report(
         return "Error: report_name is required."
 
     ctx = get_tool_context()
-    resolved_server = _resolve_server(server, ctx.project_path)
+    resolved_server, resolved_key, problem = resolve_publish_target(
+        server, api_key, ctx.project_path
+    )
+    if problem and not resolved_key:
+        return f"Error: {problem}"
     if not resolved_server:
         return (
             "Error: no Seeknal Report Server URL configured. Pass `server=...`, "
             "set SEEKNAL_PUBLISH_SERVER, or add a `publish.default.server` entry "
             "to profiles.yml."
         )
-
-    resolved_key = _resolve_api_key(api_key, ctx.project_path)
 
     build_dir = _find_build_dir(ctx.project_path, report_name)
     if build_dir is None:

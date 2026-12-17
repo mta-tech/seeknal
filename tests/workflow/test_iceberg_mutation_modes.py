@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import subprocess
+import sys
 from datetime import date
+from pathlib import Path
 from unittest.mock import patch
 
 import duckdb
@@ -453,3 +456,130 @@ def test_target_record_projection_order_matches_binding(connection, catalog):
     )
     assert result.row_count == 1
     assert result.skipped_by_condition == 0
+
+
+def test_composite_upsert_changes_only_its_own_keys(connection, catalog):
+    """The combinations (1, sg) and (2, id) share their values with the batch, but are not in it."""
+    day = date(2026, 9, 13)
+    create_table(
+        catalog,
+        [
+            {"id": 1, "region": "id", "value": "old", "business_date": day},
+            {"id": 1, "region": "sg", "value": None, "business_date": day},
+            {"id": 2, "region": "id", "value": "keep", "business_date": day},
+            {"id": 2, "region": "sg", "value": "same", "business_date": day},
+            {"id": 9, "region": "my", "value": "far", "business_date": day},
+        ],
+        ("region",),
+    )
+
+    result = run_write(
+        connection,
+        catalog,
+        arrow(
+            [
+                {"id": 1, "region": "id", "value": "new", "business_date": day},
+                {"id": 2, "region": "sg", "value": "same", "business_date": day},
+                {"id": 3, "region": "id", "value": "added", "business_date": day},
+            ]
+        ),
+        "upsert",
+        unique_keys=["id", "region"],
+    )
+
+    assert (result.inserted_row_count, result.updated_row_count) == (1, 1)
+    assert {(r["id"], r["region"]): r["value"] for r in rows(catalog)} == {
+        (1, "id"): "new",
+        (1, "sg"): None,
+        (2, "id"): "keep",
+        (2, "sg"): "same",
+        (3, "id"): "added",
+        (9, "my"): "far",
+    }
+
+
+def test_composite_upsert_ignores_duplicates_of_other_keys(connection, catalog):
+    day = date(2026, 9, 13)
+    twice = {"id": 1, "region": "sg", "value": "twice", "business_date": day}
+    create_table(catalog, [twice, twice, {**twice, "id": 2, "region": "id", "value": "old"}])
+
+    result = run_write(
+        connection,
+        catalog,
+        arrow([{**twice, "region": "id", "value": "a"}, {**twice, "id": 2, "value": "b"}]),
+        "upsert",
+        unique_keys=["id", "region"],
+    )
+
+    assert result.inserted_row_count == 2
+    assert len(rows(catalog)) == 5
+
+
+def test_composite_upsert_of_many_rows_does_not_crash_python(tmp_path):
+    """In its own process: the failure was a crash of the interpreter, not an exception."""
+    script = """
+import sys, duckdb
+import subprocess
+import sys
+from datetime import date
+from pathlib import Path
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from tests.workflow import test_iceberg_mutation_modes as t
+from pyiceberg.catalog.sql import SqlCatalog
+day = date(2026, 9, 13)
+def batch(start, stop, value):
+    return t.arrow([
+        {"id": i, "region": "id", "value": value, "business_date": day} for i in range(start, stop)
+    ])
+where = Path(sys.argv[2])
+catalog = SqlCatalog("test", uri=f"sqlite:///{where / 'c.db'}", warehouse=f"file://{where / 'w'}")
+t.create_table(catalog, batch(0, 4000, "old").to_pylist())
+result = t.run_write(
+    duckdb.connect(), catalog, batch(1000, 6000, "new"), "upsert", unique_keys=["id", "region"]
+)
+values = [r["value"] for r in t.rows(catalog)]
+print(result.inserted_row_count, result.updated_row_count, len(values), values.count("new"))
+"""
+    root = Path(__file__).parents[2]
+    done = subprocess.run(
+        [sys.executable, "-c", script, str(root), str(tmp_path)],
+        capture_output=True, text=True, timeout=300,
+    )
+
+    assert done.returncode == 0, done.stderr[-2000:]
+    assert done.stdout.split() == ["2000", "3000", "6000", "5000"]
+
+
+@pytest.mark.parametrize("keys", [["id", "rate"], ["rate"]])
+def test_upsert_with_a_floating_point_key_of_zero_keeps_every_row(connection, catalog, keys):
+    """PyArrow can skip a file that holds only 0.0 when it looks for two or more values."""
+
+    def batch(*values):
+        return pa.table(dict(zip(("id", "rate", "value"), (list(v) for v in zip(*values)))))
+
+    catalog.create_namespace("analytics")
+    table = catalog.create_table(("analytics", "target"), schema=batch(("A", 0.0, "x")).schema)
+    for row in [("A", 0.0, "zero"), ("A", 0.5, "half"), ("A", 1.5, "far")]:
+        table.append(batch(row))
+
+    result = run_write(
+        connection,
+        catalog,
+        batch(("A", 0.5, "new"), ("A", 0.25, "added")),
+        "upsert",
+        unique_keys=keys,
+    )
+    assert (result.inserted_row_count, result.updated_row_count) == (1, 1)
+
+    run_write(
+        connection,
+        catalog,
+        batch(("A", -0.0, "changed"), ("A", 0.75, "more")),
+        "upsert",
+        unique_keys=keys,
+    )
+    found = catalog.load_table(("analytics", "target")).scan().to_arrow().to_pylist()
+    assert sorted((r["rate"], r["value"]) for r in found) == [
+        (0.0, "changed"), (0.25, "added"), (0.5, "new"), (0.75, "more"), (1.5, "far"),
+    ]

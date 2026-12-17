@@ -34,6 +34,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 from enum import Enum
 
+from seeknal.utils.project_env import check_project_reference
 from seeknal.validation import validate_file_path
 
 
@@ -206,6 +207,10 @@ class CatalogConfig:
             def replace_env_var(match):
                 var_name = match.group(1)
                 default_value = match.group(2)
+                try:
+                    check_project_reference(var_name)
+                except ValueError as exc:
+                    raise ConfigurationError(str(exc)) from None
                 env_value = os.environ.get(var_name)
                 if env_value:
                     return env_value

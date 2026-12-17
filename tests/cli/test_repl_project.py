@@ -510,3 +510,67 @@ def test_tables_empty_shows_help(mock_duckdb):
 
     printed = " ".join(str(c) for c in mock_print.call_args_list)
     assert "No databases connected" in printed
+
+
+def test_empty_connections_section_is_no_problem(tmp_path, mock_duckdb, recwarn):
+    """A profile with "connections:" and nothing below it holds None, not a dict."""
+    from seeknal.cli.repl import REPL
+
+    with patch(
+        "seeknal.workflow.materialization.profile_loader.ProfileLoader._load_profile_data",
+        return_value={"connections": None},
+    ):
+        REPL(project_path=tmp_path)
+
+    assert not [w for w in recwarn if "PostgreSQL" in str(w.message)]
+
+
+def test_failed_connection_is_named_without_its_secrets(tmp_path, mock_duckdb):
+    """The user learns which connection is missing; the error text may hold the password."""
+    from seeknal.cli.repl import REPL
+
+    profile = {
+        "connections": {
+            "bad_pg": {"type": "postgresql", "host": "h", "user": "u", "password": "s3cret-pw"}
+        }
+    }
+
+    def refuse(sql, *args, **kwargs):
+        if "TYPE POSTGRES" in sql.upper():
+            raise RuntimeError(f"could not connect: {sql}")
+        return MagicMock()
+
+    mock_duckdb.execute.side_effect = refuse
+    with (
+        patch(
+            "seeknal.workflow.materialization.profile_loader.ProfileLoader._load_profile_data",
+            return_value=profile,
+        ),
+        pytest.warns(UserWarning, match="'bad_pg' is not available") as caught,
+    ):
+        REPL(project_path=tmp_path)
+
+    assert not any("s3cret-pw" in str(w.message) for w in caught)
+
+
+def test_empty_connection_does_not_stop_the_next_one(tmp_path, mock_duckdb):
+    from seeknal.cli.repl import REPL
+
+    profile = {"connections": {"empty": None, "pg": {"type": "postgresql", "host": "h"}}}
+    with patch(
+        "seeknal.workflow.materialization.profile_loader.ProfileLoader._load_profile_data",
+        return_value=profile,
+    ):
+        repl = REPL(project_path=tmp_path)
+
+    assert "pg" in repl.attached
+
+
+def test_refused_personal_secret_gives_the_right_advice(recwarn):
+    from seeknal.cli.repl import _warn_not_connected
+    from seeknal.utils.project_env import PersonalSecretRefused
+
+    _warn_not_connected("pg", PersonalSecretRefused("Use a separate variable"))
+
+    assert "Use a separate variable" in str(recwarn[0].message)
+    assert "Check its host" not in str(recwarn[0].message)

@@ -5,7 +5,44 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [2.15.1] - Unreleased
+## [2.15.2]
+
+Security fix release. See the [2.15.2 release notes](docs/releases/2.15.2.md).
+
+### Security
+- This release protects the Atlas login and AI provider keys when a project is opened. Database and cloud storage logins are only partly protected, and several commands run code from the project. Only use Seeknal with projects you trust.
+- Settings in a project's `.env` and `profiles.yml` are no longer trusted with the user's own credentials. Atlas addresses and tokens, proxy and certificate settings are read only from the user's environment or saved configuration. AI endpoint addresses are accepted from a project only together with the project's own key.
+- Names, paths and connection settings taken from project files are quoted before they are used in SQL.
+- In `seeknal dry-run` previews of YAML transforms, `seeknal query` and `seeknal audit`, SQL from a project runs without network access and must be a single query. It should use declared inputs and node outputs: opening other files directly is refused, and so is SQL that contains `COPY ... TO`. These commands no longer use a `.tmp` folder for queries that do not fit in memory. This reduces the risk but is not complete protection.
+- A `custom_sql` audit must be a single query, also in `seeknal run`.
+- Expected SQL in `seeknal ask test` that runs directly on PostgreSQL must be a single statement.
+- `seeknal source sync`, `seeknal source connect` and the results of `seeknal ask test` cannot be written to a place outside the project, for example through a link or a source namespace.
+- `seeknal dry-run` does not send a saved connection's password to a host or port that the source file sets.
+- `seeknal repl`, `seeknal ask` and `seeknal dry-run` send the user's `PGPASSWORD` only to `localhost` or the user's own `PGHOST`, and a token made with the user's `KEYCLOAK_CLIENT_SECRET` only to the user's own `LAKEKEEPER_URI` (or `LAKEKEEPER_URL`). To use another server, set its address in your own shell. Values that the project's own `.env` defines still work, and `seeknal run` is unchanged here.
+- A project's `.env` can no longer set `PGHOSTADDR`, `PGSERVICE`, `PGSERVICEFILE`, `PGSYSCONFDIR` or `PGPASSFILE`, and project files cannot refer to the user's `PGPASSWORD` or `KEYCLOAK_CLIENT_SECRET`.
+- A project's connection profiles cannot use the user's `*_API_KEY` variables and similar personal secrets. A key that the project's own `.env` defines still works.
+- `seeknal run --env` and `seeknal env apply` make the same Atlas access check as `seeknal run`.
+- `SEEKNAL_PUBLISH_TOKEN` is sent only to a report server configured in the user's environment or `~/.seeknal/profiles.yml`, and `PROOF_API_KEY` only to the configured Proof server.
+- Error reports no longer show the values of variables, which could include keys and passwords. The gateway's `/ask` and `seeknal repl` no longer show connection details when something fails.
+
+### Changed
+- `seeknal audit` checks the results of the last run, says so when a step has no result or no audit rules exist, and fails for an unknown step or a rule that is not valid. Failures of rules with `severity: warn` are shown but no longer make it fail.
+- `seeknal consolidate` exits with code 1 if an entity could not be consolidated. It names feature groups without a result, whose columns are left out. `--prune` is no longer needed.
+- `seeknal run`, `plan`, `env plan` and `consolidate` name project files that cannot be read and inputs that no step provides.
+
+### Fixed
+- Iceberg `upsert` with two or more unique keys no longer crashes from about 1,000 rows, and `upsert` with a floating-point key no longer misses rows whose key is `0.0`. An upsert on several or floating-point keys stops before the commit if the row count would be wrong.
+- `seeknal audit` found no results after a normal run and could not read other steps in `custom_sql`, and `seeknal consolidate` always failed.
+- `seeknal apply` updates the manifest with the same Seeknal that runs it, not another one on the `PATH`.
+- `seeknal dry-run` no longer suggests `apply` after a failed preview.
+- `seeknal repl` starts when `connections:` in `profiles.yml` is empty, and says which connections failed.
+- `seeknal ask` explains a missing key or package in one line, and `/exit` and `/quit` end a chat.
+- The gateway's `/ask` answers with a JSON error when the AI service fails. Its chat page closes every tool card and shows an answer only once.
+- The charts in `seeknal dq` reports load again.
+- A link that leads back to itself gives a clear message.
+- Advanced Iceberg write modes work with DuckDB 2.0, which removed `arrow()` and `fetch_arrow_table()` from connections. Seeknal supports DuckDB 1.4 and 2.0.
+
+## [2.15.1] - 2026-12-16
 
 Security fix release. See the [2.15.1 release notes](docs/releases/2.15.1.md).
 

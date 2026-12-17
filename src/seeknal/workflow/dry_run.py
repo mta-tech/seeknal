@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 from seeknal.ui.output import echo_success as _echo_success, echo_error as _echo_error, echo_warning as _echo_warning, echo_info as _echo_info
 from seeknal.workflow.validators import validate_yaml_syntax, validate_schema, validate_dependencies
 from seeknal.workflow.executor import execute_preview
+from seeknal.utils.sql_names import quote_identifier, quote_literal, quote_relation
 
 # Default options
 DEFAULT_LIMIT = 10
@@ -317,7 +318,7 @@ def _load_file_source(source_type: str, table: str, params: dict, project_path: 
         _echo_warning(f"Source file not found: {table_path}")
         return None
 
-    abs_path = str(table_path.resolve())
+    path_sql = quote_literal(table_path.resolve())
     con = duckdb.connect()
 
     try:
@@ -325,26 +326,26 @@ def _load_file_source(source_type: str, table: str, params: dict, project_path: 
             delimiter = params.get("delimiter", "")
             if delimiter:
                 result = con.execute(
-                    f"SELECT * FROM read_csv('{abs_path}', delim='{delimiter}')"
+                    f"SELECT * FROM read_csv({path_sql}, delim={quote_literal(delimiter)})"
                 )
             else:
-                result = con.execute(f"SELECT * FROM read_csv_auto('{abs_path}')")
+                result = con.execute(f"SELECT * FROM read_csv_auto({path_sql})")
 
         elif source_type == "parquet":
-            result = con.execute(f"SELECT * FROM read_parquet('{abs_path}')")
+            result = con.execute(f"SELECT * FROM read_parquet({path_sql})")
 
         elif source_type in ("json", "jsonl"):
             json_format = params.get("format", "auto")
             if source_type == "jsonl" or json_format == "newline":
                 result = con.execute(
-                    f"SELECT * FROM read_json_auto('{abs_path}', format='newline_delimited')"
+                    f"SELECT * FROM read_json_auto({path_sql}, format='newline_delimited')"
                 )
             elif json_format == "array":
                 result = con.execute(
-                    f"SELECT * FROM read_json_auto('{abs_path}', format='array')"
+                    f"SELECT * FROM read_json_auto({path_sql}, format='array')"
                 )
             else:
-                result = con.execute(f"SELECT * FROM read_json_auto('{abs_path}')")
+                result = con.execute(f"SELECT * FROM read_json_auto({path_sql})")
 
         elif source_type == "excel":
             try:
@@ -353,17 +354,17 @@ def _load_file_source(source_type: str, table: str, params: dict, project_path: 
                 con.execute("INSTALL spatial; LOAD spatial;")
             sheet_name = params.get("sheet_name", "")
             if sheet_name:
-                result = con.execute(f"SELECT * FROM st_read('{abs_path}', layer='{sheet_name}')")
+                result = con.execute(f"SELECT * FROM st_read({path_sql}, layer={quote_literal(sheet_name)})")
             else:
-                result = con.execute(f"SELECT * FROM st_read('{abs_path}')")
+                result = con.execute(f"SELECT * FROM st_read({path_sql})")
 
         elif source_type == "hive":
             # Hive: detect file type from extension
             ext = table_path.suffix.lower()
             if ext in (".parquet", ".pq"):
-                result = con.execute(f"SELECT * FROM read_parquet('{abs_path}')")
+                result = con.execute(f"SELECT * FROM read_parquet({path_sql})")
             elif ext == ".csv":
-                result = con.execute(f"SELECT * FROM read_csv_auto('{abs_path}')")
+                result = con.execute(f"SELECT * FROM read_csv_auto({path_sql})")
             else:
                 _echo_warning(f"Cannot detect file format for hive source: {ext}")
                 con.close()
@@ -402,9 +403,11 @@ def _load_sqlite_source(table: str, params: dict, project_path: Path):
     con = duckdb.connect()
     try:
         con.execute("INSTALL sqlite; LOAD sqlite;")
-        con.execute(f"ATTACH '{resolved_path}' AS sqlite_db (TYPE sqlite)")
+        con.execute(f"ATTACH {quote_literal(resolved_path)} AS sqlite_db (TYPE sqlite)")
         schema = params.get("schema", "main")
-        full_table = f"sqlite_db.{schema}.{query_table}" if schema != "main" else f"sqlite_db.{query_table}"
+        full_table = f"sqlite_db.{quote_relation(query_table)}"
+        if schema != "main":
+            full_table = f"sqlite_db.{quote_identifier(schema)}.{quote_relation(query_table)}"
         df = con.execute(f"SELECT * FROM {full_table}").df()
         con.close()
         return df
@@ -428,6 +431,14 @@ def _load_postgresql_source(table: str, params: dict, project_path: Path):
             from seeknal.workflow.materialization.profile_loader import ProfileLoader  # ty: ignore[unresolved-import]
             loader = ProfileLoader()
             profile = loader.load_connection_profile(connection_name)
+            # The saved password belongs to the saved server, not to one this file names.
+            moved = [k for k in ("host", "port") if k in params and params[k] != profile.get(k)]
+            if moved and profile.get("password") and not params.get("password"):
+                _echo_warning(
+                    f"PostgreSQL: '{connection_name}' is saved for another server, and this file "
+                    f"changes its {' and '.join(moved)} - skipping preview"
+                )
+                return None
             # Profile as base, inline params override
             for key, val in conn_params.items():
                 profile[key] = val
@@ -449,12 +460,13 @@ def _load_postgresql_source(table: str, params: dict, project_path: Path):
         attach_postgres,
         libpq_quote,
         mask_password,
+        needs_empty_password,
     )
 
-    dsn = f"host={libpq_quote(str(host))} port={port} dbname={libpq_quote(str(database))}"
+    dsn = f"host={libpq_quote(str(host))} port={libpq_quote(str(port))} dbname={libpq_quote(str(database))}"
     if user:
         dsn += f" user={libpq_quote(str(user))}"
-    if password:
+    if password or needs_empty_password(str(host), password):
         dsn += f" password={libpq_quote(str(password))}"
     dsn += " connect_timeout=5"
 
@@ -464,9 +476,9 @@ def _load_postgresql_source(table: str, params: dict, project_path: Path):
         attach_postgres(con, dsn, "pg_db", read_only=True)
 
         if query:
-            df = con.execute(f"SELECT * FROM postgres_query('pg_db', '{query}')").df()
+            df = con.execute(f"SELECT * FROM postgres_query('pg_db', {quote_literal(query)})").df()
         elif table:
-            df = con.execute(f"SELECT * FROM pg_db.{table}").df()
+            df = con.execute(f"SELECT * FROM pg_db.{quote_relation(table)}").df()
         else:
             con.close()
             _echo_warning("PostgreSQL: no table or query specified")
@@ -552,7 +564,11 @@ def _load_iceberg_source(table: str, params: dict):
     import duckdb
     import os
 
-    from seeknal.utils.lakekeeper import lakekeeper_uri_from_env
+    from seeknal.utils.lakekeeper import (
+        TOKEN_WITHHELD,
+        lakekeeper_uri_from_env,
+        may_receive_token,
+    )
 
     catalog_uri = params.get("catalog_uri", lakekeeper_uri_from_env())
     warehouse = params.get("warehouse", os.environ.get("LAKEKEEPER_WAREHOUSE", ""))
@@ -575,19 +591,23 @@ def _load_iceberg_source(table: str, params: dict):
 
         if s3_endpoint:
             endpoint = s3_endpoint.replace("https://", "").replace("http://", "")
-            con.execute(f"SET s3_endpoint = '{endpoint}'")
+            con.execute(f"SET s3_endpoint = {quote_literal(endpoint)}")
             con.execute("SET s3_url_style = 'path'")
             if s3_endpoint.startswith("http://"):
                 con.execute("SET s3_use_ssl = false")
         if s3_region:
-            con.execute(f"SET s3_region = '{s3_region}'")
+            con.execute(f"SET s3_region = {quote_literal(s3_region)}")
         if s3_key:
-            con.execute(f"SET s3_access_key_id = '{s3_key}'")
+            con.execute(f"SET s3_access_key_id = {quote_literal(s3_key)}")
         if s3_secret:
-            con.execute(f"SET s3_secret_access_key = '{s3_secret}'")
+            con.execute(f"SET s3_secret_access_key = {quote_literal(s3_secret)}")
 
         # Get OAuth2 token if Keycloak credentials are available
-        bearer_token = _get_iceberg_token()
+        bearer_token = None
+        if may_receive_token(catalog_uri):
+            bearer_token = _get_iceberg_token()
+        else:
+            _echo_warning(TOKEN_WITHHELD)
 
         # Build catalog endpoint URL (add /catalog if not present)
         catalog_url = catalog_uri.rstrip("/")
@@ -596,35 +616,30 @@ def _load_iceberg_source(table: str, params: dict):
 
         # ATTACH catalog with auth (OAuth2 token or none)
         if bearer_token:
-            auth_opts = f"AUTHORIZATION_TYPE 'oauth2', TOKEN '{bearer_token}'"
+            auth_opts = f"AUTHORIZATION_TYPE 'oauth2', TOKEN {quote_literal(bearer_token)}"
         else:
             auth_opts = "AUTHORIZATION_TYPE 'none'"
 
         attach_name = warehouse if warehouse else "iceberg_cat"
         attach_sql = (
-            f"ATTACH '{warehouse}' AS iceberg_cat ("
-            f"TYPE ICEBERG, ENDPOINT '{catalog_url}', {auth_opts})"
+            f"ATTACH {quote_literal(warehouse)} AS iceberg_cat ("
+            f"TYPE ICEBERG, ENDPOINT {quote_literal(catalog_url)}, {auth_opts})"
         ) if warehouse else (
             f"ATTACH '' AS iceberg_cat ("
-            f"TYPE ICEBERG, ENDPOINT '{catalog_url}', {auth_opts})"
+            f"TYPE ICEBERG, ENDPOINT {quote_literal(catalog_url)}, {auth_opts})"
         )
 
         con.execute(attach_sql)
 
         # Normalize table name: if 3-part (catalog.namespace.table), strip
         # the catalog prefix since we've attached our own catalog alias.
-        # Quote identifiers that contain hyphens for DuckDB compatibility.
-        import re as _re
-        def _qi(n):
-            return n if _re.match(r'^[A-Za-z_][A-Za-z0-9_]*$', n) else f'"{n}"'
-
         parts = table.split(".")
         if len(parts) == 3:
-            query_table = f"iceberg_cat.{_qi(parts[1])}.{_qi(parts[2])}"
+            query_table = f"iceberg_cat.{quote_identifier(parts[1])}.{quote_identifier(parts[2])}"
         elif len(parts) == 2:
-            query_table = f"iceberg_cat.{_qi(parts[0])}.{_qi(parts[1])}"
+            query_table = f"iceberg_cat.{quote_identifier(parts[0])}.{quote_identifier(parts[1])}"
         else:
-            query_table = f"iceberg_cat.{_qi(table)}"
+            query_table = f"iceberg_cat.{quote_identifier(table)}"
 
         df = con.execute(f"SELECT * FROM {query_table}").df()
         con.close()
@@ -843,7 +858,12 @@ def dry_run_yaml(file_path: Path, file_path_str: str, limit: int, timeout: int, 
         try:
             result = execute_preview(yaml_data, file_path, limit, timeout)
 
-            if result:
+            if result and result.get("failed"):
+                _echo_warning("Preview failed (see above). Correct the file, then run this check again")
+            elif result and (result.get("schema_only") or result.get("preview_available") is False):
+                _echo_warning("No data to preview (see above)")
+                _echo_info(f"Run 'seeknal apply {file_path_str}' to apply")
+            elif result:
                 _echo_success(f"Preview completed in {result.get('duration', 0):.1f}s")
                 _echo_info(f"Run 'seeknal apply {file_path_str}' to apply")
             else:

@@ -1,5 +1,5 @@
 ---
-summary: Run data quality audits on cached node outputs
+summary: Run data quality audits on the results of the last run
 read_when: You want to verify data quality without re-running the pipeline
 related:
   - validate-features
@@ -9,9 +9,9 @@ related:
 
 # seeknal audit
 
-Run data quality audits on cached node outputs from the last pipeline execution.
-Audits are defined in node YAML configurations and executed against the cached
-parquet files in the target directory.
+Run data quality audits on the results of the last pipeline execution.
+Audits are defined in node YAML configurations and executed against the result
+files in the target directory.
 
 ## Synopsis
 
@@ -22,7 +22,7 @@ seeknal audit [OPTIONS] [NODE]
 ## Description
 
 The `audit` command executes audit rules defined in your YAML node configurations
-against the cached outputs from the last `seeknal run` execution. This allows you
+against the results that the last `seeknal run` saved. This allows you
 to verify data quality without re-executing the entire pipeline.
 
 Audits are defined using the `audits:` key in your node YAML files and can include
@@ -65,7 +65,7 @@ name: clean_data
 description: Clean and validate user data
 audits:
   - type: row_count
-    min_count: 100
+    min: 100
   - type: not_null
     columns: [user_id, email]
   - type: unique
@@ -76,8 +76,8 @@ audits:
 
 | Code | Description |
 |------|-------------|
-| 0 | All audits passed |
-| 1 | One or more audits failed |
+| 0 | No audit failed. Failures of rules with `severity: warn` are only shown |
+| 1 | An audit failed, a rule is not valid, a step with audit rules has no result, or the step does not exist |
 
 ## See Also
 

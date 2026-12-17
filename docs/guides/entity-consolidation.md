@@ -120,9 +120,6 @@ Displays the full catalog: join keys, per-FG features, row counts, schemas, and 
 ```bash
 # Consolidate all entities
 seeknal consolidate
-
-# Re-consolidate and prune stale FG columns
-seeknal consolidate --prune
 ```
 
 Use `seeknal consolidate` after running individual nodes with `seeknal run --nodes feature_group.X`.

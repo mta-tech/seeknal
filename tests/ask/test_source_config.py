@@ -154,9 +154,9 @@ class _ContextSyncRepl:
                 ("customer_id", "INTEGER"),
                 ("name", "VARCHAR"),
             ]
-        if "select * from wh.analytics.orders" in normalized:
+        if 'select * from "wh"."analytics"."orders"' in normalized:
             return ["order_id", "customer_id", "amount"], [(1, 10, 42.5)]
-        if "select * from wh.analytics.customers" in normalized:
+        if 'select * from "wh"."analytics"."customers"' in normalized:
             return ["customer_id", "name"], [(10, "Ada")]
         if "_seek_profile" in normalized:
             return ["scanned_rows", "null_count", "distinct_count"], [(10, 0, 3)]

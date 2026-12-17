@@ -24,6 +24,7 @@ from seeknal.sources.config import (
     write_source_context,
 )
 from seeknal.utils.encryption import encrypt_value, is_encryption_configured
+from seeknal.utils.sql_names import quote_identifier
 
 app = typer.Typer(help="Manage data sources for REPL and Ask")
 
@@ -343,7 +344,7 @@ def test_source(
 
         sql = f"""
             SELECT COUNT(*) AS table_count
-            FROM "{source.namespace}".information_schema.tables
+            FROM {quote_identifier(source.namespace)}.information_schema.tables
             WHERE table_schema NOT IN ('information_schema', 'pg_catalog')
         """
         _columns, rows = repl.execute_oneshot(sql, limit=1)
@@ -438,9 +439,11 @@ def connect_source(
 
     try:
         from seeknal.sources.config import SourceRegistry
+        from seeknal.utils.path_security import refuse_links_out
 
         SourceRegistry.from_agent_config(config, project_path=project_path)
-    except SourceConfigError as exc:
+        refuse_links_out(project_path, config_path)
+    except ValueError as exc:
         typer.echo(f"Invalid source config: {exc}", err=True)
         raise typer.Exit(1) from exc
 

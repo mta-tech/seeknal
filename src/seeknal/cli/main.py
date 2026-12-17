@@ -114,29 +114,26 @@ class SuggestGroup(_typer_core.TyperGroup):
             raise
 
 
-# Load .env file if present (for local development)
-# This makes environment variables available for all CLI commands
-try:
-    from dotenv import load_dotenv  # ty: ignore[unresolved-import]
+# Load .env file if present (for local development). The project is not trusted to
+# redirect the user's credentials; see seeknal.utils.project_env.
+from seeknal.utils.project_env import load_nearest_project_env  # noqa: E402
+from seeknal.utils.sql_names import (  # noqa: E402
+    lock_to_files,
+    quote_identifier,
+    quote_literal,
+    require_plain_path,
+    require_select,
+)
 
-    # Try to find .env in current directory or up to 3 parent directories
-    cwd = Path.cwd()
-    for path in [cwd] + list(cwd.parents)[:3]:
-        env_file = path / ".env"
-        if env_file.exists():
-            load_dotenv(env_file)
-            break
-    else:
-        # Fallback to default behavior (search in current directory only)
-        load_dotenv()
-except ImportError:
-    pass  # python-dotenv not installed, skip
+load_nearest_project_env()
 
 app = typer.Typer(
     name="seeknal",
     help="Feature store management CLI - similar to dbt",
     add_completion=False,
     cls=SuggestGroup,
+    # An error report with the values of variables would show keys and passwords
+    pretty_exceptions_show_locals=False,
 )
 
 
@@ -816,6 +813,15 @@ def _validate_project_exposures_yaml(scan_root: Path) -> None:
                     f"Validation failed for {node_id}: {DATABASE_EXPOSURE_NOT_IMPLEMENTED_MESSAGE}"
                 )
                 raise typer.Exit(1)
+
+
+def _report_graph_problems(dag_builder) -> None:
+    """Name the files that could not be read, and the inputs that no step provides."""
+    errors = dag_builder.get_parse_errors() + dag_builder.validate_dependencies()
+    if errors:
+        _echo_warning(f"Parse warnings: {len(errors)}")
+        for error in errors:
+            typer.echo(f"  - {error}")
 
 
 def _build_manifest_from_dag(dag_builder, project_name: str):
@@ -1698,6 +1704,17 @@ def _source_fqtn(node: Any) -> Optional[str]:
     return table
 
 
+def _governance_gate() -> Any:
+    """Build the gate, or exit when enforcement is on but has no usable address."""
+    from seeknal.integrations.atlas_client import AtlasContractError
+
+    try:
+        return create_governance_gate_from_env()
+    except AtlasContractError as exc:
+        _echo_error(str(exc))
+        raise typer.Exit(1)
+
+
 def _enforce_pre_run(nodes_to_run: set, dag_builder: Any, gate: Any) -> None:
     """Enforce Atlas read access for every source node about to run.
 
@@ -2127,6 +2144,7 @@ def _run_yaml_pipeline(
         raise typer.Exit(1)
 
     _validate_dag_exposures(dag_builder)
+    _report_graph_problems(dag_builder)
 
     node_count = dag_builder.get_node_count()
     edge_count = dag_builder.get_edge_count()
@@ -2383,7 +2401,7 @@ def _run_yaml_pipeline(
     # denial aborts the run. When Atlas is not configured the gate is None and this
     # is a no-op (full backward compatibility, no behavior change). The factory is
     # referenced via the module global so tests can monkeypatch it.
-    _enforce_pre_run(nodes_to_run, dag_builder, create_governance_gate_from_env())
+    _enforce_pre_run(nodes_to_run, dag_builder, _governance_gate())
 
     _echo_info(f"Nodes to run: {len(nodes_to_run)}")
 
@@ -4136,12 +4154,7 @@ def plan(
 
     _validate_dag_exposures(dag_builder)
 
-    # Report parse warnings
-    errors = dag_builder.get_parse_errors()
-    if errors:
-        _echo_warning(f"Parse warnings: {len(errors)}")
-        for error in errors:
-            typer.echo(f"  - {error}")
+    _report_graph_problems(dag_builder)
 
     # Step 2: Convert to Manifest
     manifest = _build_manifest_from_dag(dag_builder, project_path.name)
@@ -5157,38 +5170,37 @@ def audit(
     target_path: str = typer.Option("target", help="Path to target directory"),
 ):
     """
-    Run data quality audits on cached node outputs.
+    Run data quality audits on the results of the last run.
 
     Executes all audit rules defined in node YAML configs against
-    the last execution's cached outputs. No re-execution needed.
+    the results that 'seeknal run' saved. No re-execution needed.
     """
     from pathlib import Path as P
     import duckdb
 
     target = P(target_path)
-    cache_dir = target / "cache"
 
-    if not cache_dir.exists():
-        _echo_error("No cached data found. Run 'seeknal run' first.")
-        raise typer.Exit(code=1)
-
-    # Find cached parquet files
-    parquet_files = list(cache_dir.glob("**/*.parquet"))
+    # Results by view name, "{kind}_{name}"; those of the last run win over the cache
+    parquet_files = {
+        f"{pf.parent.name}_{pf.stem}": pf for pf in (target / "cache").glob("*/*.parquet")
+    }
+    parquet_files.update({pf.stem: pf for pf in (target / "intermediate").glob("*.parquet")})
     if not parquet_files:
-        _echo_error("No cached parquet files found.")
+        _echo_error("No results found. Run 'seeknal run' first.")
         raise typer.Exit(code=1)
 
     conn = duckdb.connect(":memory:")
 
-    # Load all cached files as views
-    for pf in parquet_files:
-        kind = pf.parent.name
-        name = pf.stem
-        view_name = f"{kind}.{name}"
-        if node and view_name != node:
-            continue
+    # Load the results as views
+    loaded = {}  # only what loaded: any file name may be a link to another file
+    for view_name, pf in parquet_files.items():
         try:
-            conn.execute(f"CREATE VIEW \"{view_name}\" AS SELECT * FROM read_parquet('{pf}')")
+            require_plain_path(conn, pf)
+            conn.execute(
+                f"CREATE VIEW {quote_identifier(view_name)} AS "
+                f"SELECT * FROM read_parquet({quote_literal(pf.absolute())})"
+            )
+            loaded[view_name] = pf
         except Exception as e:
             _echo_warning(f"Could not load {view_name}: {e}")
 
@@ -5204,20 +5216,46 @@ def audit(
 
     from seeknal.workflow.audits import parse_audits, AuditRunner
 
+    if node and node not in manifest.nodes:
+        _echo_error(f"No step named '{node}'. Use the full name, for example transform.daily_sales.")
+        raise typer.Exit(code=1)
+
+    # Audit SQL can also read other steps by their full name, such as source.customers
+    for node_obj in manifest.nodes.values():
+        kind, view_name = node_obj.node_type.value, f"{node_obj.node_type.value}_{node_obj.name}"
+        if view_name in loaded:
+            conn.execute(f"CREATE SCHEMA IF NOT EXISTS {quote_identifier(kind)}")
+            conn.execute(
+                f"CREATE VIEW {quote_identifier(kind)}.{quote_identifier(node_obj.name)} AS "
+                f"SELECT * FROM main.{quote_identifier(view_name)}"
+            )
+
+    lock_to_files(conn, list(loaded.values()))
     runner = AuditRunner(conn)
     total_passed = 0
     total_failed = 0
+    total_warned = 0
 
     for node_id, node_obj in manifest.nodes.items():
         if node and node_id != node:
             continue
 
-        audits = parse_audits(node_obj.config)
+        try:
+            audits = parse_audits(node_obj.config)
+        except ValueError as e:
+            _echo_info(f"\nAuditing {node_id}:")
+            _echo_error(f"  {e}")
+            total_failed += 1
+            continue
         if not audits:
             continue
 
-        view_name = f"{node_obj.node_type.value}.{node_obj.name}"
-        _echo_info(f"\nAuditing {view_name}:")
+        _echo_info(f"\nAuditing {node_id}:")
+        view_name = f"{node_obj.node_type.value}_{node_obj.name}"
+        if view_name not in loaded:
+            _echo_error(f"  No result to audit. Run 'seeknal run --nodes {node_id}' first.")
+            total_failed += 1
+            continue
 
         results = runner.run_audits(audits, view_name)
         for r in results:
@@ -5228,11 +5266,18 @@ def audit(
             if r.passed:
                 _echo_success(msg)
                 total_passed += 1
+            elif r.severity == "warn":
+                _echo_warning(msg)
+                total_warned += 1
             else:
                 _echo_error(msg)
                 total_failed += 1
 
-    _echo_info(f"\nAudit Summary: {total_passed} passed, {total_failed} failed")
+    if total_passed + total_failed + total_warned == 0:
+        _echo_info("No audit rules found. Add an 'audits:' list to a step to check its result.")
+        return
+    warned = f", {total_warned} warnings" if total_warned else ""
+    _echo_info(f"\nAudit Summary: {total_passed} passed, {total_failed} failed{warned}")
     if total_failed > 0:
         raise typer.Exit(code=1)
 
@@ -5376,12 +5421,18 @@ def query(
     conn = duckdb.connect(":memory:")
 
     # Register tables from cached parquet files (target/cache/{kind}/{name}.parquet)
+    files: list[P] = []  # only what loaded: any file name may be a link to another file
     target_cache = P(project_path) / "target" / "cache"
     if target_cache.exists():
         for pf in target_cache.glob("**/*.parquet"):
             table_name = pf.stem  # e.g., orders_cleaned
             try:
-                conn.execute(f"CREATE VIEW \"{table_name}\" AS SELECT * FROM read_parquet('{pf}')")
+                require_plain_path(conn, pf)
+                conn.execute(
+                    f"CREATE VIEW {quote_identifier(table_name)} AS "
+                    f"SELECT * FROM read_parquet({quote_literal(pf.absolute())})"
+                )
+                files.append(pf)
             except Exception:
                 pass
 
@@ -5394,13 +5445,18 @@ def query(
             parts = stem.split("_", 1)
             table_name = parts[1] if len(parts) > 1 else stem
             try:
+                require_plain_path(conn, pf)
                 conn.execute(
-                    f"CREATE OR REPLACE VIEW \"{table_name}\" AS SELECT * FROM read_parquet('{pf}')"
+                    f"CREATE OR REPLACE VIEW {quote_identifier(table_name)} AS "
+                    f"SELECT * FROM read_parquet({quote_literal(pf.absolute())})"
                 )
+                files.append(pf)
             except Exception:
                 pass
 
     try:
+        lock_to_files(conn, files)
+        require_select(sql)
         result = conn.execute(sql)
         columns = [desc[0] for desc in result.description]
         rows = result.fetchall()
@@ -5646,6 +5702,7 @@ def env_plan(
     dag_builder = DAGBuilder(project_path=project_path, profile_path=profile_path)
     dag_builder.build()
     _validate_dag_exposures(dag_builder)
+    _report_graph_problems(dag_builder)
 
     # Convert to Manifest using shared helper
     manifest = _build_manifest_from_dag(dag_builder, project_path.name)
@@ -5840,6 +5897,9 @@ def _run_in_environment(
             f"No production outputs for {len(missing_upstream)} upstream node(s) — "
             f"including them in execution."
         )
+
+    # Same access check as a plain `seeknal run`.
+    _enforce_pre_run(nodes_to_execute, manifest, _governance_gate())
 
     _echo_info(f"Executing {len(nodes_to_execute)} node(s) in environment '{env_name}'...")
 
@@ -7090,7 +7150,9 @@ def consolidate(
     project: str = typer.Option(None, "--project", "-p", help="Project name"),
     path: Path = typer.Option(Path("."), "--path", help="Project path"),
     prune: bool = typer.Option(
-        False, "--prune", help="Remove stale FG columns not in current manifest"
+        False,
+        "--prune",
+        help="No longer needed: only feature groups of the project with a result are included",
     ),
 ):
     """Manually trigger entity consolidation.
@@ -7100,7 +7162,6 @@ def consolidate(
 
     Examples:
         seeknal consolidate
-        seeknal consolidate --prune
         seeknal consolidate --path /my/project
     """
     from seeknal.workflow.dag import DAGBuilder, CycleDetectedError, MissingDependencyError
@@ -7110,18 +7171,28 @@ def consolidate(
         project = path.resolve().name
 
     try:
-        builder = DAGBuilder(project_path=path, project_name=project)
-        manifest = builder.build()
-    except (CycleDetectedError, MissingDependencyError) as e:
+        builder = DAGBuilder(project_path=path)
+        builder.build()
+    except (ValueError, CycleDetectedError, MissingDependencyError) as e:
         _echo_error(f"Failed to build DAG: {e}")
         raise typer.Exit(code=1)
+    _report_graph_problems(builder)
+    manifest = _build_manifest_from_dag(builder, project)
 
     target_path = path / "target"
     consolidator = EntityConsolidator(target_path)
     entities = consolidator.discover_feature_groups(manifest.nodes)
 
+    for node_id, node_obj in manifest.nodes.items():
+        result_file = target_path / "intermediate" / f"feature_group_{node_obj.name}.parquet"
+        if node_id.startswith("feature_group.") and not result_file.exists():
+            _echo_warning(
+                f"{node_id} has no result, so its columns are left out. "
+                f"Run 'seeknal run --nodes {node_id}' first."
+            )
+
     if not entities:
-        _echo_info("No feature groups with entities found in the project.")
+        _echo_info("No feature groups with an entity and results found. Run 'seeknal run' first.")
         return
 
     _echo_info(f"Found {len(entities)} entities to consolidate...")
@@ -7141,13 +7212,9 @@ def consolidate(
         except Exception as e:
             _echo_warning(f"  {entity_name}: {e}")
 
-    if prune:
-        _echo_info("Pruning stale FG columns...")
-        # Prune: re-consolidate with only current manifest FGs
-        # (consolidation already only uses discovered FGs, so running again
-        # after FG removal effectively prunes stale columns)
-        _echo_success("Prune completed (stale FG columns removed on re-consolidation)")
-
+    if success_count < len(entities):
+        _echo_error(f"Consolidated {success_count} of {len(entities)} entities")
+        raise typer.Exit(code=1)
     _echo_success(f"Consolidation complete: {success_count}/{len(entities)} entities")
 
 

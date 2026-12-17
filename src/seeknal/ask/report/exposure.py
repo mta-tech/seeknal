@@ -14,6 +14,8 @@ from typing import Any
 
 import yaml
 
+from seeknal.utils.sql_names import quote_literal
+
 
 def save_rendered_markdown(project_path: Path, name: str, content: str) -> Path:
     """Save rendered markdown analysis to target/reported/{slug}/{date}.md.
@@ -255,13 +257,13 @@ def _build_input_context(
         if parquet_path.exists():
             try:
                 con = duckdb.connect(":memory:")
-                pq = str(parquet_path)
+                pq = quote_literal(parquet_path)
                 desc = con.execute(
-                    f"DESCRIBE SELECT * FROM read_parquet('{pq}')"
+                    f"DESCRIBE SELECT * FROM read_parquet({pq})"
                 ).fetchall()
                 columns = ", ".join(row[0] for row in desc)
                 count = con.execute(
-                    f"SELECT COUNT(*) FROM read_parquet('{pq}')"
+                    f"SELECT COUNT(*) FROM read_parquet({pq})"
                 ).fetchone()[0]
                 con.close()
                 context[ref_name] = {"columns": columns, "row_count": count}

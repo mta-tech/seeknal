@@ -76,11 +76,11 @@ def load_project_data(project_path: str):
         intermediate = root / "target" / "intermediate"
         if intermediate.exists():
             for pq in intermediate.rglob("*.parquet"):
-                view_name = pq.stem
                 safe_path = str(pq.resolve()).replace("'", "''")
+                view = pq.stem.replace('"', '""')
                 try:
                     conn.execute(
-                        f'CREATE VIEW "{{view_name}}" AS '
+                        f'CREATE VIEW "{{view}}" AS '
                         f"SELECT * FROM read_parquet('{{safe_path}}')"
                     )
                 except Exception:
@@ -93,9 +93,10 @@ def load_project_data(project_path: str):
             for pq in cache.rglob("*.parquet"):
                 if pq.stem not in registered:
                     safe_path = str(pq.resolve()).replace("'", "''")
+                    view = pq.stem.replace('"', '""')
                     try:
                         conn.execute(
-                            f'CREATE VIEW "{{pq.stem}}" AS '
+                            f'CREATE VIEW "{{view}}" AS '
                             f"SELECT * FROM read_parquet('{{safe_path}}')"
                         )
                     except Exception:
@@ -108,11 +109,11 @@ def load_project_data(project_path: str):
                 if entity_dir.is_dir():
                     features_pq = entity_dir / "features.parquet"
                     if features_pq.exists():
-                        view_name = f"entity_{{entity_dir.name}}"
+                        view = f"entity_{{entity_dir.name}}".replace('"', '""')
                         safe_path = str(features_pq.resolve()).replace("'", "''")
                         try:
                             conn.execute(
-                                f'CREATE VIEW "{{view_name}}" AS '
+                                f'CREATE VIEW "{{view}}" AS '
                                 f"SELECT * FROM read_parquet('{{safe_path}}')"
                             )
                         except Exception:
@@ -393,6 +394,11 @@ def _get_sandbox_env() -> dict[str, str]:
         key_lower = key.lower()
         if any(s in key_lower for s in ("api_key", "secret", "token", "password", "credential")):
             del env[key]
+    # A project's module path would run its code inside the sandbox runner.
+    from seeknal.utils.project_env import set_by_project
+
+    if set_by_project("PYTHONPATH"):
+        env.pop("PYTHONPATH", None)
     return env
 
 

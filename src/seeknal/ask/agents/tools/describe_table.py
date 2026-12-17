@@ -89,11 +89,13 @@ def _find_unique_attached_table(table_name: str, ctx) -> str | None:
 
     matches: list[str] = []
     attached = sorted(getattr(ctx.repl, "attached", set()) or [])
+    from seeknal.utils.sql_names import quote_identifier
+
     for source_name in attached:
         try:
             sql = f"""
                 SELECT table_schema, table_name
-                FROM "{source_name}".information_schema.tables
+                FROM {quote_identifier(source_name)}.information_schema.tables
                 WHERE lower(table_name) = lower('{table_name.replace("'", "''")}')
                   AND table_schema NOT IN ('information_schema', 'pg_catalog')
                 ORDER BY table_schema, table_name

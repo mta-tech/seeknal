@@ -183,6 +183,13 @@ NULL should accept an incoming value. Stackable `@materialize` target
 dictionaries accept these options too; specify `mode="upsert"` there because
 the stackable decorator's omitted mode defaults to append.
 
+## Choosing unique keys
+
+Avoid floating-point columns (`FLOAT`, `DOUBLE`) as unique keys. They work, but
+cannot narrow the search: with only floating-point keys, every upsert reads the
+whole table and rewrites it if a row changed. Use an integer, text, date or
+`DECIMAL` column.
+
 ## Noops, counts, and conflicts
 
 - With `when_not_matched: skip` and `create_table: true`, a missing target is a

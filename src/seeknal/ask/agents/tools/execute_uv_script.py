@@ -65,9 +65,10 @@ def load_project_data(project_path: str):
     if intermediate.exists():
         for pq in intermediate.rglob("*.parquet"):
             safe_path = str(pq.resolve()).replace("'", "''")
+            view = pq.stem.replace('"', '""')
             try:
                 conn.execute(
-                    f'CREATE VIEW "{{pq.stem}}" AS SELECT * FROM read_parquet(\'{{safe_path}}\')'
+                    f'CREATE VIEW "{{view}}" AS SELECT * FROM read_parquet(\'{{safe_path}}\')'
                 )
             except Exception:
                 pass

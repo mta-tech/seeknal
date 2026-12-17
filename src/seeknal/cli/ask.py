@@ -16,6 +16,7 @@ import sys
 import typer
 import typer.core
 import webbrowser
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
@@ -35,14 +36,11 @@ def _load_project_env(project_path: Path) -> None:
 
     Silently no-ops if python-dotenv isn't installed or `.env` doesn't exist.
     """
-    try:
-        from dotenv import load_dotenv
-    except ImportError:
-        return
+    from seeknal.utils.project_env import load_project_env
 
     env_file = project_path / ".env"
     if env_file.exists():
-        load_dotenv(env_file, override=False)
+        load_project_env(env_file)
 
 
 class _AskGroup(typer.core.TyperGroup):
@@ -71,6 +69,18 @@ ask_app = typer.Typer(
     invoke_without_command=True,
     context_settings={"allow_extra_args": True},
 )
+
+
+@contextmanager
+def _readable_setup_errors():
+    """Show a missing key or package or a wrong setting as one line, not as a traceback."""
+    try:
+        yield
+    except (ValueError, ImportError) as e:
+        typer.secho(f"Seeknal Ask cannot start: {e}", fg=typer.colors.RED, err=True)
+        if isinstance(e, ValueError):
+            typer.echo("Keys can also go into the .env file of the project.", err=True)
+        raise typer.Exit(1) from e
 
 
 @ask_app.callback()
@@ -102,6 +112,16 @@ def ask_callback(
         seeknal ask -q "How many?"                     Quiet mode (no steps)
         seeknal ask --web "Compare AOV to benchmarks"  With web search
     """
+    try:
+        import warnings
+
+        from pydantic_ai._warnings import PydanticAIDeprecationWarning
+
+        # Written for developers; the chat would show it between question and answer.
+        warnings.filterwarnings("ignore", category=PydanticAIDeprecationWarning)
+    except ImportError:
+        pass  # the commands themselves say what is missing
+
     if ctx.invoked_subcommand is not None:
         return
 
@@ -144,7 +164,7 @@ def _run_oneshot(
     console.print(f"[text.dim]Question: {question}[/]\n")
 
     # Create agent (always with spinner -- this part is not streaming)
-    with console.status("[spinner.active]Loading agent..."):
+    with console.status("[spinner.active]Loading agent..."), _readable_setup_errors():
         agent, deps, message_history, _cost_info = create_agent(
             project_path,
             provider=provider,
@@ -235,7 +255,7 @@ def chat_command(
     message_history = store.load_messages(session_name)
 
     # Create agent with spinner
-    with console.status("[spinner.active]Loading agent..."):
+    with console.status("[spinner.active]Loading agent..."), _readable_setup_errors():
         agent, deps, _, _cost_info = create_agent(
             project_path,
             provider=provider,
@@ -475,7 +495,7 @@ def _run_report(
     console.print(f"[text.dim]Project: {project_path}[/]")
     console.print(f"[text.dim]Topic: {topic}[/]\n")
 
-    with console.status("[spinner.active]Loading agent..."):
+    with console.status("[spinner.active]Loading agent..."), _readable_setup_errors():
         agent, deps, message_history, _cost_info = create_agent(
             project_path,
             provider=provider,
@@ -587,7 +607,7 @@ def _run_exposure(
     console.print(f"[text.dim]Project: {project_path}[/]")
     console.print(f"[text.dim]Prompt: {prompt[:100]}{'...' if len(prompt) > 100 else ''}[/]\n")
 
-    with console.status("[spinner.active]Loading agent..."):
+    with console.status("[spinner.active]Loading agent..."), _readable_setup_errors():
         agent, deps, message_history, _cost_info = create_agent(
             project_path, provider=provider, model=model,
             environment="exposure",

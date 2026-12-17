@@ -44,6 +44,7 @@ import psycopg2
 from seeknal.ask.agents.tools._context import record_timing_event
 from seeknal.ask.testing import SqlOracleResult
 from seeknal.connections.postgresql import (
+    needs_empty_password,
     parse_postgresql_config,
     parse_postgresql_url,
 )
@@ -104,6 +105,14 @@ def resolve_pg_dsn(
             # Validate format by parsing; we still return the URL string for
             # psycopg2.connect to consume directly.
             _ = parse_postgresql_url(env_value)
+            # Ask the driver which server it will use: options after "?" can change it.
+            from psycopg2.extensions import make_dsn, parse_dsn
+
+            options = parse_dsn(env_value)
+            moved = "hostaddr" in options or "service" in options
+            host = "" if moved else options.get("host", "localhost")
+            if needs_empty_password(host, options.get("password")):
+                return make_dsn(env_value, password="")
             return env_value
 
     connections = profile_data.get("connections") or {}
@@ -118,11 +127,14 @@ def resolve_pg_dsn(
 
         user = quote(pg_config.user, safe="")
         password = quote(pg_config.password, safe="") if pg_config.password else ""
+        sslmode = quote(pg_config.sslmode, safe="")
+        database = quote(pg_config.database, safe="")
         userinfo = f"{user}:{password}" if password else user
         return (
             f"postgresql://{userinfo}@{pg_config.host}:{pg_config.port}/"
-            f"{pg_config.database}?sslmode={pg_config.sslmode}"
+            f"{database}?sslmode={sslmode}"
             f"&connect_timeout={pg_config.connect_timeout}"
+            + ("&password=" if needs_empty_password(pg_config.host, pg_config.password) else "")
         )
 
     env_name = source.dsn_env or f"<dsn_env not set for source '{source.name}'>"
@@ -149,6 +161,18 @@ def strip_namespace(sql: str, namespace: str) -> str:
     # an over-stripped 2-part hit afterwards).
     pattern_3 = re.compile(rf'\b{re.escape(namespace)}\.')
     return pattern_3.sub("", sql)
+
+
+def _has_second_statement(sql: str) -> bool:
+    """True unless *sql* is clearly one statement.
+
+    A second one could end the read-only transaction, or write files on the server.
+    Text values are skipped only in SQL without anything that makes quotes ambiguous.
+    """
+    body = sql.rstrip().rstrip(";")
+    if not re.search(r"""--|/\*|\$|\\|"[^"]*'""", body):
+        body = re.sub(r"'[^']*'", "", body)
+    return ";" in body
 
 
 def execute_via_psycopg2(dsn: str, sql: str) -> SqlOracleResult:
@@ -190,6 +214,12 @@ def execute_via_psycopg2(dsn: str, sql: str) -> SqlOracleResult:
     if first_token not in ("SELECT", "WITH"):
         return SqlOracleResult(
             error="Oracle psycopg2 path is SELECT-only (use SELECT or WITH)."
+        )
+
+    if _has_second_statement(sql):
+        return SqlOracleResult(
+            error="Only one statement is allowed here. If a ';' is part of a text value, "
+            "remove comments and backslashes from this query."
         )
 
     started = time.monotonic()

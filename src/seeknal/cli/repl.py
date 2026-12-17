@@ -16,6 +16,7 @@ from tabulate import tabulate
 
 from seeknal.utils.path_security import is_insecure_path
 from seeknal.db_utils import sanitize_error_message
+from seeknal.utils.sql_names import quote_identifier
 
 
 # SQL operation allowlist for security
@@ -35,6 +36,21 @@ DANGEROUS_SQL_KEYWORDS = [
     'ALTER', 'TRUNCATE', 'GRANT', 'REVOKE', 'EXECUTE',
     'CALL', 'COPY', 'IMPORT', 'EXPORT'
 ]
+
+
+def _warn_not_connected(name: str, error: Exception) -> None:
+    """Say that a connection was skipped. The error text can hold the password, so leave it out."""
+    import warnings
+    from seeknal.utils.project_env import PersonalSecretRefused
+
+    # This one names a variable, never its value
+    reason = str(error) if isinstance(error, PersonalSecretRefused) else (
+        "Check its host, user and password in profiles.yml."
+    )
+    warnings.warn(
+        f"REPL: PostgreSQL connection '{name}' is not available ({type(error).__name__}). {reason}",
+        stacklevel=2,
+    )
 
 
 def validate_sql(sql: str) -> tuple[bool, str]:
@@ -290,7 +306,7 @@ class REPL:
             safe_path = str(parquet_file.resolve()).replace("'", "''")
             try:
                 self.conn.execute(
-                    f"CREATE VIEW \"{view_name}\" AS "
+                    f"CREATE VIEW {quote_identifier(view_name)} AS "
                     f"SELECT * FROM read_parquet('{safe_path}')"
                 )
                 self._registered_parquets += 1
@@ -315,7 +331,7 @@ class REPL:
             safe_path = str(parquet_file.resolve()).replace("'", "''")
             try:
                 self.conn.execute(
-                    f'CREATE OR REPLACE VIEW "{view_name}" AS '
+                    f"CREATE OR REPLACE VIEW {quote_identifier(view_name)} AS "
                     f"SELECT * FROM read_parquet('{safe_path}')"
                 )
                 self._registered_parquets += 1
@@ -351,7 +367,7 @@ class REPL:
                     if alias and alias not in existing:
                         try:
                             self.conn.execute(
-                                f'CREATE VIEW "{alias}" AS SELECT * FROM "{view_name}"'
+                                f"CREATE VIEW {quote_identifier(alias)} AS SELECT * FROM {quote_identifier(view_name)}"
                             )
                             existing.add(alias)
                         except Exception:
@@ -379,7 +395,7 @@ class REPL:
             safe_path = str(parquet_path.resolve()).replace("'", "''")
             try:
                 self.conn.execute(
-                    f'CREATE VIEW "{view_name}" AS '
+                    f"CREATE VIEW {quote_identifier(view_name)} AS "
                     f"SELECT * FROM read_parquet('{safe_path}')"
                 )
                 self._registered_parquets += 1
@@ -404,7 +420,7 @@ class REPL:
 
         loader = ProfileLoader(profile_path=profile_path)
         profile_data = loader._load_profile_data()
-        connections = profile_data.get("connections", {})
+        connections = profile_data.get("connections") or {}
 
         # If the project has an explicit Ask source registry, treat it as the
         # allow-list and namespace authority for connected read-only databases.
@@ -447,16 +463,16 @@ class REPL:
 
                     conn_str = build_attach_string(pg_config)
                     attach_postgres(
-                        self.conn, conn_str, f'"{source.namespace}"', read_only=True
+                        self.conn, conn_str, quote_identifier(source.namespace), read_only=True
                     )
                     self.attached.add(source.namespace)
                     self._registered_pg += 1
-                except Exception:
-                    pass  # Best-effort: skip connections that fail
+                except Exception as e:
+                    _warn_not_connected(source.name, e)
             return
 
         for name, config in connections.items():
-            conn_type = config.get("type", "")
+            conn_type = (config or {}).get("type", "")
             if conn_type not in ("postgresql", "postgres"):
                 continue
 
@@ -464,14 +480,17 @@ class REPL:
                 pg_config = parse_postgresql_config(config)
                 pg_config.connect_timeout = min(pg_config.connect_timeout, 5)
                 conn_str = build_attach_string(pg_config)
-                attach_postgres(self.conn, conn_str, f'"{name}"', read_only=True)
+                attach_postgres(self.conn, conn_str, quote_identifier(name), read_only=True)
                 self.attached.add(name)
                 self._registered_pg += 1
-            except Exception:
-                pass  # Best-effort: skip connections that fail
+            except Exception as e:
+                _warn_not_connected(name, e)
 
     def _register_iceberg_catalogs(self) -> None:
         """Phase 3: Attach Iceberg catalogs via DuckDB Iceberg extension."""
+        import warnings
+
+        from seeknal.utils.lakekeeper import TOKEN_WITHHELD, may_receive_token
         from seeknal.workflow.materialization.profile_loader import ProfileLoader
 
         # Only auto-attach Iceberg catalogs that the PROJECT explicitly declares.
@@ -511,10 +530,13 @@ class REPL:
 
         # Get OAuth2 token if configured
         bearer_token = None
-        try:
-            bearer_token = DuckDBIcebergExtension.get_oauth2_token()
-        except Exception:
-            pass  # No OAuth2 configured, try without
+        if may_receive_token(uri):
+            try:
+                bearer_token = DuckDBIcebergExtension.get_oauth2_token()
+            except Exception:
+                pass  # No OAuth2 configured, try without
+        else:
+            warnings.warn(TOKEN_WITHHELD)
 
         DuckDBIcebergExtension.attach_rest_catalog(
             con=self.conn,
@@ -532,9 +554,10 @@ class REPL:
         When ``ATLAS_API_URL`` is set, count the governed datasets Atlas exposes and —
         if the Lakekeeper catalog env (``LAKEKEEPER_URI``, alias ``LAKEKEEPER_URL``) is
         configured — ATTACH the warehouse so the datasets are queryable in the REPL as
-        ``atlas.<namespace>.<table>`` (mirrors the iceberg-source read path). The
-        governance gate still enforces access on every read. Best-effort: any failure
-        leaves the rest of the REPL catalog intact.
+        ``atlas.<namespace>.<table>`` (mirrors the iceberg-source read path). REPL
+        queries do not pass the governance gate: the warehouse decides what the
+        configured credentials may read. Best-effort: any failure leaves the rest of
+        the REPL catalog intact.
         """
         import os
         import warnings
