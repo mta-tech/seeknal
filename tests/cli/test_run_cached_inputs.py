@@ -1,5 +1,7 @@
 """A step that runs alone reads the stored results of the steps before it."""
 
+import shutil
+
 import duckdb
 import pytest
 from typer.testing import CliRunner
@@ -37,9 +39,15 @@ def project(tmp_path, monkeypatch):
     return tmp_path
 
 
+def read(sql):
+    # A new connection each time: DuckDB 1.4 can mix up the contents of a file that is replaced within one second.
+    with duckdb.connect() as con:
+        return con.execute(sql).fetchall()
+
+
 def totals(project):
     path = project / "target" / "intermediate" / "transform_totals.parquet"
-    return duckdb.sql(f"SELECT customer_id, amount FROM '{path}' ORDER BY 1").fetchall()
+    return read(f"SELECT customer_id, amount FROM '{path}' ORDER BY 1")
 
 
 @pytest.mark.parametrize("table", ["transform.clean", "ref('transform.clean')", "input_0"])
@@ -102,7 +110,9 @@ def feature_project(project):
     (project / "seeknal" / "transforms" / "totals.yml").write_text(
         TOTALS.format(table="feature_group.spend").replace("ref: transform.clean", "ref: feature_group.spend")
     )
-    return project
+    yield project
+    for name in (project.name, f"dev_{project.name}"):
+        shutil.rmtree(f"/tmp/feature_store/{name}", ignore_errors=True)
 
 
 @pytest.mark.parametrize("table", ["source", "transform.clean"])
@@ -160,7 +170,7 @@ def test_an_environment_uses_the_newest_production_result(project):
             result = invoke("env", command, "dev")
             assert result.exit_code == 0, result.output
         path = project / "target" / "environments" / "dev" / "intermediate" / "transform_totals.parquet"
-        return duckdb.sql(f"SELECT amount FROM '{path}'").fetchall()
+        return read(f"SELECT amount FROM '{path}'")
 
     assert invoke("run").exit_code == 0
     assert change_totals(2) == [(30,)]
@@ -180,3 +190,72 @@ def test_an_environment_skips_the_steps_after_a_failed_step(project):
     result = invoke("env", "apply", "dev", "--continue-on-error")
 
     assert "Skipping totals (upstream failed)" in result.output
+
+
+def feature_store(project_name):
+    path = f"/tmp/feature_store/{project_name}/customer/spend/data.parquet"
+    return read(f"SELECT amount FROM '{path}' ORDER BY 1")
+
+
+def test_an_environment_does_not_change_the_production_features(feature_project):
+    assert invoke("run").exit_code == 0
+    step = feature_project / "seeknal" / "feature_groups" / "spend.yml"
+    step.write_text(step.read_text().replace("amount * 1", "amount * 100"))
+
+    for command in ("plan", "apply"):
+        result = invoke("env", command, "dev")
+        assert result.exit_code == 0, result.output
+
+    assert feature_store(feature_project.name) == [(10,), (20,)]
+    assert feature_store(f"dev_{feature_project.name}") == [(1000,), (2000,)]
+
+    promoted = CliRunner().invoke(app, ["env", "promote", "dev"], input="y\n")
+    assert promoted.exit_code == 0, promoted.output
+    assert invoke("run").exit_code == 0
+    assert feature_store(feature_project.name) == [(1000,), (2000,)]
+
+
+def test_an_input_without_rows_gives_the_next_steps_no_rows(feature_project):
+    assert invoke("run").exit_code == 0
+    step = feature_project / "seeknal" / "transforms" / "clean.yml"
+    step.write_text(step.read_text().replace("amount > 0", "amount > 1000"))
+
+    result = invoke("run")
+
+    assert result.exit_code == 0, result.output
+    assert totals(feature_project) == []
+
+
+def test_an_input_written_as_plain_text_is_read(feature_project):
+    step = feature_project / "seeknal" / "feature_groups" / "spend.yml"
+    assert invoke("run").exit_code == 0
+    step.write_text(step.read_text().replace("- ref: transform.clean", "- transform.clean").replace("* 1 ", "* 100 "))
+
+    result = invoke("run", "--nodes", "feature_group.spend")
+
+    assert result.exit_code == 0, result.output
+    assert totals(feature_project) == [("C1", 1000), ("C2", 2000)]
+
+
+def test_steps_after_an_aggregation_read_its_result(feature_project):
+    (feature_project / "seeknal" / "aggregations").mkdir()
+    (feature_project / "seeknal" / "aggregations" / "daily.yml").write_text(
+        "kind: aggregation\nname: daily\nid_col: customer_id\n"
+        "feature_date_col: event_time\napplication_date_col: event_time\n"
+        "features:\n  - name: amount\n    basic: [sum]\ninputs:\n  - ref: transform.clean\n"
+    )
+    (feature_project / "seeknal" / "feature_groups" / "spend.yml").write_text(
+        FEATURE_GROUP.format(table="source")
+        .replace("ref: transform.clean", "ref: aggregation.daily")
+        .replace("amount * 1", "amount_sum")
+    )
+    (feature_project / "seeknal" / "transforms" / "totals.yml").write_text(
+        "kind: transform\nname: totals\ninputs:\n  - ref: aggregation.daily\n"
+        "transform: |\n  SELECT customer_id, amount_sum AS amount FROM aggregation.daily\n"
+    )
+
+    result = invoke("run")
+
+    assert result.exit_code == 0, result.output
+    assert totals(feature_project) == [("C1", 10), ("C2", 20)]
+    assert feature_store(feature_project.name) == [(10,), (20,)]

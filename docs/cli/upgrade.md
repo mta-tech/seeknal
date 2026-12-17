@@ -20,8 +20,10 @@ fix release. See the [2.15.3 release notes](../releases/2.15.3.md), the
 
 No database, catalog, or project-file migration is required.
 
-- **Feature groups.** Run `seeknal run --full` once: a feature group that was
-  changed on its own with an earlier version can still have old features.
+- **Feature groups.** A feature group that was changed on its own with an earlier
+  version can still have old features. Run it once with
+  `seeknal run --nodes feature_group.<name>`. This also runs the steps after it,
+  and an Iceberg target in `append` mode gets those rows again.
 - **Environments.** Run `seeknal env plan` and `seeknal env apply` again before
   you promote an environment that was applied more than once.
 

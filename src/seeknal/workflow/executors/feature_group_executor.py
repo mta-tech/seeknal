@@ -271,6 +271,8 @@ class FeatureGroupExecutor(BaseExecutor):
                 first_input = inputs[0]
                 if isinstance(first_input, dict) and "ref" in first_input:
                     upstream_ref = first_input["ref"]
+                elif isinstance(first_input, str):
+                    upstream_ref = first_input
             elif isinstance(inputs, dict):
                 # Dict format - use the first value
                 first_value = next(iter(inputs.values()), None)
@@ -378,17 +380,23 @@ class FeatureGroupExecutor(BaseExecutor):
             offline_store=OfflineStoreDuckDB(),
         )
 
+        # An environment has its own feature store, so it never changes production.
+        project = self.context.project_name
+        if self.context.env_name:
+            project = f"{self.context.env_name}_{project}"
+
         # Create feature group
         fg = FeatureGroupDuckDB(
             name=self.node.name,
             entity=entity,
             materialization=materialization,
-            project=self.context.project_name,
+            project=project,
             description=config.get("description")
         )
 
-        # Set source data
-        if not source_df.empty:
+        # Set source data. An input with no rows gives an empty result for the next steps;
+        # the feature store itself skips empty writes and keeps its features.
+        if len(source_df.columns) > 0:
             fg.set_dataframe(source_df)
 
             # Apply transform if specified
@@ -477,7 +485,7 @@ class FeatureGroupExecutor(BaseExecutor):
                 "online": materialization.online,
                 "event_time_col": materialization.event_time_col,
                 "version": fg.version,
-                "project": self.context.project_name,
+                "project": project,
             }
         )
 

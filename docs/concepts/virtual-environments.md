@@ -166,6 +166,10 @@ seeknal promote <env_name>
 seeknal env promote <source_env> <target_env>
 ```
 
+Feature groups in an environment write to their own place in the feature store,
+`<environment>_<project>`. After you promote, the next `seeknal run` updates the
+features of production.
+
 ### Management
 
 ```bash

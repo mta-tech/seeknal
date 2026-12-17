@@ -355,6 +355,11 @@ class AggregationExecutor(BaseExecutor):
             intermediate_path = output_path / "result.parquet"
             df.to_parquet(intermediate_path, index=False)
 
+            # Other steps look for their inputs in intermediate/.
+            shared_path = self.context.target_path / "intermediate" / f"{self.node.id.replace('.', '_')}.parquet"
+            shared_path.parent.mkdir(parents=True, exist_ok=True)
+            df.to_parquet(shared_path, index=False)
+
             return final_sql, row_count
 
         except Exception as e:
