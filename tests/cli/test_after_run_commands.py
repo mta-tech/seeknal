@@ -136,6 +136,8 @@ def test_run_and_plan_name_an_input_that_does_not_exist(project):
 
 def test_apply_updates_the_manifest_without_seeknal_on_the_path(project, monkeypatch):
     """Nor may a folder of the project called seeknal/ take the place of the program."""
+    # In /tmp, where CI keeps its test folders, apply writes to ~/.seeknal instead of the project
+    monkeypatch.setattr("seeknal.workflow.apply.warn_if_insecure_path", lambda *_: (False, None))
     monkeypatch.setenv("PATH", "/usr/bin:/bin")
     (project / "seeknal" / "__init__.py").write_text("raise SystemExit('code of the project')\n")
     draft = project / "draft_source_shops.yml"
