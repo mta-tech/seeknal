@@ -226,18 +226,51 @@ def test_an_input_without_rows_gives_the_next_steps_no_rows(feature_project):
     assert totals(feature_project) == []
 
 
-def test_an_input_written_as_plain_text_is_read(feature_project):
+def test_an_input_written_as_plain_text_fails(feature_project):
     step = feature_project / "seeknal" / "feature_groups" / "spend.yml"
-    assert invoke("run").exit_code == 0
-    step.write_text(step.read_text().replace("- ref: transform.clean", "- transform.clean").replace("* 1 ", "* 100 "))
+    step.write_text(step.read_text().replace("- ref: transform.clean", "- transform.clean"))
 
-    result = invoke("run", "--nodes", "feature_group.spend")
+    result = invoke("run")
+
+    assert result.exit_code == 1
+    assert "- ref: transform.clean" in result.output
+
+
+def test_an_input_without_rows_keeps_text_columns(feature_project):
+    (feature_project / "seeknal" / "transforms" / "clean.yml").write_text(
+        "kind: transform\nname: clean\ninputs:\n  - ref: source.orders\n"
+        "transform: |\n  SELECT * FROM source.orders WHERE amount > 1000\n"
+    )
+    step = feature_project / "seeknal" / "feature_groups" / "spend.yml"
+    step.write_text(step.read_text().replace("SELECT customer_id", "SELECT upper(customer_id) AS customer_id"))
+    step = feature_project / "seeknal" / "transforms" / "totals.yml"
+    step.write_text(step.read_text().replace("SELECT customer_id", "SELECT upper(customer_id) AS customer_id"))
+
+    for command in (["run"], ["run", "--nodes", "transform.totals"]):
+        result = invoke(*command)
+        assert result.exit_code == 0, result.output
+        assert totals(feature_project) == []
+
+
+def test_a_feature_group_without_rows_does_not_empty_the_entity(feature_project):
+    (feature_project / "seeknal" / "transforms" / "few.yml").write_text(
+        "kind: transform\nname: few\ninputs:\n  - ref: source.orders\n"
+        "transform: |\n  SELECT * FROM source.orders WHERE amount > 1000\n"
+    )
+    (feature_project / "seeknal" / "feature_groups" / "aaa.yml").write_text(
+        FEATURE_GROUP.format(table="source").replace("name: spend", "name: aaa").replace("transform.clean", "transform.few")
+    )
+
+    result = invoke("run")
 
     assert result.exit_code == 0, result.output
-    assert totals(feature_project) == [("C1", 1000), ("C2", 2000)]
+    path = feature_project / "target" / "feature_store" / "customer" / "features.parquet"
+    assert read(f"SELECT customer_id, spend.amount FROM '{path}' ORDER BY 1") == [("C1", 10), ("C2", 20)]
 
 
-def test_steps_after_an_aggregation_read_its_result(feature_project):
+@pytest.fixture
+def aggregation_project(feature_project):
+    """orders -> clean -> aggregation daily -> feature group spend, and -> totals"""
     (feature_project / "seeknal" / "aggregations").mkdir()
     (feature_project / "seeknal" / "aggregations" / "daily.yml").write_text(
         "kind: aggregation\nname: daily\nid_col: customer_id\n"
@@ -253,9 +286,62 @@ def test_steps_after_an_aggregation_read_its_result(feature_project):
         "kind: transform\nname: totals\ninputs:\n  - ref: aggregation.daily\n"
         "transform: |\n  SELECT customer_id, amount_sum AS amount FROM aggregation.daily\n"
     )
+    return feature_project
 
-    result = invoke("run")
+
+@pytest.mark.parametrize("command", [["run"], ["run", "--nodes", "feature_group.spend", "--nodes", "transform.totals"]])
+def test_steps_after_an_aggregation_read_its_result(aggregation_project, command):
+    assert invoke("run").exit_code == 0
+
+    result = invoke(*command)
 
     assert result.exit_code == 0, result.output
-    assert totals(feature_project) == [("C1", 10), ("C2", 20)]
-    assert feature_store(feature_project.name) == [(10,), (20,)]
+    assert totals(aggregation_project) == [("C1", 10), ("C2", 20)]
+    assert feature_store(aggregation_project.name) == [(10,), (20,)]
+
+
+def test_an_aggregation_reads_its_own_input(aggregation_project):
+    (aggregation_project / "seeknal" / "transforms" / "times_ten.yml").write_text(
+        "kind: transform\nname: times_ten\ninputs:\n  - ref: transform.clean\n"
+        "transform: |\n  SELECT customer_id, event_time, amount * 10 AS amount FROM transform.clean\n"
+    )
+    assert invoke("run").exit_code == 0
+    assert invoke("run", "--nodes", "transform.times_ten").exit_code == 0
+
+    result = invoke("run", "--nodes", "aggregation.daily")
+
+    assert result.exit_code == 0, result.output
+    assert totals(aggregation_project) == [("C1", 10), ("C2", 20)]
+
+
+def test_a_changed_second_order_aggregation_runs_in_an_environment(aggregation_project):
+    (aggregation_project / "seeknal" / "second_order_aggregations").mkdir()
+    step = aggregation_project / "seeknal" / "second_order_aggregations" / "monthly.yml"
+    step.write_text(
+        "kind: second_order_aggregation\nname: monthly\nid_col: customer_id\nfeature_date_col: event_time\napplication_date_col: event_time\n"
+        "source: aggregation.daily\ninputs:\n  - ref: aggregation.daily\n"
+        "features:\n  total:\n    basic: [sum]\n    source_feature: amount_sum\n"
+    )
+    first = invoke("run")
+    assert first.exit_code == 0, first.output
+    step.write_text(step.read_text().replace("[sum]", "[sum, max]"))
+
+    for command in ("plan", "apply"):
+        result = invoke("env", command, "dev")
+        assert result.exit_code == 0, result.output
+
+    assert "applied successfully" in result.output
+
+
+def test_a_changed_feature_group_on_an_aggregation_runs_in_an_environment(aggregation_project):
+    assert invoke("run").exit_code == 0
+    step = aggregation_project / "seeknal" / "feature_groups" / "spend.yml"
+    step.write_text(step.read_text().replace("amount_sum", "amount_sum * 100"))
+
+    for command in ("plan", "apply"):
+        result = invoke("env", command, "dev")
+        assert result.exit_code == 0, result.output
+
+    assert "applied successfully" in result.output
+    assert feature_store(aggregation_project.name) == [(10,), (20,)]
+    assert feature_store(f"dev_{aggregation_project.name}") == [(1000,), (2000,)]

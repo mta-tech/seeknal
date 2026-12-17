@@ -292,6 +292,9 @@ class AggregationExecutor(BaseExecutor):
         try:
             # Load source data from upstream input
             source_ref = config.get("source", "")
+            inputs = config.get("inputs")
+            if not source_ref and isinstance(inputs, list) and inputs and isinstance(inputs[0], dict):
+                source_ref = inputs[0].get("ref", "").removeprefix("ref:")
             if source_ref:
                 source_table_name = self._load_source_data(con, source_ref)
             else:
@@ -354,11 +357,6 @@ class AggregationExecutor(BaseExecutor):
             output_path.mkdir(parents=True, exist_ok=True)
             intermediate_path = output_path / "result.parquet"
             df.to_parquet(intermediate_path, index=False)
-
-            # Other steps look for their inputs in intermediate/.
-            shared_path = self.context.target_path / "intermediate" / f"{self.node.id.replace('.', '_')}.parquet"
-            shared_path.parent.mkdir(parents=True, exist_ok=True)
-            df.to_parquet(shared_path, index=False)
 
             return final_sql, row_count
 

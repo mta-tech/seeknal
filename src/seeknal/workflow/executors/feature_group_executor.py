@@ -58,6 +58,13 @@ from ...workflow.materialization.yaml_integration import materialize_node_if_ena
 logger = logging.getLogger(__name__)
 
 
+def _keep_text_columns(df: pd.DataFrame) -> pd.DataFrame:
+    """Give text columns without rows a type; DuckDB and Parquet would lose it."""
+    if not df.empty:
+        return df
+    return df.astype({column: "string" for column in df.select_dtypes("object").columns})
+
+
 @register_executor(NodeType.FEATURE_GROUP)
 class FeatureGroupExecutor(BaseExecutor):
     """
@@ -272,7 +279,11 @@ class FeatureGroupExecutor(BaseExecutor):
                 if isinstance(first_input, dict) and "ref" in first_input:
                     upstream_ref = first_input["ref"]
                 elif isinstance(first_input, str):
-                    upstream_ref = first_input
+                    # The project loader ignores plain text, so the order of the steps would be wrong.
+                    raise ExecutorExecutionError(
+                        self.node.id,
+                        f"Write the input '{first_input}' as '- ref: {first_input}'",
+                    )
             elif isinstance(inputs, dict):
                 # Dict format - use the first value
                 first_value = next(iter(inputs.values()), None)
@@ -380,9 +391,10 @@ class FeatureGroupExecutor(BaseExecutor):
             offline_store=OfflineStoreDuckDB(),
         )
 
-        # An environment has its own feature store, so it never changes production.
+        # `env apply` has its own feature store, so it never changes production.
+        # SEEKNAL_ENV also sets env_name, but for runs in the normal target folder.
         project = self.context.project_name
-        if self.context.env_name:
+        if self.context.env_name and self.context.target_path.parent.name == "environments":
             project = f"{self.context.env_name}_{project}"
 
         # Create feature group
@@ -397,11 +409,12 @@ class FeatureGroupExecutor(BaseExecutor):
         # Set source data. An input with no rows gives an empty result for the next steps;
         # the feature store itself skips empty writes and keeps its features.
         if len(source_df.columns) > 0:
+            source_df = _keep_text_columns(source_df)
             fg.set_dataframe(source_df)
 
             # Apply transform if specified
             if "transform" in config and config["transform"]:
-                source_df = self._apply_transform_duckdb(source_df, config["transform"])
+                source_df = _keep_text_columns(self._apply_transform_duckdb(source_df, config["transform"]))
                 fg.set_dataframe(source_df)
 
             # Set features

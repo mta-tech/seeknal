@@ -386,11 +386,15 @@ class BaseExecutor(ABC):
                 parts = ref.split(".")
                 if len(parts) == 2:
                     kind, name = parts
-                    # Transforms store their result only in intermediate/.
-                    cache_path = self.context.target_path / "intermediate" / f"{kind}_{name}.parquet"
-                    if not cache_path.exists():
-                        cache_path = self.context.target_path / "cache" / kind / f"{name}.parquet"
-                    if cache_path.exists():
+                    target = self.context.target_path
+                    candidates = [
+                        target / "intermediate" / f"{kind}_{name}.parquet",
+                        target / "cache" / kind / f"{name}.parquet",
+                    ]
+                    if kind == "aggregation":  # the only place where aggregations store their result
+                        candidates = [target / kind / name / "result.parquet"]
+                    cache_path = next((path for path in candidates if path.exists()), None)
+                    if cache_path is not None:
                         escaped_path = str(cache_path).replace("'", "''")
                         try:
                             # Register schema-qualified ("source"."name") so a
