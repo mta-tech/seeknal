@@ -13,9 +13,10 @@ See the [2.15.3 release notes](docs/releases/2.15.3.md).
 - A YAML transform that reads another transform by name (`FROM transform.clean_orders`) failed when that transform did not run again: with `seeknal run --nodes`, with `seeknal run` after only the later step was changed, and with `seeknal env apply`. It now reads the stored result.
 - A feature group whose input did not run again reported success without writing anything. It now reads the stored result of its input, and fails if there is none.
 - Transforms (`FROM aggregation.daily`) and feature groups can read the result of an aggregation.
-- An aggregation with `inputs:` and no `source:` reads its own input, the first one in the list, not the transform that ran last. If that input cannot be read, it fails.
+- An aggregation with `inputs:` and no `source:` reads its own input, the first one in the list, not the transform that ran last. If `inputs:` is empty or that input cannot be read, it fails.
 - A feature group with an input written as plain text fails with the right form, instead of reporting success without writing anything.
 - A feature group in an environment writes to the folder of that environment, `target/environments/<name>/offline_store/`, and no longer changes the features of production.
+- `seeknal env promote --rematerialize` to another environment than production stops before it copies anything. Before, it wrote to production.
 - With `--continue-on-error`, steps after a failed step are skipped instead of running on old data, in `seeknal run` and `seeknal env apply`.
 - `seeknal env apply` uses the newest production results of unchanged steps each time, not the copies of the first apply.
 - `seeknal draft --description` makes a valid draft when the text has double quotes, backslashes or line breaks, for YAML and Python. Project templates can use the new `in_quotes` filter.

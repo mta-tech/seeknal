@@ -84,6 +84,8 @@ seeknal env promote dev
 seeknal env promote dev --rematerialize
 ```
 
+This works only when you promote to production.
+
 ### Preview promotion without executing
 
 ```bash

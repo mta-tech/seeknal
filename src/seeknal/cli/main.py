@@ -6046,6 +6046,11 @@ def _promote_environment(
     """
     from seeknal.workflow.environment import EnvironmentManager
 
+    # Re-materialization runs the steps in the production target.
+    if rematerialize and to_env != "prod":
+        _echo_error("--rematerialize is only for production. Promote without it.")
+        raise typer.Exit(1)
+
     project_path = Path(project_path).resolve()
     target_path = project_path / "target"
     profile_path = Path(profile) if profile else None
@@ -6177,7 +6182,7 @@ def env_promote(
     rematerialize: bool = typer.Option(
         False,
         "--rematerialize",
-        help="Re-execute materialization targets with production credentials after promotion",
+        help="Re-execute materialization targets with production credentials after promotion (production only)",
     ),
 ):
     """Promote environment to production."""

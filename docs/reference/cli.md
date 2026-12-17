@@ -1464,7 +1464,7 @@ seeknal env promote FROM_ENV [TO_ENV] [OPTIONS]
 |------|------|---------|-------------|
 | `--project-path` | PATH | "." | Project directory |
 | `--profile` | PATH | None | Path to profiles YAML for target environment |
-| `--rematerialize` | FLAG | False | Re-run materialization against target credentials |
+| `--rematerialize` | FLAG | False | Re-run materialization with production credentials. Only for production |
 | `--dry-run` | FLAG | False | Show what would be promoted without executing |
 
 **Examples:**

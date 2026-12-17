@@ -259,6 +259,28 @@ def test_environments_with_similar_names_stay_apart(feature_project, monkeypatch
     assert environment_store(second, "a_b") == [(30,), (60,)]
 
 
+def test_rematerialize_is_refused_for_another_environment(feature_project):
+    assert invoke("run").exit_code == 0
+    step = feature_project / "seeknal" / "feature_groups" / "spend.yml"
+    original = step.read_text()
+    for environment, factor in (("staging", 3), ("dev", 100)):
+        step.write_text(original.replace("amount * 1", f"amount * {factor}"))
+        for command in ("plan", "apply"):
+            assert invoke("env", command, environment).exit_code == 0
+
+    def files():
+        folders = (production_file(feature_project.name).parent, feature_project / "target")
+        return {f: f.read_bytes() for folder in folders for f in folder.rglob("*") if f.is_file()}
+
+    before = files()
+    for extra in ([], ["--dry-run"]):
+        result = CliRunner().invoke(app, ["env", "promote", "dev", "staging", "--rematerialize", *extra], input="y\n")
+        assert result.exit_code == 1, result.output
+        assert "only for production" in result.output
+        assert "preview" not in result.output
+    assert files() == before
+
+
 def test_an_input_without_rows_gives_the_next_steps_no_rows(feature_project):
     assert invoke("run").exit_code == 0
     step = feature_project / "seeknal" / "transforms" / "clean.yml"
@@ -366,6 +388,9 @@ def test_an_aggregation_reads_its_own_input(aggregation_project):
         "inputs:\n  - ref: ''\n",
         "inputs:\n  data: transform.clean\n",
         "inputs: transform.clean\n",
+        "inputs: []\n",
+        "inputs: null\n",
+        "inputs: {}\n",
         "inputs:\n  - ref: transform.missing\n",
     ],
 )
