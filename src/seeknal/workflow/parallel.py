@@ -15,6 +15,7 @@ Design:
 import os
 import threading
 import time
+from copy import copy
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -200,8 +201,24 @@ class ParallelDAGRunner:
         return results
 
     def _execute_single(self, node_id: str) -> NodeResult:
-        """Execute a single node in its own thread."""
-        return self.runner._execute_node(node_id)
+        """Keep the connection and node-specific watermarks local to this task."""
+        context = self.runner.exec_context
+        if context is None:
+            return self.runner._execute_node(node_id)
+        if context.duckdb_connection is not None:
+            # A caller-supplied session may contain views or functions that a
+            # fresh database cannot reproduce. Its owner also keeps it open.
+            with self._lock:
+                return self.runner._execute_node(node_id)
+
+        worker = copy(self.runner)
+        worker.exec_context = local = copy(context)
+        local.config = context.config.copy()
+        try:
+            return worker._execute_node(node_id)
+        finally:
+            if local.duckdb_connection is not None:
+                local.duckdb_connection.close()
 
     def _batch_update_state(self, results: List[NodeResult]) -> None:
         """Update state file once per layer (no concurrent writes)."""

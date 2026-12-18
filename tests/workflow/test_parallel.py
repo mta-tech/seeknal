@@ -546,3 +546,43 @@ class TestParallelSummary:
 
         captured = capsys.readouterr()
         assert "Failed nodes:" not in captured.out
+
+
+def test_parallel_closes_worker_connection_on_error(tmp_path):
+    from seeknal.workflow.executors.base import ExecutionContext
+
+    context = ExecutionContext("test", tmp_path, tmp_path)
+    runner = DAGRunner(_make_manifest(_make_node("orders")), target_path=tmp_path, exec_context=context)
+    db = MagicMock()
+
+    def fail(worker, node_id):
+        worker.exec_context.config["node"] = node_id
+        worker.exec_context.duckdb_connection = db
+        raise RuntimeError("fixture")
+
+    with patch.object(DAGRunner, "_execute_node", fail):
+        summary = ParallelDAGRunner(runner).run({"source.orders"})
+    assert summary.failed_nodes == 1
+    db.close.assert_called_once_with()
+    assert context.config == {}
+    assert context.duckdb_connection is None
+
+
+def test_parallel_preserves_a_caller_supplied_connection(tmp_path):
+    import duckdb
+    from seeknal.workflow.executors.base import ExecutionContext
+
+    with duckdb.connect() as db:
+        db.execute("CREATE TEMP VIEW seed AS SELECT 7 AS n")
+        context = ExecutionContext("test", tmp_path, tmp_path, duckdb_connection=db)
+        runner = DAGRunner(_make_manifest(_make_node("a"), _make_node("b")),
+                           target_path=tmp_path, exec_context=context)
+
+        def read(worker, node_id):
+            assert worker.exec_context.get_duckdb_connection().execute("SELECT * FROM seed").fetchone() == (7,)
+            return _success_result(node_id)
+
+        with patch.object(DAGRunner, "_execute_node", read):
+            result = ParallelDAGRunner(runner, max_workers=2).run(set(runner.manifest.nodes))
+        assert result.successful_nodes == 2
+        assert db.execute("SELECT * FROM seed").fetchone() == (7,)
