@@ -76,6 +76,24 @@ _GOVERNANCE_HOST = typer.Option(None, "--host", "-h", help="Deprecated: use ATLA
 _GOVERNANCE_PORT = typer.Option(None, "--port", "-p", min=1, max=65535, help="Deprecated: use ATLAS_API_URL instead.")
 
 
+def _governance_output(data, bearers):
+    """Apply the same substitutions before JSON encoding or table formatting."""
+    if not bearers:
+        return data
+
+    def clean(value):
+        if isinstance(value, str):
+            for bearer in bearers:
+                value = value.replace(bearer, "[redacted]")
+        elif isinstance(value, list):
+            return [clean(item) for item in value]
+        elif isinstance(value, dict):
+            return {clean(key): clean(item) for key, item in value.items()}
+        return value
+
+    return clean(data)
+
+
 def _governance_get(resource, host, port, params=None):
     """Use the configured Atlas session only at its own origin."""
     import httpx
@@ -108,16 +126,21 @@ def _governance_get(resource, host, port, params=None):
         url = f"{str(base).rstrip('/')}/governance/{resource}"
         token = gate.config.token if use_session else None
         timeout = gate.config.timeout_seconds if use_session else 10.0
+        # Only a request made with the saved login may renew that login.
+        can_refresh = bool(token) and not os.getenv("ATLAS_API_TOKEN")
+        used = set()
         for attempt in range(2):
+            if token:
+                used.add(token)
             headers = {"Authorization": f"Bearer {token}"} if token else {}
             response = httpx.get(url, params=params, headers=headers, timeout=timeout, follow_redirects=False)
-            if response.status_code != 401 or attempt or not use_session:
+            if response.status_code != 401 or attempt or not can_refresh:
                 break
             token = refresh_access_token()
             if not token:
                 break
         response.raise_for_status()
-        return response.json()
+        return _governance_output(response.json(), sorted(used, key=len, reverse=True))
     except httpx.HTTPStatusError as error:
         status = error.response.status_code
         if status == 401:
@@ -168,8 +191,8 @@ def governance_stats(
             typer.echo(f"  Audit Events:         {data.get('audit_events', 0)}")
             typer.echo("")
 
-    except Exception as e:
-        _echo_error(f"Error: {e}")
+    except Exception:
+        _echo_error("Cannot display the Atlas response.")
         raise typer.Exit(1)
 
 
@@ -234,8 +257,8 @@ def governance_policies(
             typer.echo(tabulate(rows, headers=headers, tablefmt="simple"))
             typer.echo("")
 
-    except Exception as e:
-        _echo_error(f"Error: {e}")
+    except Exception:
+        _echo_error("Cannot display the Atlas response.")
         raise typer.Exit(1)
 
 
@@ -310,8 +333,8 @@ def governance_violations(
             typer.echo(tabulate(rows, headers=headers, tablefmt="simple"))
             typer.echo("")
 
-    except Exception as e:
-        _echo_error(f"Error: {e}")
+    except Exception:
+        _echo_error("Cannot display the Atlas response.")
         raise typer.Exit(1)
 
 
@@ -370,8 +393,8 @@ def governance_access_requests(
             typer.echo(tabulate(rows, headers=headers, tablefmt="simple"))
             typer.echo("")
 
-    except Exception as e:
-        _echo_error(f"Error: {e}")
+    except Exception:
+        _echo_error("Cannot display the Atlas response.")
         raise typer.Exit(1)
 
 
@@ -433,8 +456,8 @@ def governance_audit_logs(
             typer.echo(tabulate(rows, headers=headers, tablefmt="simple"))
             typer.echo("")
 
-    except Exception as e:
-        _echo_error(f"Error: {e}")
+    except Exception:
+        _echo_error("Cannot display the Atlas response.")
         raise typer.Exit(1)
 
 
