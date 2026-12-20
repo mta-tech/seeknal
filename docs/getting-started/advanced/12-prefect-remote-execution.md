@@ -189,9 +189,9 @@ uv sync
 export SEEKNAL_PROJECT_PATH=/opt/seeknal/ecommerce
 
 # Database credentials (used by profiles.yml)
-export PG_HOST=db.internal.example.com
+export PG_HOST=db.example.test
 export PG_PASSWORD=production_password
-export LAKEKEEPER_URL=http://lakekeeper.internal:8181
+export LAKEKEEPER_URL=http://catalog.example.test:8181
 ```
 
 **Step 4: Create a connection profile**
@@ -304,7 +304,7 @@ docker push your-registry.com/ecommerce-pipeline:latest
 ```bash
 docker run -d \
   -e PREFECT_API_URL=http://prefect-server:4200/api \
-  -e PG_HOST=db.internal.example.com \
+  -e PG_HOST=db.example.test \
   -e PG_PASSWORD=production_password \
   -v /path/to/profiles.yml:/app/profiles.yml \
   your-registry.com/ecommerce-pipeline:latest

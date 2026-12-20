@@ -591,7 +591,7 @@ Connect Seeknal to StarRocks as a high-performance OLAP serving layer and add a 
 connections:
   reporting:
     type: starrocks
-    host: starrocks-fe.internal
+    host: starrocks-fe.example.test
     port: 9030                    # MySQL protocol port
     http_port: 8030               # For Stream Load (data ingestion)
     user: seeknal

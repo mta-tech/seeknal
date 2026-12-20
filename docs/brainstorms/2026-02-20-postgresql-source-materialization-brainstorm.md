@@ -151,7 +151,7 @@ connections:
 
   analytics_pg:
     type: postgresql
-    host: analytics-db.internal
+    host: analytics-db.example.test
     port: 5432
     database: analytics
     user: seeknal_writer
@@ -168,7 +168,7 @@ Or override inline:
 ```yaml
 params:
   connection: my_pg
-  host: override-host.internal  # Overrides profile value
+  host: override-host.example.test  # Overrides profile value
 ```
 
 ### 5. Python Pipeline API: Stackable `@materialize` Decorator

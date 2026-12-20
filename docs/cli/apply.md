@@ -46,7 +46,7 @@ and compatibility state.
 Set these environment variables to enable Phase 1 Atlas integration:
 
 ```bash
-export ATLAS_API_URL="http://atlas-dev-server:8000"
+export ATLAS_API_URL="http://atlas.example.test:8000"
 export ATLAS_API_TOKEN="<optional bearer token>"
 export SEEKNAL_PROJECT_NAME="my_project"
 export ATLAS_ENVIRONMENT="dev"
@@ -88,7 +88,7 @@ Atlas backend (OpenFGA-backed) instead of trusting local configuration:
 Relevant environment variables:
 
 ```bash
-export ATLAS_API_URL="http://atlas-dev-server:8000"   # Atlas endpoint
+export ATLAS_API_URL="http://atlas.example.test:8000"   # Atlas endpoint
 export ATLAS_GOVERNANCE="enforce"                     # opt in to enforcement (default: off)
 export ATLAS_API_TOKEN="<optional bearer token>"
 export ATLAS_FAIL_OPEN="false"                        # default: fail-closed
@@ -125,7 +125,7 @@ seeknal apply draft_feature_group_user_behavior.yml --no-parse
 ### Apply with Atlas contract sync enabled
 
 ```bash
-ATLAS_API_URL=http://atlas-dev-server:8000 \
+ATLAS_API_URL=http://atlas.example.test:8000 \
 SEEKNAL_PROJECT_NAME=retail \
 ATLAS_ENVIRONMENT=dev \
 seeknal apply draft_transform_orders_enriched.yml

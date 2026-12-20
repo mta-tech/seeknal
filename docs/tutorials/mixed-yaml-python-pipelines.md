@@ -401,17 +401,17 @@ Create a `.env` file in your project root with your Lakekeeper/MinIO credentials
 ```bash
 # .env file in project root
 # Lakekeeper (Iceberg REST Catalog)
-LAKEKEEPER_URI=http://172.19.0.9:8181
+LAKEKEEPER_URI=http://catalog.example.test:8181
 LAKEKEEPER_WAREHOUSE_ID=c008ea5c-fb89-11f0-aa64-c32ca2f52144
 
 # MinIO (S3-compatible Object Storage)
-AWS_ENDPOINT_URL=http://172.19.0.9:9000
+AWS_ENDPOINT_URL=http://storage.example.test:9000
 AWS_ACCESS_KEY_ID=minioadmin
 AWS_SECRET_ACCESS_KEY=minioadmin_change_in_production
 AWS_REGION=us-east-1
 
 # Keycloak (OAuth2 Authentication)
-KEYCLOAK_TOKEN_URL=http://172.19.0.9:8080/realms/atlas/protocol/openid-connect/token
+KEYCLOAK_TOKEN_URL=http://identity.example.test:8080/realms/atlas/protocol/openid-connect/token
 KEYCLOAK_CLIENT_ID=duckdb
 KEYCLOAK_CLIENT_SECRET=duckdb-secret-change-in-production
 ```

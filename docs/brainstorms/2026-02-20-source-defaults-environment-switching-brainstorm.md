@@ -25,14 +25,14 @@ name: events
 source: iceberg
 table: atlas.ns.events
 params:
-  catalog_uri: http://172.19.0.9:8181    # repeated in every Iceberg source
+  catalog_uri: http://catalog.example.test:8181    # repeated in every Iceberg source
   warehouse: seeknal-warehouse            # repeated in every Iceberg source
 ```
 
 ```python
 @source(name="orders", source="iceberg",
         table="atlas.ns.orders",
-        catalog_uri="http://172.19.0.9:8181",   # repeated
+        catalog_uri="http://catalog.example.test:8181",   # repeated
         warehouse="seeknal-warehouse")            # repeated
 def orders(ctx):
     return ctx.ref('source.orders')
@@ -72,7 +72,7 @@ def orders(ctx):
 # profiles.yml
 source_defaults:
   iceberg:
-    catalog_uri: http://172.19.0.9:8181
+    catalog_uri: http://catalog.example.test:8181
     warehouse: seeknal-warehouse
   postgresql:
     connection: local_pg          # references connections: section

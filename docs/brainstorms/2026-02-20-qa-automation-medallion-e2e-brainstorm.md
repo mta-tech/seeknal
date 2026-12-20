@@ -10,7 +10,7 @@ A **spec-driven QA automation system** using Claude Code agents that:
 
 1. **Discovers** YAML test specs from `qa/specs/` directory
 2. **Scaffolds** complete seeknal project folders with medallion pipelines
-3. **Executes** pipelines against live infrastructure (CSV, Iceberg via atlas-dev-server, PostgreSQL local)
+3. **Executes** pipelines against live infrastructure (CSV, Iceberg via atlas.example.test, PostgreSQL local)
 4. **Validates** outputs end-to-end: DAG structure, pipeline execution, output existence, row counts, and latest feature behavior
 
 The system tests the full medallion pattern (Bronze → Silver → Gold) across all three source/environment types, validating 15+ recently shipped features.
@@ -41,7 +41,7 @@ A `/qa` skill is the entry point. It spawns an orchestrator agent that reads spe
 Not just DAG validation — agents run `seeknal run` against real databases and verify outputs exist with correct row counts.
 
 ### 3. Infrastructure: Assume Pre-Existing
-- **Iceberg**: atlas-dev-server with Lakekeeper already running
+- **Iceberg**: atlas.example.test with Lakekeeper already running
 - **PostgreSQL**: Local docker-compose already running
 - **CSV**: File-based, no infrastructure needed
 

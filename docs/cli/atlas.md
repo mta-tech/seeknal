@@ -56,7 +56,7 @@ seeknal atlas governance status
 To turn enforcement on for this machine or deployment:
 
 ```bash
-seeknal auth config set --host atlas-dev --governance   # persisted
+seeknal auth config set --host atlas.example.test --governance   # persisted
 export ATLAS_GOVERNANCE=enforce                          # or per shell
 ```
 
