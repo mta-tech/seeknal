@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import os
 import re
 import sys
@@ -15,6 +16,8 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import duckdb
+
+logger = logging.getLogger(__name__)
 
 _ALIAS_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
 _EXT_NAME_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
@@ -440,6 +443,25 @@ def plan_iceberg_direct(
             )
         )
 
+    # Enable single-arrow lambda syntax (x -> ...) matching sqlglot DuckDB output
+    steps.append(
+        Step(
+            phase="f",
+            name="f_lambda_syntax",
+            sql="SET GLOBAL lambda_syntax = 'ENABLE_SINGLE_ARROW'",
+        )
+    )
+
+    # Disable statistics_propagation so whole-table min/max stats cannot fold
+    # predicates above a row-filter barrier into Empty Result before filtering.
+    steps.append(
+        Step(
+            phase="f",
+            name="f_disable_statistics_propagation",
+            sql="SET disabled_optimizers = 'statistics_propagation'",
+        )
+    )
+
     # (g) lock_configuration=true
     steps.append(
         Step(
@@ -621,6 +643,29 @@ def harden_connection(
         conn.execute("SET memory_limit = ?", [str(memory_limit)])
     if threads is not None:
         conn.execute("SET threads = ?", [int(threads)])
+
+    # 4b. enable single-arrow lambda syntax (x -> ...) matching sqlglot DuckDB output
+    try:
+        conn.execute("SET GLOBAL lambda_syntax = 'ENABLE_SINGLE_ARROW'")
+    except Exception as exc:
+        if not getattr(harden_connection, "_lambda_warned", False):
+            setattr(harden_connection, "_lambda_warned", True)
+            logger.warning(
+                "DuckDB harden_connection failed to set lambda_syntax (%s)",
+                type(exc).__name__,
+            )
+
+    # 4c. disable statistics_propagation so whole-table min/max stats cannot
+    # fold predicates above a row-filter barrier before filtering
+    try:
+        conn.execute("SET disabled_optimizers = 'statistics_propagation'")
+    except Exception as exc:
+        if not getattr(harden_connection, "_stats_prop_warned", False):
+            setattr(harden_connection, "_stats_prop_warned", True)
+            logger.warning(
+                "DuckDB harden_connection failed to set disabled_optimizers (%s)",
+                type(exc).__name__,
+            )
 
     # 5. last, sets lock_configuration = true
     conn.execute("SET lock_configuration = true")
