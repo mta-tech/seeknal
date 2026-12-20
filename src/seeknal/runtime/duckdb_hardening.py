@@ -452,8 +452,7 @@ def plan_iceberg_direct(
         )
     )
 
-    # Disable statistics_propagation so whole-table min/max stats cannot fold
-    # predicates above a row-filter barrier into Empty Result before filtering.
+    # Disable statistics propagation for governed queries.
     steps.append(
         Step(
             phase="f",
@@ -655,8 +654,7 @@ def harden_connection(
                 type(exc).__name__,
             )
 
-    # 4c. disable statistics_propagation so whole-table min/max stats cannot
-    # fold predicates above a row-filter barrier before filtering
+    # Disable statistics propagation for governed queries.
     try:
         conn.execute("SET disabled_optimizers = 'statistics_propagation'")
     except Exception as exc:
