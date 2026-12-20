@@ -5,11 +5,25 @@ import pytest
 
 from seeknal.runtime.run_plan import (
     ConnectionAccess,
+    RunPlan,
     RunPlanError,
     TableAccess,
     build_run_plan,
+    canonical_plan_json,
     plan_sha256,
 )
+
+
+@pytest.mark.parametrize("plan", [{"café": []}, {"nodes": [{"🌍": "value"}]}])
+def test_plan_keys_must_be_ascii(plan):
+    with pytest.raises(RunPlanError, match="ASCII"):
+        plan_sha256(plan)
+    with pytest.raises(RunPlanError, match="ASCII"):
+        RunPlan.from_dict(plan)
+
+
+def test_plan_values_can_contain_unicode():
+    assert canonical_plan_json({"name": "café"}) == '{"name":"café"}'.encode("utf-8")
 
 
 def test_iceberg_source_transform_iceberg_materialization(tmp_path: Path):

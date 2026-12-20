@@ -17,6 +17,18 @@ class RunPlanError(Exception):
     """Raised when run plan construction or validation fails."""
 
 
+def _validate_plan_keys(value: Any) -> None:
+    """Keep object key ordering identical in Python and the run controller."""
+    if isinstance(value, dict):
+        for key, child in value.items():
+            if not isinstance(key, str) or not key.isascii():
+                raise RunPlanError("Run plan object keys must be ASCII strings")
+            _validate_plan_keys(child)
+    elif isinstance(value, (list, tuple)):
+        for child in value:
+            _validate_plan_keys(child)
+
+
 @dataclass(frozen=True)
 class TableAccess:
     """Table access entry in run plan."""
@@ -113,6 +125,7 @@ class RunPlan:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> RunPlan:
+        _validate_plan_keys(data)
         return cls(
             reads=tuple(TableAccess.from_dict(r) for r in data.get("reads", ())),
             writes=tuple(TableAccess.from_dict(w) for w in data.get("writes", ())),
@@ -124,6 +137,7 @@ class RunPlan:
 def canonical_plan_json(plan: RunPlan | dict[str, Any]) -> bytes:
     """Serialize plan to canonical JSON bytes with sorted keys and tight separators."""
     plan_dict = plan.to_dict() if isinstance(plan, RunPlan) else plan
+    _validate_plan_keys(plan_dict)
     return json.dumps(
         plan_dict,
         sort_keys=True,
