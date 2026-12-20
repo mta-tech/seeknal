@@ -9,32 +9,32 @@ source_type: iceberg
 infrastructure:
   requires: [lakekeeper]
   health_checks:
-    lakekeeper: "curl -s --connect-timeout 5 -o /dev/null -w '%{http_code}' http://172.19.0.9:8181/catalog/v1/config?warehouse=seeknal-warehouse | grep -qE '^(200|401)'"
+    lakekeeper: "curl -s --connect-timeout 5 -o /dev/null -w '%{http_code}' http://catalog.example.test:8181/catalog/v1/config?warehouse=seeknal-warehouse | grep -qE '^(200|401)'"
 
 env:
-  LAKEKEEPER_URI: "http://172.19.0.9:8181"
+  LAKEKEEPER_URI: "http://catalog.example.test:8181"
   LAKEKEEPER_WAREHOUSE_ID: "c008ea5c-fb89-11f0-aa64-c32ca2f52144"
   LAKEKEEPER_WAREHOUSE: "seeknal-warehouse"
-  KEYCLOAK_TOKEN_URL: "http://172.19.0.9:8080/realms/atlas/protocol/openid-connect/token"
+  KEYCLOAK_TOKEN_URL: "http://identity.example.test:8080/realms/atlas/protocol/openid-connect/token"
   KEYCLOAK_CLIENT_ID: "duckdb"
-  KEYCLOAK_CLIENT_SECRET: "duckdb-secret-change-in-production"
+  # Inherit KEYCLOAK_CLIENT_SECRET from the caller environment.
   AWS_ACCESS_KEY_ID: "minioadmin"
   AWS_SECRET_ACCESS_KEY: "CHANGE_THIS_STRONG_PASSWORD"
-  AWS_ENDPOINT_URL: "http://172.19.0.9:9000"
+  AWS_ENDPOINT_URL: "http://storage.example.test:9000"
   AWS_REGION: "us-east-1"
   PG_PASSWORD: "seeknal_pass"
 
 profiles_yml: |
   source_defaults:
     iceberg:
-      catalog_uri: "${LAKEKEEPER_URI:http://172.19.0.9:8181}"
+      catalog_uri: "${LAKEKEEPER_URI:http://catalog.example.test:8181}"
       warehouse: "${LAKEKEEPER_WAREHOUSE:seeknal-warehouse}"
 
   materialization:
     enabled: true
     catalog:
       type: rest
-      uri: "${LAKEKEEPER_URI:http://172.19.0.9:8181}"
+      uri: "${LAKEKEEPER_URI:http://catalog.example.test:8181}"
       warehouse: "${LAKEKEEPER_WAREHOUSE:seeknal-warehouse}"
 
 seed_data:
@@ -202,7 +202,7 @@ validation:
     # Verify source_defaults were applied correctly
     - node: source.signal_events
       param: catalog_uri
-      expected: "http://172.19.0.9:8181"
+      expected: "http://catalog.example.test:8181"
     - node: source.signal_thresholds
       param: warehouse
       expected: "seeknal-warehouse"  # inline override takes precedence
