@@ -394,45 +394,17 @@ This gives you:
 
 ### Environment Configuration
 
-**Seeknal automatically loads `.env` files from your project directory!**
-
-Create a `.env` file in your project root with your Lakekeeper/MinIO credentials:
-
-```bash
-# .env file in project root
-# Lakekeeper (Iceberg REST Catalog)
-LAKEKEEPER_URI=http://catalog.example.test:8181
-LAKEKEEPER_WAREHOUSE_ID=c008ea5c-fb89-11f0-aa64-c32ca2f52144
-
-# MinIO (S3-compatible Object Storage)
-AWS_ENDPOINT_URL=http://storage.example.test:9000
-AWS_ACCESS_KEY_ID=minioadmin
-AWS_SECRET_ACCESS_KEY=minioadmin_change_in_production
-AWS_REGION=us-east-1
-
-# Keycloak (OAuth2 Authentication)
-KEYCLOAK_TOKEN_URL=http://identity.example.test:8080/realms/atlas/protocol/openid-connect/token
-KEYCLOAK_CLIENT_ID=duckdb
-KEYCLOAK_CLIENT_SECRET=duckdb-secret-change-in-production
-```
-
-**How it works:**
-
-- When you run any `seeknal` command, it automatically searches for `.env` files:
-  1. Current directory
-  2. Parent directories (up to 3 levels up)
-  3. Falls back to default `.env` loading behavior
-
-- **No need to manually source the file** - just create it and run commands!
-
-**Verify environment variables are loaded:**
+Set the endpoints in your shell before starting Seeknal. Replace the example
+hosts with your own. Supply `KEYCLOAK_CLIENT_SECRET` and the storage credentials
+through your environment or secret manager.
 
 ```bash
-# Check if credentials are loaded
-seeknal run --help  # This will trigger .env loading
-
-# Or check a specific variable
-echo $LAKEKEEPER_URI
+export LAKEKEEPER_URI=https://catalog.example.test
+export AWS_ENDPOINT_URL=http://storage.example.test:9000
+export AWS_REGION=us-east-1
+export KEYCLOAK_TOKEN_URL=https://identity.example.test/realms/atlas/protocol/openid-connect/token
+export KEYCLOAK_CLIENT_ID=duckdb
+: "${KEYCLOAK_CLIENT_SECRET:?Set KEYCLOAK_CLIENT_SECRET before starting Seeknal}"
 ```
 
 ### Materialization for Python Transforms
