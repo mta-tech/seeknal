@@ -536,7 +536,7 @@ class SecondOrderAggregationExecutor(BaseExecutor):
         source_view_name = f"aggregation.{source_node.name}"
         try:
             # Try to query the view - if it exists, this will work
-            test_query = con.execute(f"SELECT * FROM {source_view_name} LIMIT 1")
+            con.execute(f"SELECT 1 FROM {source_view_name} LIMIT 0")
             return source_view_name
         except Exception:
             pass
@@ -560,7 +560,7 @@ class SecondOrderAggregationExecutor(BaseExecutor):
         # Create view from transform output if it exists
         transform_view = f"transform.{source_node.name}"
         try:
-            test_query = con.execute(f"SELECT * FROM {transform_view} LIMIT 1")
+            con.execute(f"SELECT 1 FROM {transform_view} LIMIT 0")
             # Create aggregation source view
             view_name = f"source_data_{source_node.name}"
             con.execute(f"CREATE OR REPLACE VIEW {view_name} AS SELECT * FROM {transform_view}")

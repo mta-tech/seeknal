@@ -786,7 +786,7 @@ async def _stream_one_pass(
                                 spinner.stop()
                                 text_buffer.append(event.delta.content_delta)
                 # Update spinner with real token count from usage API
-                spinner.set_tokens(run.usage().total_tokens)
+                spinner.set_tokens(run.usage.total_tokens)
 
             elif Agent.is_call_tools_node(node):
                 spinner.stop()
@@ -902,7 +902,7 @@ async def _stream_one_pass(
                 break
 
         result = run.result
-        usage = run.usage()
+        usage = run.usage
 
     spinner.stop()
 
