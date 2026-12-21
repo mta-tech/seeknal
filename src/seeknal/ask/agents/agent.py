@@ -7,6 +7,7 @@ For complex analyses, the agent decomposes tasks via the planning tool.
 
 import logging
 import uuid
+import warnings
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Optional
@@ -17,6 +18,44 @@ from seeknal.utils.sql_names import quote_identifier
 
 logger = logging.getLogger(__name__)
 _warned_full_mode_tool_limits: set[Path] = set()
+
+
+class _UnpricedModelFilter(logging.Filter):
+    """Drop pydantic-ai-shields' per-turn "failed to resolve price" warning."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        return "failed to resolve price" not in record.getMessage()
+
+
+_UNPRICED_MODEL_FILTER = _UnpricedModelFilter()
+
+
+def _hide_subagents_usage_deprecation() -> None:
+    """Hide pydantic-ai's ``AgentRunResult.usage`` deprecation warning.
+
+    subagents-pydantic-ai still calls ``result.usage()``, so it prints once per
+    subagent task. The call works, so the warning is only noise for Ask users.
+    """
+    warnings.filterwarnings(
+        "ignore", message=r"`AgentRunResult\.usage` is no longer a method"
+    )
+
+
+def _configure_unpriced_model_warning(budget_usd: float | None) -> None:
+    """Hide the unknown-price warning unless a cost budget depends on it.
+
+    OpenAI-compatible gateways often serve models with no known price. Without
+    a budget that only means the cost is unknown, so warning on every turn is
+    noise. With a budget the warning stays: the budget cannot be enforced.
+
+    The logger is shared by the process, so the agent created last decides.
+    At worst a session with a budget misses this one warning line.
+    """
+    shields_logger = logging.getLogger("pydantic_ai_shields.guardrails")
+    if budget_usd is None:
+        shields_logger.addFilter(_UNPRICED_MODEL_FILTER)
+    else:
+        shields_logger.removeFilter(_UNPRICED_MODEL_FILTER)
 
 
 # System prompt is now assembled by prompt_builder.py via create_default_builder().
@@ -697,6 +736,8 @@ in the final response.
     )
     cost_tracking_enabled = bool(cost_config["enabled"])
     cost_budget = budget if budget is not None else cost_config["budget_usd"]
+    _configure_unpriced_model_warning(cost_budget)
+    _hide_subagents_usage_deprecation()
 
     # Detect pydantic-deep API version for web/thinking capability params.
     # v0.3.1 uses `include_web` (default False).

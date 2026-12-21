@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.15.4]
+
+See the [2.15.4 release notes](docs/releases/2.15.4.md).
+
+### Fixed
+- With DuckDB 2, `seeknal run` stopped with `unfinished result from execute()` when a second-order aggregation and a feature group read the same aggregation and the feature group ran first. The second-order aggregation now runs in the same run.
+- `seeknal ask chat` no longer prints `AgentRun.usage is no longer a method` on every turn, or `AgentRunResult.usage is no longer a method` for each subagent task.
+- `seeknal ask chat` no longer prints `CostTracking: failed to resolve price` on every turn for a model with no known price, unless a cost budget is set.
+
 ## [2.15.3]
 
 See the [2.15.3 release notes](docs/releases/2.15.3.md).
@@ -82,7 +91,7 @@ Security fix release. See the [2.15.1 release notes](docs/releases/2.15.1.md).
 - Make `type: postgresql` materialization targets required by default across `transform`, `source`, `python`, and `feature_group` executors so a failed PostgreSQL write marks the node `FAILED` (naming the failed target label, target type, and `failure_category`, with DSNs/passwords scrubbed from logs, metadata, and error messages) and causes `seeknal run` (sequential and `--parallel`) to exit non-zero; support `required: false` to opt a PostgreSQL target back into best-effort execution while keeping other targets running in list order without rolling back targets that succeeded.
 - Prefect fallback decorators (used when Prefect is not installed) now expose `.fn` like real Prefect tasks and flows, so `run_node_task.fn(...)` works without Prefect.
 
-## [2.15.0] - Unreleased
+## [2.15.0] - 2026-12-15
 
 See the [2.15.0 release notes](docs/releases/2.15.0.md).
 
@@ -103,7 +112,7 @@ See the [2.15.0 release notes](docs/releases/2.15.0.md).
 - `upload_to_s3` file paths go through the shared project path validator: traversal is stripped, paths must stay inside the project (absolute paths only when they resolve inside it), symlink escapes, sensitive files and raw ontology files are rejected. The file's extension is appended to the download filename when missing (so an `.xlsx` is never downloaded as `.csv`), and empty files are rejected.
 - PostgreSQL passwords no longer reach run logs, warnings, error messages or tracebacks ([#145](https://github.com/mta-tech/seeknal/issues/145)). DuckDB embeds the full connection string in a failed `ATTACH` error; every Postgres `ATTACH` (materialization, schema creation, sources, watermarks, dry-run preview, REPL, connection test) now goes through one helper that masks the error and drops the original exception. `mask_password` also covers quoted values, any letter case and `@` inside URL passwords, and libpq values with spaces or quotes are now quoted correctly, so such passwords no longer break the connection string.
 
-## [2.14.0] - Unreleased
+## [2.14.0] - 2026-10-28
 
 ### Added
 - Configurable per-turn tool-call limits for read-only Seeknal Ask analysis across synchronous, streaming, quiet/non-TTY, Prefect, and gateway paths.

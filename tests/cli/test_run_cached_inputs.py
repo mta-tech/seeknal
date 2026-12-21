@@ -412,14 +412,30 @@ def test_an_aggregation_never_guesses_its_input(aggregation_project, inputs):
     assert result_file.read_bytes() == before
 
 
-def test_a_changed_second_order_aggregation_runs_in_an_environment(aggregation_project):
-    (aggregation_project / "seeknal" / "second_order_aggregations").mkdir()
-    step = aggregation_project / "seeknal" / "second_order_aggregations" / "monthly.yml"
+def add_monthly(project):
+    """A second-order aggregation on the same aggregation as the feature group spend."""
+    (project / "seeknal" / "second_order_aggregations").mkdir()
+    step = project / "seeknal" / "second_order_aggregations" / "monthly.yml"
     step.write_text(
         "kind: second_order_aggregation\nname: monthly\nid_col: customer_id\nfeature_date_col: event_time\napplication_date_col: event_time\n"
         "source: aggregation.daily\ninputs:\n  - ref: aggregation.daily\n"
         "features:\n  total:\n    basic: [sum]\n    source_feature: amount_sum\n"
     )
+    return step
+
+
+def test_a_second_order_aggregation_runs_after_a_feature_group_on_the_same_aggregation(aggregation_project):
+    add_monthly(aggregation_project)
+
+    result = invoke("run")
+
+    assert result.exit_code == 0, result.output
+    path = aggregation_project / "target" / "second_order_aggregation" / "monthly" / "result.parquet"
+    assert read(f"SELECT * FROM '{path}' ORDER BY 1") == [("C1", 10.0), ("C2", 20.0)]
+
+
+def test_a_changed_second_order_aggregation_runs_in_an_environment(aggregation_project):
+    step = add_monthly(aggregation_project)
     first = invoke("run")
     assert first.exit_code == 0, first.output
     step.write_text(step.read_text().replace("[sum]", "[sum, max]"))
