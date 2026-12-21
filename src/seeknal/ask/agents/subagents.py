@@ -5,9 +5,26 @@ via the `task()` tool. The main agent decides autonomously when to
 delegate — no keyword routing.
 """
 
+from collections.abc import Callable
+from typing import Any
+
 from pydantic_ai.toolsets import FunctionToolset
 
+from pydantic_deep.toolsets.plan import (
+    PLANNER_DESCRIPTION,
+    PLANNER_INSTRUCTIONS,
+    create_plan_toolset,
+)
 from pydantic_deep.types import SubAgentConfig
+
+
+_PROJECT_TOOLS_NOTE = """
+
+## Your Tools
+Use only the tools you are given. Read the project with `search_pipelines`,
+`read_pipeline`, `search_project_files` and `read_project_file`. You have no
+shell, no web access and no tools that change project files.
+"""
 
 
 def create_pipeline_toolset() -> FunctionToolset:
@@ -85,25 +102,102 @@ For each node in the lineage, document:
 """
 
 
-def get_subagent_configs() -> list[SubAgentConfig]:
-    """Return subagent configurations for the seeknal ask agent.
+_RESEARCH_INSTRUCTIONS = """\
+You are a research agent. Investigate the question you are given in the files of
+this project and return a clear, detailed answer.
 
-    Currently includes:
-    - lineage_investigator: traces data flow through pipeline definitions
-    """
-    return [
-        SubAgentConfig(
-            name="lineage_investigator",
-            description=(
-                "Investigates data lineage by reading pipeline definitions and "
-                "project files. Delegate when you need to understand how a table "
-                "is produced, trace data flow, or do impact analysis."
-            ),
-            instructions=_LINEAGE_INSTRUCTIONS,
-            toolsets=[create_pipeline_toolset()],
-            can_ask_questions=True,
-            max_questions=2,
-            typical_complexity="complex",
-            agent_kwargs={"retries": 5},
+1. Search broadly first, and try other patterns if the first finds nothing.
+2. Read the relevant files in full, not just the first match.
+3. Combine what you found into a structured answer that names the files.
+4. If you cannot find something, say so. Do not guess.
+"""
+
+
+def _lineage_config() -> SubAgentConfig:
+    return SubAgentConfig(
+        name="lineage_investigator",
+        description=(
+            "Investigates data lineage by reading pipeline definitions and "
+            "project files. Delegate when you need to understand how a table "
+            "is produced, trace data flow, or do impact analysis."
         ),
-    ]
+        instructions=_LINEAGE_INSTRUCTIONS,
+        toolsets=[create_pipeline_toolset()],
+        can_ask_questions=True,
+        max_questions=2,
+        typical_complexity="complex",
+        agent_kwargs={"retries": 5},
+    )
+
+
+def get_subagent_configs(
+    *,
+    lineage: bool = True,
+    plan: bool = False,
+    include_builtin: bool = False,
+    plans_dir: str = ".seeknal/plans",
+) -> list[SubAgentConfig]:
+    """Return the configuration of each enabled subagent."""
+    configs = [_lineage_config()] if lineage else []
+    if plan:
+        configs.append(
+            SubAgentConfig(
+                name="planner",
+                description=PLANNER_DESCRIPTION,
+                instructions=PLANNER_INSTRUCTIONS,
+                toolsets=[
+                    create_plan_toolset(plans_dir=plans_dir),
+                    create_pipeline_toolset(),
+                ],
+            )
+        )
+    if include_builtin:
+        configs.append(
+            SubAgentConfig(
+                name="research",
+                description=(
+                    "Researches a question across the project's files. Use when the "
+                    "answer requires searching or reading several files."
+                ),
+                instructions=_RESEARCH_INSTRUCTIONS,
+                toolsets=[create_pipeline_toolset()],
+            )
+        )
+
+    # create_subagent_factory already provides memory. A second memory toolset,
+    # which the library adds by default, conflicts on read_memory.
+    for config in configs:
+        config["extra"] = {"memory": False}
+    return configs
+
+
+def create_subagent_factory(
+    *, model, context_files, include_memory: bool, memory_dir: str, **kwargs
+) -> Callable[[SubAgentConfig], Any]:
+    """Return the factory that builds each subagent from its config.
+
+    The library's own factory gives subagents file and shell tools. Seeknal
+    subagents, like the main agent, only get the tools in their config.
+    """
+    from pydantic_deep import create_deep_agent
+
+    def factory(config: SubAgentConfig) -> Any:
+        return create_deep_agent(
+            model=model,
+            instructions=config["instructions"] + _PROJECT_TOOLS_NOTE,
+            toolsets=config["toolsets"],
+            include_filesystem=False,
+            include_execute=False,
+            include_subagents=False,
+            include_skills=False,
+            include_plan=False,
+            include_builtin_subagents=False,
+            include_memory=include_memory,
+            memory_dir=memory_dir,
+            context_files=context_files,
+            context_manager=False,
+            cost_tracking=False,
+            **kwargs,
+        )
+
+    return factory

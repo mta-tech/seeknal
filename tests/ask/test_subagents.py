@@ -79,3 +79,71 @@ class TestGetSubagentConfigs:
         assert "execute_sql" not in tool_names
         assert "execute_python" not in tool_names
         assert "search_pipelines" in tool_names
+
+
+PROJECT_READ_TOOLS = {
+    "search_pipelines",
+    "read_pipeline",
+    "search_project_files",
+    "read_project_file",
+}
+
+
+@pytest.mark.parametrize("plan", [False, True])
+@pytest.mark.parametrize("builtin", [False, True])
+@pytest.mark.parametrize("lineage", [False, True])
+def test_compiled_subagents_run_offline(tmp_path, monkeypatch, plan, builtin, lineage):
+    import subagents_pydantic_ai.toolset as subagent_toolset
+    from pydantic_ai.models import override_allow_model_requests
+    from pydantic_ai.models.test import TestModel
+    from pydantic_deep.toolsets.memory import AgentMemoryToolset
+
+    from seeknal.ask.agents.agent import create_agent
+
+    monkeypatch.setenv("OPENAI_API_KEY", "offline")
+    (tmp_path / "seeknal_agent.yml").write_text(
+        f"""agent_harness:
+  plan:
+    enabled: {plan}
+    plans_dir: my/plans
+  subagents:
+    enabled: true
+    include_builtin: {builtin}
+    lineage_investigator: {lineage}
+"""
+    )
+    compiled = []
+    compile_subagent = subagent_toolset._compile_subagent
+
+    def capture(*args, **kwargs):
+        result = compile_subagent(*args, **kwargs)
+        compiled.append(result)
+        return result
+
+    monkeypatch.setattr(subagent_toolset, "_compile_subagent", capture)
+    expected = {"planner": plan, "research": builtin, "lineage_investigator": lineage}
+    with override_allow_model_requests(False):
+        _, deps, _, _ = create_agent(
+            tmp_path, provider="openai", model="test-model", environment="interactive"
+        )
+        assert sorted(c.name for c in compiled) == sorted(
+            name for name, enabled in expected.items() if enabled
+        )
+        for child in compiled:
+            is_planner = child.name == "planner"
+            model = TestModel(call_tools=["save_plan"] if is_planner else [])
+            with child.agent.override(model=model):
+                child.agent.run_sync("hi", deps=deps)
+            assert (
+                sum(isinstance(t, AgentMemoryToolset) for t in child.agent.toolsets)
+                == 1
+            )
+            tools = {
+                t.name for t in model.last_model_request_parameters.function_tools
+            }
+            assert PROJECT_READ_TOOLS <= tools
+            assert not tools & {
+                "execute", "write_file", "edit_file", "read_file", "ls", "glob", "grep"
+            }
+            assert ("save_plan" in tools) == is_planner
+        assert len(list((tmp_path / "my/plans").glob("*.md"))) == int(plan)

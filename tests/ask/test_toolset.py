@@ -298,12 +298,11 @@ def test_create_agent_applies_agent_harness_config(tmp_path: Path):
         assert kwargs["summarization_model"] == "openai:gpt-4.1-mini"
         assert kwargs["eviction_token_limit"] == 50000
         assert kwargs["patch_tool_calls"] is False
-        assert kwargs["include_plan"] is False
+        assert kwargs["subagents"] == []
         assert kwargs["plans_dir"] == ".seeknal/custom-plans"
         assert kwargs["stuck_loop_detection"] is False
         assert kwargs["include_subagents"] is False
         assert kwargs["include_teams"] is False
-        assert kwargs["include_builtin_subagents"] is False
         assert kwargs["cost_tracking"] is True
         assert kwargs["cost_budget_usd"] == 2.5
         # sql_self_correction disabled above; the csv_upload_reminder hook

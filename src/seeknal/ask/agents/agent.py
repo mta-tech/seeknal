@@ -297,7 +297,10 @@ def create_agent(
     from seeknal.ask.agents.ontology_toolset import build_ontology_access
     from seeknal.ask.agents.hooks import get_ask_hooks
     from seeknal.ask.agents.providers import get_model_string
-    from seeknal.ask.agents.subagents import get_subagent_configs
+    from seeknal.ask.agents.subagents import (
+        create_subagent_factory,
+        get_subagent_configs,
+    )
     from seeknal.ask.agents.tools.ask_user import interactive_ask_user
     from seeknal.ask.agents.tools.toolset import create_ask_toolset
     from seeknal.ask.processors import (
@@ -730,8 +733,13 @@ in the final response.
         subagents_enabled = False
     teams_enabled = bool(teams_config["enabled"]) and subagents_enabled
     subagent_configs = (
-        get_subagent_configs()
-        if subagents_enabled and subagents_config["lineage_investigator"]
+        get_subagent_configs(
+            lineage=subagents_config["lineage_investigator"],
+            plan=plan_enabled,
+            include_builtin=subagents_config["include_builtin"],
+            plans_dir=plan_config["plans_dir"],
+        )
+        if subagents_enabled
         else []
     )
     cost_tracking_enabled = bool(cost_config["enabled"])
@@ -802,12 +810,7 @@ in the final response.
         _supported_kwarg("stuck_loop_detection", stuck_loop_config["enabled"])
     )
     _deep_agent_kwargs.update(_supported_kwarg("include_teams", teams_enabled))
-    _deep_agent_kwargs.update(
-        _supported_kwarg(
-            "include_builtin_subagents",
-            bool(subagents_config["include_builtin"]) and subagents_enabled,
-        )
-    )
+    _deep_agent_kwargs.update(_supported_kwarg("include_builtin_subagents", False))
     # LLM sampling overrides (temperature, max_tokens, ...). Priority:
     # explicit caller arg > seeknal_agent.yml agent_harness.model_settings >
     # None (pydantic_deep default: Anthropic cache keys only, provider default
@@ -820,6 +823,16 @@ in the final response.
     _deep_agent_kwargs.update(
         _supported_kwarg("model_settings", _resolved_model_settings)
     )
+
+    subagent_factory = create_subagent_factory(
+        model=model_string,
+        context_files=context_files,
+        include_memory=not analysis_toolset,
+        memory_dir=".seeknal/ask_memory",
+        **_web_kwargs,
+    )
+    for subagent_config in subagent_configs:
+        subagent_config["agent_factory"] = subagent_factory
 
     # Create pydantic-deep agent with full feature set
     agent = create_deep_agent(
@@ -841,7 +854,8 @@ in the final response.
         skill_directories=_resolve_skill_directories(project_path),
         # Planning: todo checklist + interactive ask_user via planner subagent
         include_todo=not analysis_toolset,
-        include_plan=plan_enabled,
+        # Planner is configured above. 0.3.17 would append a duplicate.
+        include_plan=False,
         plans_dir=plan_config["plans_dir"],
         # Context management: 3-tier compaction + user context files
         context_manager=context_manager_enabled,
