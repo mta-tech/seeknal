@@ -13,6 +13,7 @@ Tests the following new/updated commands:
 import json
 import re
 import pytest
+import typer
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 from typer.testing import CliRunner
@@ -485,12 +486,12 @@ class TestRunInEnvironmentHelper:
 
         with patch("seeknal.workflow.environment.EnvironmentManager", return_value=mock_manager):
             from seeknal.cli.main import _run_in_environment
-            from click.exceptions import Exit as ClickExit
-            with pytest.raises(ClickExit):
+            with pytest.raises(typer.Exit) as exc_info:
                 _run_in_environment(
                     env_name="dev",
                     project_path=tmp_path,
                 )
+        assert exc_info.value.exit_code == 1
 
     def test_run_in_env_no_nodes_to_execute(self, tmp_path, monkeypatch):
         """When all changes are metadata-only, should show success without running."""

@@ -50,7 +50,7 @@ class TestVersionListCommand:
         """Version list command should display help."""
         result = runner.invoke(app, ["version", "list", "--help"])
         assert result.exit_code == 0
-        assert "FEATURE_GROUP" in result.stdout
+        assert "feature_group" in result.stdout.lower()
         _assert_help_option(result.stdout, "--format")
         _assert_help_option(result.stdout, "--limit")
 
@@ -155,7 +155,7 @@ class TestVersionShowCommand:
         """Version show command should display help."""
         result = runner.invoke(app, ["version", "show", "--help"])
         assert result.exit_code == 0
-        assert "FEATURE_GROUP" in result.stdout
+        assert "feature_group" in result.stdout.lower()
         _assert_help_option(result.stdout, "--version")
         _assert_help_option(result.stdout, "--format")
 
@@ -326,7 +326,7 @@ class TestVersionDiffCommand:
         """Version diff command should display help."""
         result = runner.invoke(app, ["version", "diff", "--help"])
         assert result.exit_code == 0
-        assert "FEATURE_GROUP" in result.stdout
+        assert "feature_group" in result.stdout.lower()
         _assert_help_option(result.stdout, "--from")
         _assert_help_option(result.stdout, "--to")
         _assert_help_option(result.stdout, "--format")
