@@ -8,7 +8,7 @@ Get Seeknal up and running on your machine in under 5 minutes.
 
 | Requirement | Minimum Version | Check Command |
 |-------------|-----------------|---------------|
-| Python | 3.11 or higher | `python --version` |
+| Python | 3.11.5 or higher | `python --version` |
 | pip | Latest | `pip --version` |
 | uv (recommended) | Latest | `uv --version` |
 
@@ -16,10 +16,10 @@ Get Seeknal up and running on your machine in under 5 minutes.
 
 ```bash
 python --version
-# Should show Python 3.11.x or higher
+# Should show Python 3.11.5 or higher
 ```
 
-**If you see Python 3.10 or lower**: Upgrade to Python 3.11+ first. See [Python Installation](https://www.python.org/downloads/).
+**If you see Python 3.11.4 or lower**: Upgrade to Python 3.11.5+ first. See [Python Installation](https://www.python.org/downloads/).
 
 ---
 

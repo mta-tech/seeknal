@@ -33,7 +33,7 @@ Before starting, ensure you've completed:
 
 - [ ] [Chapter 1: File Sources](1-file-sources.md) — Sources loaded (products, sales_events)
 - [ ] [Chapter 2: Transformations](2-transformations.md) — `transform.sales_enriched` created
-- [ ] Python 3.11+ and `uv` installed (`curl -LsSf https://astral.sh/uv/install.sh | sh`)
+- [ ] Python 3.11.5+ and `uv` installed (`curl -LsSf https://astral.sh/uv/install.sh | sh`)
 
 ---
 

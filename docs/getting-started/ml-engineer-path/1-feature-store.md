@@ -30,7 +30,7 @@ Before starting, ensure you've completed:
 
 - [ ] [DE Path Chapter 1](../data-engineer-path/1-elt-pipeline.md) — E-commerce pipeline set up
 - [ ] [MLE Path Overview](index.md) — Introduction to this path
-- [ ] Python 3.11+ and `uv` installed (`curl -LsSf https://astral.sh/uv/install.sh | sh`)
+- [ ] Python 3.11.5+ and `uv` installed (`curl -LsSf https://astral.sh/uv/install.sh | sh`)
 - [ ] Understanding of ML features and training data
 
 ---

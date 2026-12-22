@@ -12,7 +12,7 @@ from seeknal.ask.agents.hooks import (
     get_ask_hooks,
     get_security_hooks,
 )
-from pydantic_deep.capabilities.hooks import HookEvent, HookInput, HookResult
+from pydantic_deep import HookEvent, HookInput, HookResult
 
 
 # ---------------------------------------------------------------------------
@@ -321,3 +321,78 @@ class TestGetAskHooks:
         hooks = get_ask_hooks({"csv_upload_reminder": True})
         assert len(hooks) == 2
         assert all("csv_upload_reminder" not in (h.handler.__name__ or "") for h in hooks)
+
+
+SQL_CAPABLE_TOOLS = (
+    "execute_sql",
+    "upload_to_s3",
+    "run_forecast",
+    "detect_anomaly",
+    "visualize_chart",
+)
+
+
+def _run_hooked_agent(tool_name: str, tool_result: str, *, sql: str):
+    """Run one real pydantic-ai tool call through pydantic-deep hooks."""
+    from pydantic_ai import Agent, Tool
+    from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, ToolCallPart
+    from pydantic_ai.models.function import FunctionModel
+    from pydantic_deep.features.hooks import HooksCapability
+
+    executions = []
+    model_messages = []
+
+    def sql_tool(sql: str) -> str:
+        executions.append(sql)
+        return tool_result
+
+    def model(messages, _info):
+        model_messages[:] = messages
+        if any(isinstance(message, ModelResponse) for message in messages):
+            return ModelResponse(parts=[TextPart("done")])
+        return ModelResponse(parts=[ToolCallPart(tool_name, {"sql": sql})])
+
+    agent = Agent(
+        FunctionModel(model),
+        tools=[Tool(sql_tool, name=tool_name)],
+        capabilities=[HooksCapability(hooks=get_ask_hooks())],
+    )
+    result = agent.run_sync("test")
+    assert result.output == "done"
+    assert any(isinstance(message, ModelRequest) for message in model_messages)
+    return executions, model_messages
+
+
+@pytest.mark.parametrize("tool_name", SQL_CAPABLE_TOOLS)
+def test_real_agent_denies_prohibited_sql_for_every_sql_capable_tool(tool_name):
+    executions, messages = _run_hooked_agent(
+        tool_name, "should not execute", sql="DROP TABLE customers"
+    )
+
+    assert executions == []
+    assert "SQL validation error" in repr(messages)
+
+
+@pytest.mark.parametrize("tool_name", SQL_CAPABLE_TOOLS)
+def test_real_agent_enriches_retryable_errors_for_every_sql_capable_tool(tool_name):
+    from pydantic_ai.messages import ModelRequest, ToolReturnPart
+
+    retryable_error = _error_json(
+        "retryable_syntax",
+        "Parser Error: Cannot use INTERVAL with string literal",
+    )
+    executions, messages = _run_hooked_agent(
+        tool_name, retryable_error, sql="SELECT INTERVAL '1 day'"
+    )
+
+    assert executions == ["SELECT INTERVAL '1 day'"]
+    tool_returns = [
+        part
+        for message in messages
+        if isinstance(message, ModelRequest)
+        for part in message.parts
+        if isinstance(part, ToolReturnPart)
+    ]
+    assert len(tool_returns) == 1
+    assert "CAST" in tool_returns[0].model_response_str()
+    assert "TIMESTAMP" in tool_returns[0].model_response_str()

@@ -78,7 +78,7 @@ Seeknal's DuckDB engine provides a lightweight, pure-Python alternative to Spark
 
 ### Prerequisites
 
-- Python 3.11+
+- Python 3.11.5+
 - No JVM or Spark installation required!
 
 ### Install Dependencies

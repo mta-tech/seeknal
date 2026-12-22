@@ -288,7 +288,7 @@ You have persistent memory across sessions. Use it wisely:
 - Before writing, call `read_memory` to check what's already saved — avoid duplicates
 - Save: table names with column types, row counts, useful join patterns, \
 business definitions, DuckDB syntax you discovered
-- Use `update_memory` to refine existing entries instead of `write_memory` to append duplicates
+- Use `write_memory(content, old_text=...)` to replace an existing entry without duplicating it
 - Keep entries concise — one line per fact, grouped by topic"""
 
 

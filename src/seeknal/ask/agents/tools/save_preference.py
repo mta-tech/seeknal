@@ -11,6 +11,8 @@ from __future__ import annotations
 import re
 from urllib.parse import urlparse
 
+from ._security import is_restricted_project_path
+
 _PREF_MAX_LEN = 500
 _PREF_MIN_LEN = 4
 _PREFERENCES_FILENAME = "preferences.yml"
@@ -84,6 +86,8 @@ def save_preference(preference: str) -> str:
     cleaned = cleaned.replace("\\", "\\\\").replace('"', '\\"').replace("\n", " ")
 
     path = ctx.project_path / _PREFERENCES_FILENAME
+    if is_restricted_project_path(path, ctx.project_path):
+        return "Error: restricted preferences path."
     existing = _read_existing(path)
     # Dedupe — preferences should be idempotent.
     if any(cleaned == line.strip() for line in existing):
@@ -111,6 +115,8 @@ def load_preferences(project_path) -> list[str]:
     from pathlib import Path as _Path
 
     path = _Path(project_path) / _PREFERENCES_FILENAME
+    if is_restricted_project_path(path, _Path(project_path)):
+        return []
     return _read_existing(path)
 
 

@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from seeknal.ask.agents.tools._security import is_ontology_path
+from seeknal.ask.agents.tools._security import is_restricted_project_path
 
 _SUPPORTED_SUFFIXES = {".md", ".yml", ".yaml", ".txt"}
 _MAX_FILES_SHOWN = 50
@@ -48,7 +48,7 @@ def list_context_files() -> str:
 
     entries = []
     for path in sorted(context_dir.rglob("*")):
-        if not path.is_file() or is_ontology_path(path, ctx.project_path):
+        if not path.is_file() or is_restricted_project_path(path, ctx.project_path):
             continue
         if path.suffix.lower() not in _SUPPORTED_SUFFIXES:
             continue

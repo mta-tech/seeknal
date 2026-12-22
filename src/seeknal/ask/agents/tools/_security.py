@@ -85,6 +85,17 @@ def is_ontology_path(path: Path, project_root: Path) -> bool:
     return False
 
 
+def is_restricted_project_path(path: Path, project_root: Path) -> bool:
+    """Check already joined paths used by domain tools and workspace storage."""
+    target = path.resolve()
+    return (
+        not target.is_relative_to(project_root.resolve())
+        or path.name.lower() in BLOCKED_FILES
+        or target.name.lower() in BLOCKED_FILES
+        or is_ontology_path(path, project_root)
+    )
+
+
 def validate_project_path(path: str, project_path: Path) -> Path:
     """Validate and resolve a file path with defense-in-depth.
 

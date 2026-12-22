@@ -10,7 +10,7 @@ development and feature engineering. DuckDB is perfect for:
 - Running analytics locally without Spark infrastructure
 
 Prerequisites:
-- Python 3.11+
+- Python 3.11.5+
 - Seeknal installed: pip install seeknal
 - pandas installed: pip install pandas
 

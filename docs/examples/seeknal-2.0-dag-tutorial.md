@@ -9,7 +9,7 @@ This tutorial demonstrates the DAG (Directed Acyclic Graph) infrastructure in Se
 
 ## Prerequisites
 
-- Python 3.11+
+- Python 3.11.5+
 - Seeknal installed (`pip install seeknal`)
 
 ## Project Structure

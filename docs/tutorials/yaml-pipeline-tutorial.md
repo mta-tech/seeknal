@@ -65,7 +65,7 @@ Seeknal's YAML pipeline workflow provides a **dbt-like experience** for defining
 
 Before starting, ensure you have:
 
-- ✅ Python 3.11 or higher
+- ✅ Python 3.11.5 or higher
 - ✅ Seeknal installed: `pip install seeknal`
 - ✅ A terminal/shell with basic commands
 - ✅ Text editor (VS Code, vim, nano, etc.)

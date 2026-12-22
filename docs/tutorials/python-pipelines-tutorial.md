@@ -6,7 +6,7 @@ Learn how to use Seeknal's Python pipeline API to build data transformation work
 
 ## Prerequisites
 
-- Python 3.11+
+- Python 3.11.5+
 - uv installed (for dependency management)
   ```bash
   curl -LsSf https://astral.sh/uv/install.sh | sh

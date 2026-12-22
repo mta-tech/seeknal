@@ -14,7 +14,7 @@
     </p>
 </div>
 
-Seeknal is an all-in-one platform for data and AI/ML engineering. Define pipelines in YAML or Python, run them through a safe `draft → dry-run → apply` workflow, and materialize outputs to PostgreSQL and Apache Iceberg simultaneously. Python 3.11+ required.
+Seeknal is an all-in-one platform for data and AI/ML engineering. Define pipelines in YAML or Python, run them through a safe `draft → dry-run → apply` workflow, and materialize outputs to PostgreSQL and Apache Iceberg simultaneously. Python 3.11.5+ required.
 
 **Seeknal 2.15.5** fixes the subagents of `seeknal ask chat`, which stopped with an
 error on a new install; see the [2.15.5 release notes](docs/releases/2.15.5.md).

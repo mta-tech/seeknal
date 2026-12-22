@@ -581,7 +581,7 @@ agent_harness:
     enabled: true
     context_manager: auto      # auto = full mode on, read-only analysis mode off
     context_manager_max_tokens: 128000
-    eviction_token_limit: 20000
+    eviction_token_limit: 20000  # no effect
     patch_tool_calls: true
     microcompact:
       enabled: true

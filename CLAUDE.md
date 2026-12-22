@@ -4,7 +4,7 @@
 
 **Seeknal** is an all-in-one platform for data and AI/ML engineering, providing feature store capabilities and data transformation pipelines. It abstracts away complexity in data transformation and ML feature engineering.
 
-- **Language**: Python 3.11+
+- **Language**: Python 3.11.5+
 - **Main Dependencies**: DuckDB, PySpark, Typer (CLI), SQLModel, Pydantic
 - **Database**: SQLite (default) or Turso (production)
 - **Architecture**: Multi-engine data processing (DuckDB + Spark)

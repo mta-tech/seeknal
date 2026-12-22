@@ -11,7 +11,7 @@ Both processors implement the HistoryProcessor protocol:
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from pydantic_ai.messages import (
     ModelMessage,
@@ -124,12 +124,7 @@ class MicrocompactProcessor:
                     content_str = part.content if isinstance(part.content, str) else str(part.content)
                     if content_str != _CLEARED_PLACEHOLDER:
                         new_parts.append(
-                            ToolReturnPart(
-                                tool_name=part.tool_name,
-                                content=_CLEARED_PLACEHOLDER,
-                                tool_call_id=part.tool_call_id,
-                                timestamp=part.timestamp,
-                            )
+                            replace(part, content=_CLEARED_PLACEHOLDER)
                         )
                         modified = True
                     else:
@@ -311,12 +306,7 @@ class SqlResultCompactor:
                 # Only replace if compaction actually reduced size
                 if len(compacted) < len(content_str):
                     new_parts.append(
-                        ToolReturnPart(
-                            tool_name=part.tool_name,
-                            content=compacted,
-                            tool_call_id=part.tool_call_id,
-                            timestamp=part.timestamp,
-                        )
+                        replace(part, content=compacted)
                     )
                     modified = True
                 else:
