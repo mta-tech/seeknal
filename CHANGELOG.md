@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.15.5]
+
+See the [2.15.5 release notes](docs/releases/2.15.5.md).
+
+### Fixed
+- On a new install, every subagent of `seeknal ask chat` (`lineage_investigator`, `planner` and `research`) stopped with a `read_memory` tool name conflict, and the main agent had to do the work itself. Subagents now run with every supported pydantic-deep version.
+
+### Changed
+- Subagents of `seeknal ask chat` have the same tools with every pydantic-deep version: they read the project with the tools of the main agent, and `planner` can also ask a question and save a plan. They do not run shell commands and, besides plans and Ask's memory notes, do not write files.
+
 ## [2.15.4]
 
 See the [2.15.4 release notes](docs/releases/2.15.4.md).
