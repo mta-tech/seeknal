@@ -122,6 +122,7 @@ def test_run_names_the_files_it_could_not_read(project):
 
     result = invoke("run")
 
+    assert result.exit_code != 0
     assert "broken.py" in result.output
     assert "no_such_package_xyz" in result.output
     assert "bad.yml" in result.output

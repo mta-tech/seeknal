@@ -186,6 +186,14 @@ decorator parameters and feature-group/SOA parameters participate in that
 fingerprint; undeclared Python CLI keys do not invalidate every Python node.
 Expect a one-time rerun when moving a pre-2.13.0 project to 2.13.x.
 
+A Python step also reruns when its file's code or PEP 723 header changes.
+Comments and formatting do not count; docstrings do. An edit anywhere in the
+file reruns every step in that file, except Python sources, whose function does
+not run. Edits to code the file imports from elsewhere do not count; use
+`seeknal run --full` after changing such code. Expect a one-time rerun of Python
+steps after upgrading to 2.16.0, and after changing the Python version Seeknal
+runs on.
+
 ## Empty SQL outputs and materialization
 
 A SELECT returning zero rows publishes a typed empty intermediate parquet,
