@@ -14,6 +14,13 @@ def runner():
 
 
 @pytest.fixture
+def project_dir(tmp_path, monkeypatch):
+    """Run the test in an empty project folder."""
+    monkeypatch.chdir(tmp_path)
+    return tmp_path
+
+
+@pytest.fixture
 def valid_key():
     return Fernet.generate_key().decode()
 
@@ -121,11 +128,10 @@ def test_remove_source_not_found(runner):
     assert "not found" in result.stdout
 
 
-def test_list_configured_sources_from_agent_config(runner):
+def test_list_configured_sources_from_agent_config(runner, project_dir):
     """List shows seeknal_agent.yml sources before legacy REPL sources."""
-    with runner.isolated_filesystem():
-        Path("seeknal_agent.yml").write_text(
-            """
+    Path("seeknal_agent.yml").write_text(
+        """
 sources:
   warehouse:
     source_kind: connected
@@ -135,9 +141,9 @@ sources:
     access: read_only
     role: business_source_of_truth
 """.strip()
-        )
+    )
 
-        result = runner.invoke(app, ["list"])
+    result = runner.invoke(app, ["list"])
 
     assert result.exit_code == 0
     assert "warehouse" in result.stdout
@@ -145,10 +151,9 @@ sources:
     assert "read_only" in result.stdout
 
 
-def test_status_shows_context_sync_state(runner):
-    with runner.isolated_filesystem():
-        Path("seeknal_agent.yml").write_text(
-            """
+def test_status_shows_context_sync_state(runner, project_dir):
+    Path("seeknal_agent.yml").write_text(
+        """
 sources:
   warehouse:
     source_kind: connected
@@ -158,10 +163,10 @@ sources:
     access: read_only
     role: business_source_of_truth
 """.strip()
-        )
+    )
 
-        sync = runner.invoke(app, ["sync", "warehouse"])
-        status = runner.invoke(app, ["status"])
+    sync = runner.invoke(app, ["sync", "warehouse"])
+    status = runner.invoke(app, ["status"])
 
     assert sync.exit_code == 0
     assert "metadata_only" in sync.stdout
@@ -170,10 +175,9 @@ sources:
     assert "metadata_only" in status.stdout
 
 
-def test_inspect_configured_source(runner):
-    with runner.isolated_filesystem():
-        Path("seeknal_agent.yml").write_text(
-            """
+def test_inspect_configured_source(runner, project_dir):
+    Path("seeknal_agent.yml").write_text(
+        """
 sources:
   warehouse:
     source_kind: connected
@@ -184,9 +188,9 @@ sources:
     role: business_source_of_truth
     description: Analytics warehouse
 """.strip()
-        )
+    )
 
-        result = runner.invoke(app, ["inspect", "wh"])
+    result = runner.invoke(app, ["inspect", "wh"])
 
     assert result.exit_code == 0
     assert "Name: warehouse" in result.stdout
@@ -194,37 +198,35 @@ sources:
     assert "Analytics warehouse" in result.stdout
 
 
-def test_connect_writes_source_registry_entry(runner):
-    with runner.isolated_filesystem():
-        result = runner.invoke(
-            app,
-            [
-                "connect",
-                "warehouse",
-                "--connector",
-                "postgresql",
-                "--namespace",
-                "wh",
-                "--dsn-env",
-                "WAREHOUSE_DSN",
-                "--description",
-                "Analytics warehouse",
-            ],
-        )
+def test_connect_writes_source_registry_entry(runner, project_dir):
+    result = runner.invoke(
+        app,
+        [
+            "connect",
+            "warehouse",
+            "--connector",
+            "postgresql",
+            "--namespace",
+            "wh",
+            "--dsn-env",
+            "WAREHOUSE_DSN",
+            "--description",
+            "Analytics warehouse",
+        ],
+    )
 
-        assert result.exit_code == 0
-        text = Path("seeknal_agent.yml").read_text()
-        assert "warehouse:" in text
-        assert "namespace: wh" in text
-        assert "dsn_env: WAREHOUSE_DSN" in text
-        assert "access: read_only" in text
-        assert "default: auto" in text
+    assert result.exit_code == 0
+    text = Path("seeknal_agent.yml").read_text()
+    assert "warehouse:" in text
+    assert "namespace: wh" in text
+    assert "dsn_env: WAREHOUSE_DSN" in text
+    assert "access: read_only" in text
+    assert "default: auto" in text
 
 
-def test_connect_refuses_duplicate_without_force(runner):
-    with runner.isolated_filesystem():
-        Path("seeknal_agent.yml").write_text(
-            """
+def test_connect_refuses_duplicate_without_force(runner, project_dir):
+    Path("seeknal_agent.yml").write_text(
+        """
 sources:
   warehouse:
     source_kind: connected
@@ -234,15 +236,15 @@ sources:
     access: read_only
     role: business_source_of_truth
 """.strip()
-        )
+    )
 
-        result = runner.invoke(app, ["connect", "warehouse", "--connector", "postgresql"])
+    result = runner.invoke(app, ["connect", "warehouse", "--connector", "postgresql"])
 
-        assert result.exit_code == 1
-        assert "already exists" in result.stdout or "already exists" in result.stderr
+    assert result.exit_code == 1
+    assert "already exists" in result.stdout or "already exists" in result.stderr
 
 
-def test_source_test_uses_read_only_repl_discovery(runner):
+def test_source_test_uses_read_only_repl_discovery(runner, project_dir):
     class FakeRepl:
         attached = {"wh"}
 
@@ -254,9 +256,8 @@ def test_source_test_uses_read_only_repl_discovery(runner):
             assert '"wh".information_schema.tables' in sql
             return ["table_count"], [(7,)]
 
-    with runner.isolated_filesystem():
-        Path("seeknal_agent.yml").write_text(
-            """
+    Path("seeknal_agent.yml").write_text(
+        """
 sources:
   warehouse:
     source_kind: connected
@@ -266,24 +267,23 @@ sources:
     access: read_only
     role: business_source_of_truth
 """.strip()
-        )
-        with patch("seeknal.cli.repl.REPL", FakeRepl):
-            result = runner.invoke(app, ["test", "wh"])
+    )
+    with patch("seeknal.cli.repl.REPL", FakeRepl):
+        result = runner.invoke(app, ["test", "wh"])
 
     assert result.exit_code == 0
     assert "7 table(s) visible" in result.stdout
 
 
-def test_source_test_fails_when_namespace_not_attached(runner):
+def test_source_test_fails_when_namespace_not_attached(runner, project_dir):
     class FakeRepl:
         attached = set()
 
         def __init__(self, project_path=None, skip_history=False):
             pass
 
-    with runner.isolated_filesystem():
-        Path("seeknal_agent.yml").write_text(
-            """
+    Path("seeknal_agent.yml").write_text(
+        """
 sources:
   warehouse:
     source_kind: connected
@@ -293,9 +293,9 @@ sources:
     access: read_only
     role: business_source_of_truth
 """.strip()
-        )
-        with patch("seeknal.cli.repl.REPL", FakeRepl):
-            result = runner.invoke(app, ["test", "wh"])
+    )
+    with patch("seeknal.cli.repl.REPL", FakeRepl):
+        result = runner.invoke(app, ["test", "wh"])
 
     assert result.exit_code == 1
     assert "was not attached" in result.stdout

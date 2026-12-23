@@ -7,7 +7,7 @@ from pathlib import Path
 
 import yaml
 
-from seeknal.ask.agents.tools._security import is_ontology_path
+from seeknal.ask.agents.tools._security import is_restricted_project_path
 from seeknal.ask.agents.tools.list_sql_pairs import (
     _SEARCH_STOP_WORDS,
     _normalize_search_text,
@@ -157,7 +157,7 @@ def _iter_pair_files(project_root: Path):
                 continue
             if path.is_symlink() or not path.resolve().is_relative_to(project_root):
                 continue
-            if not is_ontology_path(path, project_root):
+            if not is_restricted_project_path(path, project_root):
                 yield path
 
 

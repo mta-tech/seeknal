@@ -15,7 +15,7 @@ This system runs locally using Claude Code with custom commands and agents. No t
 ## Environment
 
 - **Platform**: macOS/Linux/Windows (Claude Code supported)
-- **Runtime**: Python 3.11+
+- **Runtime**: Python 3.11.5+
 - **Configuration**: `.claude/` directory
 
 ## Configuration

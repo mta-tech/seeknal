@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+- Seeknal Ask runs on pydantic-deep 0.5.1 and pydantic-ai 2. Seeknal now needs Python 3.11.5 or newer, pydantic 2.12.5 or newer, pydantic-deep 0.5.x and pydantic-ai-slim 2.80 to 2.82. Chats saved with 2.15 resume as before.
+- pydantic-ai's startup banner and daily update check are turned off.
+- Ask no longer runs scripts that come with a skill. Skills and their files still load.
+- The agent and its subagents can also search and delete their own memory notes, and a subagent can ask the main agent a question. In team mode, members read the project with the same tools as `research` instead of general file tools.
+- With `auto_summarization` on, the agent no longer has a tool to search the summarized part of the conversation.
+- Ask skips `SEEKNAL_ASK.md`, context files, SQL pairs, source context and Ask tests that are links to files outside the project, and does not write memory or plans through such links.
+- Ask's tools for context files, SQL pairs, Ask tests, preferences and file imports also refuse `.env` and `profiles.yml` when they are reached through a link or under another name.
+
+### Fixed
+- `seeknal ask chat` now shows the tokens and cost so far in the chat when cost tracking is on, or "unknown" for a model with no known price.
+- In connected-source analysis mode, the agent's tool calls run one at a time, as intended.
+
 ## [2.15.5]
 
 See the [2.15.5 release notes](docs/releases/2.15.5.md).

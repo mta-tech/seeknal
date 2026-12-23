@@ -31,7 +31,7 @@ Before starting, ensure you have:
 
 | Requirement | Version | Check |
 |-------------|---------|-------|
-| Python | 3.11+ | `python --version` |
+| Python | 3.11.5+ | `python --version` |
 | pip | Latest | `pip --version` |
 
 That's it! No databases, no infrastructure, no complex setup.
@@ -42,10 +42,10 @@ That's it! No databases, no infrastructure, no complex setup.
     python --version
     ```
 
-    - If you see **Python 3.11+** — You're ready to go!
-    - If you see **Python 3.10 or earlier** — Install a newer version from [python.org](https://www.python.org/downloads/)
+    - If you see **Python 3.11.5+** — You're ready to go!
+    - If you see **a version before 3.11.5** — Install a newer version from [python.org](https://www.python.org/downloads/)
 
-    Seeknal requires Python 3.11 or higher.
+    Seeknal requires Python 3.11.5 or higher.
 
 ---
 

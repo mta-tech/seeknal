@@ -32,7 +32,7 @@ Three custom data sources that pull from external systems:
 Before starting, ensure you've completed:
 
 - [ ] [Chapter 8: Python Pipelines](8-python-pipelines.md) — `@source` and `@transform` basics
-- [ ] Python 3.11+ and `uv` installed
+- [ ] Python 3.11.5+ and `uv` installed
 - [ ] Familiarity with `ctx.ref()` for cross-node references
 
 ---

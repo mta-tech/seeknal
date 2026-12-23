@@ -23,7 +23,7 @@ The ML Engineer path teaches you to build production-grade feature stores and ML
 Before starting this path, ensure you have:
 
 - **[DE Path Chapter 1](../data-engineer-path/1-elt-pipeline.md)** completed — You'll use the e-commerce data
-- Python 3.11+ and `uv` installed (`curl -LsSf https://astral.sh/uv/install.sh | sh`)
+- Python 3.11.5+ and `uv` installed (`curl -LsSf https://astral.sh/uv/install.sh | sh`)
 - Understanding of ML features and training data
 
 ---

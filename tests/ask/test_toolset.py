@@ -166,6 +166,8 @@ def test_create_agent_omits_ask_user_in_gateway_and_uses_analysis_for_connected_
         assert mock_toolset.call_args.kwargs["mode"] == "analysis"
         assert mock_toolset.call_args.kwargs["include_ask_user"] is False
         assert mock_deps.call_args[1]["ask_user"] is None
+        assert mock_create.call_args.kwargs["max_tool_concurrency"] == 1
+        assert mock_create.call_args.kwargs["include_monitoring"] is False
 
 
 def test_create_agent_includes_ask_user_in_interactive_analysis_mode(tmp_path: Path):
@@ -296,7 +298,9 @@ def test_create_agent_applies_agent_harness_config(tmp_path: Path):
         assert kwargs["context_manager"] is False
         assert kwargs["context_manager_max_tokens"] == 128000
         assert kwargs["summarization_model"] == "openai:gpt-4.1-mini"
-        assert kwargs["eviction_token_limit"] == 50000
+        # Eviction stays off: in 2.15 it never succeeded, and the preview
+        # points the agent at a read_file tool that Ask does not have.
+        assert kwargs["eviction_token_limit"] is None
         assert kwargs["patch_tool_calls"] is False
         assert kwargs["subagents"] == []
         assert kwargs["plans_dir"] == ".seeknal/custom-plans"

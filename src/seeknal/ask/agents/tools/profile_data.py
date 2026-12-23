@@ -2,6 +2,8 @@
 
 from pathlib import Path
 
+from ._security import BLOCKED_FILES
+
 
 async def profile_data(file_path: str = "") -> str:
     """Profile CSV files in data/ — schema, nulls, uniques, sample values, join-key candidates.
@@ -31,7 +33,11 @@ def _profile_all(data_dir: Path) -> str:
     """List all CSVs with quick stats."""
     import duckdb
 
-    csvs = sorted(data_dir.glob("*.csv"))
+    csvs = sorted(
+        path for path in data_dir.glob("*.csv")
+        if path.name.lower() not in BLOCKED_FILES
+        and path.resolve().name.lower() not in BLOCKED_FILES
+    )
     if not csvs:
         return "No CSV files found in data/."
 

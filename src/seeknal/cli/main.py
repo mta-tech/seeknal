@@ -1029,7 +1029,7 @@ agent_harness:
     enabled: false
     context_manager: auto
     context_manager_max_tokens:
-    eviction_token_limit: 20000
+    eviction_token_limit: 20000  # no effect
     patch_tool_calls: true
     microcompact:
       enabled: true

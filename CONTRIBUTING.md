@@ -74,7 +74,7 @@ No special requirements — use the standard PR template. Just describe what cha
 
 ### Prerequisites
 
-- Python 3.11+
+- Python 3.11.5+
 - [uv](https://docs.astral.sh/uv/) (recommended) or pip
 
 ### Full Setup

@@ -10,7 +10,7 @@ from typing import Any
 
 from pydantic_ai.toolsets import FunctionToolset
 
-from pydantic_deep.toolsets.plan import (
+from pydantic_deep.features.plan import (
     PLANNER_DESCRIPTION,
     PLANNER_INSTRUCTIONS,
     create_plan_toolset,
@@ -185,9 +185,13 @@ def create_subagent_factory(
         return create_deep_agent(
             model=model,
             instructions=config["instructions"] + _PROJECT_TOOLS_NOTE,
-            toolsets=config["toolsets"],
+            # Team members are spawned without toolsets; give them the same
+            # project read tools as research.
+            toolsets=config.get("toolsets") or [create_pipeline_toolset()],
+            eviction_token_limit=None,  # As for the main agent.
             include_filesystem=False,
             include_execute=False,
+            include_monitoring=False,
             include_subagents=False,
             include_skills=False,
             include_plan=False,

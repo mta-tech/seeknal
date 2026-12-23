@@ -69,7 +69,7 @@ Before starting, ensure you have:
 
 | Requirement | Version | Check Command |
 |-------------|---------|---------------|
-| Python | 3.11 or higher | `python --version` |
+| Python | 3.11.5 or higher | `python --version` |
 | pip | Latest | `pip --version` |
 | uv (recommended) | Latest | `uv --version` |
 
