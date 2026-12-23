@@ -436,6 +436,10 @@ try:
     # Execute the function
     func = getattr(module, "{func_name}")
     result = func(ctx)
+    if result is None:
+        # Without a result there is nothing to write, and an older result
+        # file would be read in its place
+        sys.exit("{self.node.id} returned no data. A Python step must return a pandas DataFrame.")
     print(f"Executed {func_name} successfully")
 finally:
     ctx.close()

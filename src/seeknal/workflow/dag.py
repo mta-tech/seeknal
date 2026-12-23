@@ -237,6 +237,8 @@ class DAGBuilder:
 
         # Errors collected during parsing
         self._parse_errors: list[str] = []
+        # Python files that could not be read; build() stops on these
+        self._python_file_errors: list[str] = []
 
         # Profile config (for default materialization settings)
         self.profile: dict[str, Any] = {}
@@ -537,6 +539,18 @@ class DAGBuilder:
         for py_file in python_files:
             self._parse_python_file(py_file)
 
+        # A file that cannot be read has no steps, so carrying on would
+        # silently drop them from the run.
+        if self._python_file_errors:
+            problems = self._python_file_errors + self._parse_errors
+            details = "\n".join(f"  - {problem}" for problem in problems)
+            raise ValueError(
+                f"Could not read {len(self._python_file_errors)} Python file(s):\n{details}\n"
+                "Seeknal imports each Python file to find its steps. Fix the file, or "
+                "import a package that only the step's script dependencies provide "
+                "inside the step's function."
+            )
+
         # Extract dependencies and build edges
         for node in self.nodes.values():
             self._extract_dependencies(node)
@@ -693,6 +707,7 @@ class DAGBuilder:
 
             # Extract dependencies via AST
             deps_map = discoverer.extract_dependencies_ast(file_path)
+            code_hash = discoverer.code_hash(file_path)
 
             for node_meta in nodes:
                 kind_str = node_meta["kind"]
@@ -726,6 +741,10 @@ class DAGBuilder:
                     "description": node_meta.get("description"),
                     "tags": node_meta.get("tags", []),
                 }
+                # The file's code decides what the step computes, so an edit to
+                # it reruns the step. A Python source's function does not run.
+                if kind_str != "source":
+                    yaml_data["code_hash"] = code_hash
 
                 # Add kind-specific fields
                 if kind_str == "source":
@@ -834,11 +853,11 @@ class DAGBuilder:
                 self.nodes[qualified_name] = node
 
         except SyntaxError as e:
-            self._parse_errors.append(f"Syntax error in {file_path}: {e}")
+            self._python_file_errors.append(f"Syntax error in {file_path}: {e}")
         except ImportError as e:
-            self._parse_errors.append(f"Import error in {file_path}: {e}")
+            self._python_file_errors.append(f"Import error in {file_path}: {e}")
         except Exception as e:
-            self._parse_errors.append(f"Error processing {file_path}: {e}")
+            self._python_file_errors.append(f"Error processing {file_path}: {e}")
 
     def _extract_dependencies(self, node: DAGNode) -> None:
         """

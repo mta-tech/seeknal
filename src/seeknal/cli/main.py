@@ -5716,7 +5716,11 @@ def env_plan(
 
     # Build current manifest from YAML files
     dag_builder = DAGBuilder(project_path=project_path, profile_path=profile_path)
-    dag_builder.build()
+    try:
+        dag_builder.build()
+    except ValueError as e:
+        _echo_error(f"DAG build failed: {e}")
+        raise typer.Exit(1)
     _validate_dag_exposures(dag_builder)
     _report_graph_problems(dag_builder)
 

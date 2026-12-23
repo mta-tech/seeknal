@@ -221,8 +221,12 @@ class PipelineContext:
         output_path = self.target_dir / "intermediate" / f"{node_id.replace('.', '_')}.parquet"
         output_path.parent.mkdir(parents=True, exist_ok=True)
 
-        if hasattr(actual_df, "to_parquet"):
-            actual_df.to_parquet(output_path, index=False)
+        if not hasattr(actual_df, "to_parquet"):
+            raise TypeError(
+                f"{node_id} returned a {type(actual_df).__name__}. "
+                "A Python step must return a pandas DataFrame."
+            )
+        actual_df.to_parquet(output_path, index=False)
 
         # Write metadata sidecar for FeatureFrame round-trip
         if meta_to_write:
