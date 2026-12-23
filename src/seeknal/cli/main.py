@@ -2052,6 +2052,45 @@ def _echo_upstream_included(upstream: set[str], limit: int = 10) -> None:
     )
 
 
+def _consolidate_entities(target_path, manifest_nodes, nodes_to_run, run_state) -> None:
+    """Build the per-entity feature store after a run (best-effort)."""
+    try:
+        # Check if any FG nodes succeeded
+        changed_fgs = set()
+        for node_id in nodes_to_run:
+            if (
+                node_id.startswith("feature_group.")
+                and node_id in run_state.nodes
+                and run_state.nodes[node_id].is_success()
+            ):
+                changed_fgs.add(node_id.split(".", 1)[1])
+
+        if changed_fgs:
+            from seeknal.workflow.consolidation.consolidator import EntityConsolidator
+
+            consolidator = EntityConsolidator(target_path)
+            results = consolidator.consolidate_all(
+                manifest_nodes,
+                changed_fgs=changed_fgs,
+            )
+            for result in results:
+                if result.success:
+                    _echo_success(
+                        f"Consolidated entity '{result.entity_name}': "
+                        f"{result.fg_count} FGs, {result.row_count} rows "
+                        f"in {result.duration_seconds:.2f}s"
+                    )
+                else:
+                    _echo_warning(
+                        f"Entity consolidation failed for '{result.entity_name}': "
+                        f"{result.error}"
+                    )
+    except Exception as exc:
+        import logging
+
+        logging.getLogger(__name__).warning("Entity consolidation failed: %s", exc)
+
+
 def _run_yaml_pipeline(
     cli_overrides: dict[str, Any] | None = None,
     run_id: str | None = None,
@@ -2492,6 +2531,11 @@ def _run_yaml_pipeline(
         except Exception:
             pass  # best-effort
 
+        if not dry_run:
+            _consolidate_entities(
+                target_path, _manifest.nodes, nodes_to_run, _runner.run_state
+            )
+
         if parallel_summary.failed_nodes > 0:
             raise typer.Exit(1)
 
@@ -2823,41 +2867,7 @@ def _run_yaml_pipeline(
 
     # Step 6b: Entity consolidation (best-effort)
     if not dry_run:
-        try:
-            # Check if any FG nodes succeeded
-            changed_fgs = set()
-            for node_id in nodes_to_run:
-                if (
-                    node_id.startswith("feature_group.")
-                    and node_id in run_state.nodes
-                    and run_state.nodes[node_id].is_success()
-                ):
-                    changed_fgs.add(node_id.split(".", 1)[1])
-
-            if changed_fgs:
-                from seeknal.workflow.consolidation.consolidator import EntityConsolidator
-
-                consolidator = EntityConsolidator(target_path)
-                results = consolidator.consolidate_all(
-                    manifest.nodes,
-                    changed_fgs=changed_fgs,
-                )
-                for result in results:
-                    if result.success:
-                        _echo_success(
-                            f"Consolidated entity '{result.entity_name}': "
-                            f"{result.fg_count} FGs, {result.row_count} rows "
-                            f"in {result.duration_seconds:.2f}s"
-                        )
-                    else:
-                        _echo_warning(
-                            f"Entity consolidation failed for '{result.entity_name}': "
-                            f"{result.error}"
-                        )
-        except Exception as exc:
-            import logging
-
-            logging.getLogger(__name__).warning("Entity consolidation failed: %s", exc)
+        _consolidate_entities(target_path, manifest.nodes, nodes_to_run, run_state)
 
     # Step 7: Print summary
     total_duration = time.time() - start_time
