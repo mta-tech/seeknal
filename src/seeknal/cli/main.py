@@ -2066,7 +2066,7 @@ def _govern_step_loop(project_path: Path, project_name: Optional[str] = None) ->
     catalog_io = get_catalog_io(project_path=project_path)
     if catalog_io is None:
         return
-    if project_name and not catalog_io.project:
+    if project_name and not getattr(catalog_io, "project", None):
         catalog_io.project = project_name
     click_ctx = click.get_current_context(silent=True)
     if click_ctx is not None:

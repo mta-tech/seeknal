@@ -96,7 +96,8 @@ class ExecutionSummary:
 
 def is_governed_stop(result: Any) -> bool:
     """True when a governed run refused to start a step (revoked or not authorized)."""
-    return bool((getattr(result, "metadata", None) or {}).get("governed_stop"))
+    metadata = getattr(result, "metadata", None)
+    return isinstance(metadata, dict) and metadata.get("governed_stop") is True
 
 
 def flush_governed_lineage() -> None:
@@ -168,7 +169,7 @@ class DAGRunner:
         catalog_io = get_catalog_io(
             project_path=getattr(self.exec_context, "workspace_path", None) or Path.cwd()
         )
-        if catalog_io is not None and not catalog_io.project:
+        if catalog_io is not None and not getattr(catalog_io, "project", None):
             # SEEKNAL_PROJECT_NAME / ATLAS_PROJECT from the environment comes first
             if hasattr(self, "manifest") and self.manifest and getattr(self.manifest, "project", None):
                 catalog_io.project = self.manifest.project

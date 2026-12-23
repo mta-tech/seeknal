@@ -467,10 +467,16 @@ def _execute_pipeline(
     """Run the pipeline, then flush lineage events of a governed run."""
     from seeknal.workflow.runner import flush_governed_lineage
 
+    from seeknal.workflow.runner import is_governed_stop
+
     try:
-        return _execute_pipeline_layers(builder, max_workers, continue_on_error, full_refresh)
+        results = _execute_pipeline_layers(builder, max_workers, continue_on_error, full_refresh)
     finally:
         flush_governed_lineage()
+    if any(is_governed_stop(r) for r in results):
+        # Fail the flow run: the governed run was revoked or a step was not authorized.
+        raise RuntimeError("Governed run stopped: revoked or unauthorized node start")
+    return results
 
 
 def _execute_pipeline_layers(
@@ -547,6 +553,8 @@ def _execute_pipeline_layers(
                 layer_results[nid] = PrefectNodeResult(
                     node_id=nid, status="failed", error_message=str(e)
                 )
+            if is_governed_stop(layer_results[nid]):
+                break
 
         # Batch state update (single write per layer)
         _batch_update_state(runner, layer_results)
@@ -877,6 +885,7 @@ def seeknal_backfill_flow(
     run_logger.info(f"Backfill: {len(intervals)} intervals for node '{node_id}'")
 
     results = []
+    governed_stopped = False
     for i, interval in enumerate(intervals, 1):
         interval_key = f"{interval.start.isoformat()}_{interval.end.isoformat()}"
         run_logger.info(f"  [{i}/{len(intervals)}] {interval_key}")
@@ -904,6 +913,7 @@ def seeknal_backfill_flow(
             })
             if is_governed_stop(result):
                 run_logger.error("Stopping backfill: revoked or unauthorized node start")
+                governed_stopped = True
                 break
         except Exception as e:
             results.append({
@@ -915,6 +925,8 @@ def seeknal_backfill_flow(
             })
 
     flush_governed_lineage()
+    if governed_stopped:
+        raise RuntimeError("Governed backfill stopped: revoked or unauthorized node start")
     return results
 
 

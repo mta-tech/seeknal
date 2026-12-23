@@ -91,16 +91,20 @@ def test_parallel_run_stops_at_a_refused_step(project, governed):
     fake.lineage_emitter.flush.assert_called()
 
 
-def test_env_apply_stops_at_a_refused_step(project, governed):
+@pytest.mark.parametrize("flags", [[], ["--parallel"]])
+def test_env_apply_stops_at_a_refused_step(project, governed, flags):
     fake, planned = governed
     set_catalog_io(None)
     assert invoke("env", "plan", "dev").exit_code == 0
     set_catalog_io(fake)
 
-    result = invoke("env", "apply", "dev", "--continue-on-error")
+    result = invoke("env", "apply", "dev", "--continue-on-error", *flags)
 
     assert result.exit_code != 0, result.output
-    assert len(fake.started) == 1, (fake.started, result.output)
+    state = project / "target" / "environments" / "dev" / "run_state.json"
+    assert '"applied": true' not in (state.read_text() if state.exists() else "")
+    if not flags:  # `--parallel` starts the other source of the same layer too
+        assert len(fake.started) == 1, (fake.started, result.output)
     assert "revoked or unauthorized" in result.output
     assert planned
     fake.lineage_emitter.flush.assert_called()

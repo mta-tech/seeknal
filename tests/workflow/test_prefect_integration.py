@@ -910,7 +910,8 @@ class TestGovernedStop:
         builder._build_runner.return_value = (runner, Path("/tmp/target"))
         builder.project_path = Path("/tmp/test")
 
-        _execute_pipeline(builder, max_workers=4, continue_on_error=True, full_refresh=True)
+        with pytest.raises(RuntimeError, match="Governed run stopped"):
+            _execute_pipeline(builder, max_workers=4, continue_on_error=True, full_refresh=True)
 
-        assert "y" not in called
+        assert called == ["a"]  # x shares the layer with a and does not start either
         mock_flush.assert_called_once()
