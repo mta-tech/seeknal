@@ -2052,6 +2052,27 @@ def _echo_upstream_included(upstream: set[str], limit: int = 10) -> None:
     )
 
 
+def _govern_step_loop(project_path: Path, project_name: Optional[str] = None) -> None:
+    """Set up a governed run for a CLI loop that calls executors itself.
+
+    DAGRunner.run does this for the runs it drives: it builds the run plan for
+    the project and flushes lineage events when the run ends.
+    """
+    import click
+
+    from seeknal.runtime.catalog_io import get_catalog_io
+    from seeknal.workflow.runner import flush_governed_lineage
+
+    catalog_io = get_catalog_io(project_path=project_path)
+    if catalog_io is None:
+        return
+    if project_name and not getattr(catalog_io, "project", None):
+        catalog_io.project = project_name
+    click_ctx = click.get_current_context(silent=True)
+    if click_ctx is not None:
+        click_ctx.call_on_close(flush_governed_lineage)
+
+
 def _consolidate_entities(target_path, manifest_nodes, nodes_to_run, run_state) -> None:
     """Build the per-entity feature store after a run (best-effort)."""
     try:
@@ -2554,6 +2575,10 @@ def _run_yaml_pipeline(
         profile_path=profile_path,
     )
 
+    from seeknal.workflow.runner import is_governed_stop
+
+    _govern_step_loop(project_path, project_path.name)
+
     # Step 5: Execute nodes in topological order
     import time
 
@@ -2739,6 +2764,11 @@ def _run_yaml_pipeline(
                 if not verbose:
                     _echo_info(f"  Details: {run_logger.log_path}")
 
+                if is_governed_stop(result):
+                    typer.echo("")
+                    _echo_error("Stopping execution due to revoked or unauthorized node start")
+                    break
+
                 if not continue_on_error:
                     typer.echo("")
                     _echo_error("Stopping execution due to failure")
@@ -2812,6 +2842,8 @@ def _run_yaml_pipeline(
                                     attempt=attempt + 1,
                                     total_attempts=total_attempts,
                                 )
+                                if is_governed_stop(result):
+                                    break
                         except Exception as e:
                             typer.echo(f"  Retry {attempt} failed: {e}")
                             run_logger.log_node(
@@ -2822,6 +2854,10 @@ def _run_yaml_pipeline(
                                 attempt=attempt + 1,
                                 total_attempts=total_attempts,
                             )
+                    if is_governed_stop(result):
+                        typer.echo("")
+                        _echo_error("Stopping execution due to revoked or unauthorized node start")
+                        break
 
         except Exception as e:
             duration = time.time() - node_start
@@ -5955,13 +5991,21 @@ def _run_in_environment(
         summary = parallel_runner.run(nodes_to_execute, dry_run=dry_run)
         print_parallel_summary(summary)
         failed = summary.failed_nodes
+        from seeknal.workflow.runner import is_governed_stop
+
+        governed_stopped = any(is_governed_stop(r) for r in summary.results)
     else:
         # Sequential execution
         import time as _time
 
+        from seeknal.workflow.runner import is_governed_stop
+
+        _govern_step_loop(project_path)
+
         successful = 0
         failed = 0
         failed_ids: set[str] = set()
+        governed_stopped = False
         order = runner._get_topological_order()
 
         for node_id in order:
@@ -5990,10 +6034,18 @@ def _run_in_environment(
                 _echo_error(f"  {node_name} failed: {result.error_message}")
                 failed += 1
                 failed_ids.add(node_id)
+                if is_governed_stop(result):
+                    _echo_error("  Stopping execution due to revoked or unauthorized node start")
+                    governed_stopped = True
+                    break
                 if not continue_on_error:
                     break
 
         _echo_info(f"\n  Results: {successful} succeeded, {failed} failed")
+
+    if governed_stopped:
+        # The governed run was revoked or a step was not authorized: not applied.
+        raise typer.Exit(1)
 
     # Create run_state.json marker for promote validation
     env_state_path = env_dir / "run_state.json"
@@ -6161,6 +6213,9 @@ def _promote_environment(
             profile_path=profile_path,
         )
         runner = DAGRunner(manifest, target_path=target_path, exec_context=exec_context)
+        from seeknal.workflow.runner import is_governed_stop
+
+        _govern_step_loop(project_path)
 
         remat_ok = 0
         remat_fail = 0
@@ -6175,6 +6230,9 @@ def _promote_environment(
             else:
                 _echo_error(f"  {node_name} failed: {node_result.error_message}")
                 remat_fail += 1
+                if is_governed_stop(node_result):
+                    _echo_error("  Stopping: revoked or unauthorized node start")
+                    raise typer.Exit(1)
 
         _echo_info(f"  Re-materialization: {remat_ok} succeeded, {remat_fail} failed")
         if remat_fail > 0:

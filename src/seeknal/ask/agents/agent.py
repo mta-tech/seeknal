@@ -78,9 +78,12 @@ def _effective_toolset_mode(configured_mode: str, governed_ontology: bool) -> st
     return "analysis" if governed_ontology else configured_mode
 
 
-def _ontology_context_toolsets(ontology_configured: bool, ontology_access):
-    """Return ontology-specific dynamic context toolsets when configured."""
-    if not ontology_configured:
+def _ontology_context_toolsets(ontology_configured: bool, ontology_access, governed: bool = False):
+    """Return ontology-specific dynamic context toolsets when configured.
+
+    A governed cell gets none: their ontology tools are not in GOVERNED_TOOL_NAMES.
+    """
+    if not ontology_configured or governed:
         return []
     from seeknal.ask.agents.context_toolset import SqlPairPrematchToolset
     from seeknal.ask.agents.ontology_toolset import OntologyPrematchToolset
@@ -352,17 +355,33 @@ def create_agent(
     )
     governed_ontology = bool(ontology_access is not None and ontology_access.governed)
 
-    # Create singleton REPL with safe connection
-    repl = REPL(project_path=project_path, skip_history=True)
-    configure_safe_connection(repl.conn)
+    from seeknal.ask.governed import GovernedAskContext, is_governed
+
+    governed_mode = is_governed()
+    if governed_mode and atlas_context is not None:
+        # query_atlas_table returns rows straight to the model, so it would skip
+        # the cell's egress tier (E0-E3) and tool allowlist. Governed cells read
+        # Atlas only through the governed execute_sql.
+        logger.warning("Ignoring the atlas work-item block: this is a governed Ask cell")
+        atlas_context = None
+        atlas_transport = None
+    if governed_mode:
+        gov_ctx = GovernedAskContext.from_env()
+        repl = gov_ctx.repl
+    else:
+        # Create singleton REPL with safe connection
+        repl = REPL(project_path=project_path, skip_history=True)
+        configure_safe_connection(repl.conn)
 
     # Discover project artifacts for context
     discovery = ArtifactDiscovery(project_path)
 
     # Set tool context (per-session via ContextVar — safe for concurrent sessions)
     session_id = uuid.uuid4().hex[:8]
-    ask_toolset_mode = _effective_toolset_mode(
-        get_ask_toolset_mode(agent_config), governed_ontology
+    ask_toolset_mode = (
+        "analysis"
+        if governed_mode
+        else _effective_toolset_mode(get_ask_toolset_mode(agent_config), governed_ontology)
     )
     analysis_toolset = ask_toolset_mode == "analysis"
 
@@ -373,6 +392,7 @@ def create_agent(
             project_path=project_path,
             session_id=session_id,
             disable_quality_gate=analysis_toolset,
+            is_governed=governed_mode,
         )
     )
 
@@ -394,7 +414,21 @@ def create_agent(
     tool_ctx.sql_timeout_seconds = get_sql_timeout_seconds(agent_config)
     from seeknal.ask.config import get_pg_passthrough_enabled, get_read_max_lines
 
-    tool_ctx.pg_passthrough = get_pg_passthrough_enabled(agent_config)
+    if governed_mode:
+        tool_ctx.pg_passthrough = False
+        tool_ctx.iba_engine_url = None
+        tool_ctx.iba_engine_api_key = ""
+        tool_ctx.iba_storage_presign_url = None
+        tool_ctx.iba_storage_api_key = ""
+    else:
+        tool_ctx.pg_passthrough = get_pg_passthrough_enabled(agent_config)
+        import os as _os
+
+        tool_ctx.iba_engine_url = _resolve_engine_base_url()
+        tool_ctx.iba_engine_api_key = _os.environ.get("IBA_ENGINE_API_KEY", "")
+        tool_ctx.iba_storage_presign_url = _resolve_storage_presign_url()
+        tool_ctx.iba_storage_api_key = _os.environ.get("IBA_STORAGE_API_KEY", "")
+
     tool_ctx.read_max_lines = get_read_max_lines(agent_config)
     tool_ctx.discovery_cache_ttl_seconds = get_discovery_cache_ttl_seconds(agent_config)
     tool_ctx.background_threshold = get_background_threshold(agent_config)
@@ -414,19 +448,6 @@ def create_agent(
                 agent_config.get("tool_call_limit"),
             )
 
-    # IBA engine connection: resolved once here (session init),
-    # never inside run_forecast/detect_anomaly themselves. See
-    # ToolContext.iba_engine_url docstring in _context.py.
-    import os as _os
-
-    tool_ctx.iba_engine_url = _resolve_engine_base_url()
-    tool_ctx.iba_engine_api_key = _os.environ.get("IBA_ENGINE_API_KEY", "")
-
-    # IBA storage connection: resolved once here (session init),
-    # never inside upload_to_s3 itself. See ToolContext.iba_storage_presign_url
-    # docstring in _context.py.
-    tool_ctx.iba_storage_presign_url = _resolve_storage_presign_url()
-    tool_ctx.iba_storage_api_key = _os.environ.get("IBA_STORAGE_API_KEY", "")
     if atlas_context is not None:
         tool_ctx.atlas_context = atlas_context
         tool_ctx.atlas_transport = atlas_transport
@@ -575,6 +596,7 @@ in the final response.
     toolsets_list = [
         create_ask_toolset(
             mode=ask_toolset_mode,
+            governed=governed_mode,
             include_ask_user=(environment == "interactive"),
             include_request_clarification=(
                 environment in ("gateway", "telegram")
@@ -601,7 +623,7 @@ in the final response.
         context_toolset,
     ]
     toolsets_list.extend(
-        _ontology_context_toolsets(ontology_configured, ontology_access)
+        _ontology_context_toolsets(ontology_configured, ontology_access, governed=governed_mode)
     )
 
     if atlas_context is not None:
@@ -621,6 +643,10 @@ in the final response.
 
     # Add web tools if requested. Prefers Firecrawl (search + scrape) when
     # FIRECRAWL_API_KEY is set, otherwise falls back to DuckDuckGo search-only.
+    # In governed mode, web tools are always disabled.
+    if governed_mode:
+        include_web = False
+
     if include_web:
         import os
         from pydantic_ai.toolsets import FunctionToolset
@@ -674,6 +700,9 @@ in the final response.
     auto_summary_config = get_auto_summarization_config(agent_config)
     cost_config = get_cost_tracking_config(agent_config)
     hooks_config = get_hooks_config(agent_config)
+    if governed_mode:
+        # The project file cannot turn off the SQL check in a governed cell.
+        hooks_config = {**hooks_config, "enabled": True, "sql_security": True}
     plan_config = get_plan_config(agent_config)
     stuck_loop_config = get_stuck_loop_config(agent_config)
     subagents_config = get_subagents_config(agent_config)
@@ -687,6 +716,9 @@ in the final response.
         auto_summary_config["context_manager"],
         default=not analysis_toolset,
     )
+    if governed_mode:
+        # Its compact_conversation tool is not in GOVERNED_TOOL_NAMES.
+        context_manager_enabled = False
 
     history_processors = []
     if auto_summary_enabled and auto_summary_config["microcompact"]["enabled"]:
@@ -725,8 +757,9 @@ in the final response.
         subagents_config["enabled"],
         default=not analysis_toolset,
     )
-    if governed_ontology:
-        # Project-reading subagents have no caller-filtered ontology boundary.
+    if governed_ontology or governed_mode:
+        # Project-reading subagents have no caller-filtered ontology boundary,
+        # and in a governed cell they would run outside the tool allowlist.
         subagents_enabled = False
     teams_enabled = bool(teams_config["enabled"]) and subagents_enabled
     subagent_configs = (
@@ -800,7 +833,8 @@ in the final response.
         else WorkspaceSkillsDirectory(path=Path(path).relative_to(project_path).as_posix())
         for path in _resolve_skill_directories(project_path)
     ]
-    if directories:
+    # A governed cell offers only GOVERNED_TOOL_NAMES; skill tools are not among them.
+    if directories and not governed_mode:
         toolsets_list.append(
             SkillsToolset(
                 id="deep-skills", directories=directories, exclude_tools=["run_skill_script"],

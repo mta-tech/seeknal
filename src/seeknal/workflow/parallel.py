@@ -25,7 +25,9 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Set
 
 from seeknal.ui.output import echo_success as _echo_success, echo_error as _echo_error, echo_info as _echo_info, echo_warning as _echo_warning
-from seeknal.workflow.runner import DAGRunner, ExecutionStatus, NodeResult
+from seeknal.workflow.runner import (
+    DAGRunner, ExecutionStatus, NodeResult, flush_governed_lineage, is_governed_stop,
+)
 from seeknal.workflow.state import (
     NodeStatus, update_node_state, save_state, find_downstream_nodes,
 )
@@ -74,6 +76,16 @@ class ParallelDAGRunner:
         Returns:
             ParallelExecutionSummary with results
         """
+        try:
+            return self._run_internal(nodes_to_run, dry_run=dry_run)
+        finally:
+            self._flush_lineage()
+
+    def _flush_lineage(self) -> None:
+        """Flush buffered lineage events and log statistics at end of governed run."""
+        flush_governed_lineage()
+
+    def _run_internal(self, nodes_to_run: Set[str], dry_run: bool = False) -> ParallelExecutionSummary:
         start_time = time.time()
         layers = self.runner._get_topological_layers()
 
@@ -156,6 +168,10 @@ class ParallelDAGRunner:
                         downstream_adj[nid] = self.runner.manifest.get_downstream_nodes(nid)
                     downstream = find_downstream_nodes(downstream_adj, {r.node_id})
                     self._failed_nodes.update(downstream)
+
+                if any(is_governed_stop(r) for r in layer_failures):
+                    _echo_error("Stopping execution due to revoked or unauthorized node start")
+                    break
 
                 if not self.continue_on_error:
                     _echo_error(
