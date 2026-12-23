@@ -874,3 +874,43 @@ class TestExposureScheduleValidation:
         }
         result = _validate_report_exposure(data, Path("test.yml"))
         assert "schedule" not in result or result.get("schedule") is None
+
+
+class TestGovernedStop:
+    """A governed run stops when a step start is refused, also with continue_on_error."""
+
+    @patch("seeknal.workflow.runner.flush_governed_lineage")
+    @patch("seeknal.workflow.state.save_state")
+    @patch("seeknal.workflow.state.update_node_state")
+    @patch("seeknal.workflow.prefect_integration._create_results_artifact")
+    @patch("seeknal.workflow.prefect_integration.run_node_task")
+    def test_refused_step_stops_later_layers(
+        self, mock_task, mock_artifact, mock_update, mock_save, mock_flush
+    ):
+        from seeknal.workflow.prefect_integration import (
+            _execute_pipeline, SeeknalPrefectFlow, PrefectNodeResult,
+            PREFECT_AVAILABLE,
+        )
+        if not PREFECT_AVAILABLE:
+            pytest.skip("Prefect not installed")
+
+        # Layer 1: a, x. Layer 2: y (reads x only).
+        nodes = {nid: _FakeNode(nid, nid) for nid in ("a", "x", "y")}
+        runner = _make_runner(nodes, [("x", "y")])
+        called = []
+
+        def fake_call(r, nid):
+            called.append(nid)
+            if nid == "a":
+                return PrefectNodeResult(nid, "failed", metadata={"governed_stop": True})
+            return PrefectNodeResult(nid, "success", 1.0, 1)
+
+        mock_task.with_options.return_value = MagicMock(side_effect=fake_call)
+        builder = MagicMock(spec=SeeknalPrefectFlow)
+        builder._build_runner.return_value = (runner, Path("/tmp/target"))
+        builder.project_path = Path("/tmp/test")
+
+        _execute_pipeline(builder, max_workers=4, continue_on_error=True, full_refresh=True)
+
+        assert "y" not in called
+        mock_flush.assert_called_once()

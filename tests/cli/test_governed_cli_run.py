@@ -23,18 +23,19 @@ def invoke(*args):
 
 
 class FakeCatalogIO:
-    """Refuses the first step start, as a revoked run would."""
+    """Refuses the first step start by default, as a revoked run would."""
 
     def __init__(self):
         self.ctx = SimpleNamespace(plan=None)
         self.project = None
         self.started: list[str] = []
+        self.refuse = lambda started: len(started) == 1
         self.lineage_emitter = MagicMock()
         self.lineage_emitter.stats.return_value = {"buffered": 0}
 
     def node_start(self, name):
         self.started.append(name)
-        if len(self.started) == 1:
+        if self.refuse(self.started):
             raise RunRevoked("run revoked")
 
     def __getattr__(self, name):  # lineage helpers and the like
@@ -98,7 +99,40 @@ def test_env_apply_stops_at_a_refused_step(project, governed):
 
     result = invoke("env", "apply", "dev", "--continue-on-error")
 
+    assert result.exit_code != 0, result.output
     assert len(fake.started) == 1, (fake.started, result.output)
     assert "revoked or unauthorized" in result.output
     assert planned
     fake.lineage_emitter.flush.assert_called()
+
+
+def test_run_stops_when_a_retry_is_refused(project, governed):
+    """A step fails on its own, then its retry is refused: nothing else runs."""
+    fake, _ = governed
+    transforms = project / "seeknal" / "transforms"
+    (transforms / "broken.yml").write_text(  # fails its audit after it has started
+        "kind: transform\nname: broken\ninputs:\n  - ref: source.orders\n"
+        "transform: SELECT * FROM source.orders\n"
+        "audits:\n  - type: row_count\n    min: 5\n    severity: error\n"
+    )
+    for name in ("totals", "summary"):  # steps that would run after it
+        (transforms / f"{name}.yml").write_text(
+            f"kind: transform\nname: {name}\ninputs:\n  - ref: source.refunds\n"
+            "transform: SELECT * FROM source.refunds\n"
+        )
+    fake.refuse = lambda started: started.count(started[-1]) > 1  # refuse a second start
+
+    result = invoke("run", "--continue-on-error", "--retry", "2")
+
+    assert result.exit_code != 0, result.output
+    assert fake.started[-2:] == ["transform.broken"] * 2, fake.started
+    assert "revoked or unauthorized" in result.output
+
+
+def test_run_keeps_the_project_name_from_the_environment(project, governed):
+    fake, _ = governed
+    fake.project = "atlas-shop"
+
+    invoke("run")
+
+    assert fake.project == "atlas-shop"

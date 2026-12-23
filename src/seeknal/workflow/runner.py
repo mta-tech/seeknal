@@ -168,7 +168,8 @@ class DAGRunner:
         catalog_io = get_catalog_io(
             project_path=getattr(self.exec_context, "workspace_path", None) or Path.cwd()
         )
-        if catalog_io is not None:
+        if catalog_io is not None and not catalog_io.project:
+            # SEEKNAL_PROJECT_NAME / ATLAS_PROJECT from the environment comes first
             if hasattr(self, "manifest") and self.manifest and getattr(self.manifest, "project", None):
                 catalog_io.project = self.manifest.project
 

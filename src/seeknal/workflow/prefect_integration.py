@@ -464,12 +464,27 @@ def _execute_pipeline(
     continue_on_error: bool,
     full_refresh: bool,
 ) -> List[PrefectNodeResult]:
+    """Run the pipeline, then flush lineage events of a governed run."""
+    from seeknal.workflow.runner import flush_governed_lineage
+
+    try:
+        return _execute_pipeline_layers(builder, max_workers, continue_on_error, full_refresh)
+    finally:
+        flush_governed_lineage()
+
+
+def _execute_pipeline_layers(
+    builder: SeeknalPrefectFlow,
+    max_workers: int,
+    continue_on_error: bool,
+    full_refresh: bool,
+) -> List[PrefectNodeResult]:
     """Core pipeline execution logic.
 
     Builds the runner, groups nodes into topological layers, and executes
     each layer in parallel using Prefect tasks with barrier sync between layers.
     """
-    from seeknal.workflow.runner import ExecutionStatus
+    from seeknal.workflow.runner import ExecutionStatus, is_governed_stop
     from seeknal.workflow.state import (
         NodeStatus, update_node_state, save_state, find_downstream_nodes,
     )
@@ -553,6 +568,10 @@ def _execute_pipeline(
                 if not continue_on_error:
                     run_logger.error(f"Stopping: node '{nid}' failed")
                     break
+
+        if any(is_governed_stop(r) for r in layer_results.values()):
+            run_logger.error("Stopping execution due to revoked or unauthorized node start")
+            break
 
     # 5. Entity consolidation (best-effort)
     _run_consolidation(runner, all_results, run_logger)
@@ -833,6 +852,7 @@ def seeknal_backfill_flow(
     _require_prefect()
 
     from seeknal.workflow.intervals import create_interval_calculator
+    from seeknal.workflow.runner import flush_governed_lineage, is_governed_stop
 
     try:
         run_logger = get_run_logger()
@@ -882,6 +902,9 @@ def seeknal_backfill_flow(
                 "row_count": result.row_count,
                 "error": result.error_message,
             })
+            if is_governed_stop(result):
+                run_logger.error("Stopping backfill: revoked or unauthorized node start")
+                break
         except Exception as e:
             results.append({
                 "interval": interval_key,
@@ -891,6 +914,7 @@ def seeknal_backfill_flow(
                 "error": str(e),
             })
 
+    flush_governed_lineage()
     return results
 
 

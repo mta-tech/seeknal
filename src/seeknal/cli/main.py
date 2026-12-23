@@ -2066,7 +2066,7 @@ def _govern_step_loop(project_path: Path, project_name: Optional[str] = None) ->
     catalog_io = get_catalog_io(project_path=project_path)
     if catalog_io is None:
         return
-    if project_name:
+    if project_name and not catalog_io.project:
         catalog_io.project = project_name
     click_ctx = click.get_current_context(silent=True)
     if click_ctx is not None:
@@ -5991,6 +5991,9 @@ def _run_in_environment(
         summary = parallel_runner.run(nodes_to_execute, dry_run=dry_run)
         print_parallel_summary(summary)
         failed = summary.failed_nodes
+        from seeknal.workflow.runner import is_governed_stop
+
+        governed_stopped = any(is_governed_stop(r) for r in summary.results)
     else:
         # Sequential execution
         import time as _time
@@ -6002,6 +6005,7 @@ def _run_in_environment(
         successful = 0
         failed = 0
         failed_ids: set[str] = set()
+        governed_stopped = False
         order = runner._get_topological_order()
 
         for node_id in order:
@@ -6032,11 +6036,16 @@ def _run_in_environment(
                 failed_ids.add(node_id)
                 if is_governed_stop(result):
                     _echo_error("  Stopping execution due to revoked or unauthorized node start")
+                    governed_stopped = True
                     break
                 if not continue_on_error:
                     break
 
         _echo_info(f"\n  Results: {successful} succeeded, {failed} failed")
+
+    if governed_stopped:
+        # The governed run was revoked or a step was not authorized: not applied.
+        raise typer.Exit(1)
 
     # Create run_state.json marker for promote validation
     env_state_path = env_dir / "run_state.json"
@@ -6223,7 +6232,7 @@ def _promote_environment(
                 remat_fail += 1
                 if is_governed_stop(node_result):
                     _echo_error("  Stopping: revoked or unauthorized node start")
-                    break
+                    raise typer.Exit(1)
 
         _echo_info(f"  Re-materialization: {remat_ok} succeeded, {remat_fail} failed")
         if remat_fail > 0:
