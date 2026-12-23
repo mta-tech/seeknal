@@ -14,7 +14,6 @@ Design:
 """
 
 import copy
-import logging
 import os
 import shutil
 import tempfile
@@ -26,12 +25,12 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Set
 
 from seeknal.ui.output import echo_success as _echo_success, echo_error as _echo_error, echo_info as _echo_info, echo_warning as _echo_warning
-from seeknal.workflow.runner import DAGRunner, ExecutionStatus, NodeResult
+from seeknal.workflow.runner import (
+    DAGRunner, ExecutionStatus, NodeResult, flush_governed_lineage, is_governed_stop,
+)
 from seeknal.workflow.state import (
     NodeStatus, update_node_state, save_state, find_downstream_nodes,
 )
-
-logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -84,20 +83,7 @@ class ParallelDAGRunner:
 
     def _flush_lineage(self) -> None:
         """Flush buffered lineage events and log statistics at end of governed run."""
-        from seeknal.runtime.catalog_io import get_catalog_io
-
-        catalog_io = get_catalog_io()
-        if catalog_io is not None:
-            try:
-                catalog_io.lineage_emitter.flush()
-                stats = catalog_io.lineage_emitter.stats()
-                logger.info("Lineage delivery stats: %s", stats)
-                buffered = stats.get("buffered", 0) if isinstance(stats, dict) else 0
-                if buffered > 0:
-                    logger.warning("Lineage events remain buffered after flush: %d", buffered)
-                    _echo_warning(f"Lineage events remain buffered after flush: {buffered}")
-            except Exception as exc:
-                logger.warning("Failed to flush lineage emitter: %s", exc)
+        flush_governed_lineage()
 
     def _run_internal(self, nodes_to_run: Set[str], dry_run: bool = False) -> ParallelExecutionSummary:
         start_time = time.time()
@@ -183,7 +169,7 @@ class ParallelDAGRunner:
                     downstream = find_downstream_nodes(downstream_adj, {r.node_id})
                     self._failed_nodes.update(downstream)
 
-                if any((r.metadata or {}).get("governed_stop") for r in layer_failures):
+                if any(is_governed_stop(r) for r in layer_failures):
                     _echo_error("Stopping execution due to revoked or unauthorized node start")
                     break
 

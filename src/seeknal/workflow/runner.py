@@ -93,6 +93,30 @@ class ExecutionSummary:
         }
 
 
+
+def is_governed_stop(result: Any) -> bool:
+    """True when a governed run refused to start a step (revoked or not authorized)."""
+    return bool((getattr(result, "metadata", None) or {}).get("governed_stop"))
+
+
+def flush_governed_lineage() -> None:
+    """Flush buffered lineage events and log statistics at end of governed run."""
+    from seeknal.runtime.catalog_io import get_catalog_io
+
+    catalog_io = get_catalog_io()
+    if catalog_io is not None:
+        try:
+            catalog_io.lineage_emitter.flush()
+            stats = catalog_io.lineage_emitter.stats()
+            logger.info("Lineage delivery stats: %s", stats)
+            buffered = stats.get("buffered", 0) if isinstance(stats, dict) else 0
+            if buffered > 0:
+                logger.warning("Lineage events remain buffered after flush: %d", buffered)
+                _echo_warning(f"Lineage events remain buffered after flush: {buffered}")
+        except Exception as exc:
+            logger.warning("Failed to flush lineage emitter: %s", exc)
+
+
 class DAGRunner:
     """
     Main orchestrator for DAG execution.
@@ -788,20 +812,7 @@ class DAGRunner:
 
     def _flush_lineage(self) -> None:
         """Flush buffered lineage events and log statistics at end of governed run."""
-        from seeknal.runtime.catalog_io import get_catalog_io
-
-        catalog_io = get_catalog_io()
-        if catalog_io is not None:
-            try:
-                catalog_io.lineage_emitter.flush()
-                stats = catalog_io.lineage_emitter.stats()
-                logger.info("Lineage delivery stats: %s", stats)
-                buffered = stats.get("buffered", 0) if isinstance(stats, dict) else 0
-                if buffered > 0:
-                    logger.warning("Lineage events remain buffered after flush: %d", buffered)
-                    _echo_warning(f"Lineage events remain buffered after flush: {buffered}")
-            except Exception as exc:
-                logger.warning("Failed to flush lineage emitter: %s", exc)
+        flush_governed_lineage()
 
     def _run_internal(
         self,
@@ -930,7 +941,7 @@ class DAGRunner:
                         metadata={**result.metadata, "error": result.error_message},
                     )
 
-                if (result.metadata or {}).get("governed_stop"):
+                if is_governed_stop(result):
                     _echo_error("Stopping execution due to revoked or unauthorized node start")
                     summary.results.append(result)
                     break
