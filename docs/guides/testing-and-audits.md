@@ -4,18 +4,19 @@ Seeknal provides built-in data quality validation at two levels: **audits** for 
 
 ---
 
-## Audits (`seeknal audit`)
+## Audits (`seeknal run` and `seeknal audit`)
 
 ### What Are Audits?
 
-Audits run data quality checks against the results of the last run (Parquet files in `target/intermediate/`) without re-executing the pipeline. They verify that your data meets quality expectations after transformation, enabling fast quality validation in CI/CD pipelines.
+Audits are data quality checks on a step's result. `seeknal run` checks them right after each step finishes. `seeknal audit` checks them again against the results of the last run (Parquet files in `target/intermediate/`), without re-running the pipeline.
 
 **Key characteristics:**
-- Execute against cached Parquet files from the last pipeline run
-- No re-execution needed - run instantly on cached data
 - Defined inline in YAML node configurations
-- Support severity levels (error vs. warn) for flexible failure handling
-- Run via `seeknal audit` command
+- Checked by `seeknal run` after each step: a failing `severity: error` audit fails the step, so the run exits non-zero; a failing `severity: warn` audit prints a warning and the run goes on
+- An audit that cannot run, for example because it names a column that does not exist, fails the step whatever its severity
+- Audits check the result of the current run, before the step writes to PostgreSQL or Iceberg targets; a step that fails an audit writes nothing there
+- Adding or changing `audits:` does not by itself make `seeknal run` run the step again. Use `seeknal audit` to check the stored results, or `seeknal run --full`
+- Checked again with `seeknal audit`, on the stored results, with no re-execution
 
 **When to use audits:**
 - Production data quality checks after pipeline execution
@@ -279,6 +280,16 @@ audits:
 ---
 
 ### Running Audits
+
+`seeknal run` checks every step's audits as it goes. A failing audit shows up like this:
+
+```
+  Audit warning: transform.clean_orders: accepted_values - 3 rows with invalid values
+```
+
+or, for `severity: error`, as a failed step in the run summary (`Audit failed: ...`).
+
+To check the stored results again without re-running anything, use `seeknal audit`.
 
 #### Audit all nodes
 

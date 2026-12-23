@@ -5282,7 +5282,7 @@ def audit(
             if r.passed:
                 _echo_success(msg)
                 total_passed += 1
-            elif r.severity == "warn":
+            elif r.severity == "warn" and not r.errored:
                 _echo_warning(msg)
                 total_warned += 1
             else:

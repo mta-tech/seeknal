@@ -46,6 +46,8 @@ class AuditResult:
     message: str = ""
     columns: List[str] = field(default_factory=list)
     duration_ms: int = 0
+    # True when the audit could not run at all (e.g. a missing column).
+    errored: bool = False
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -198,6 +200,7 @@ class AuditRunner:
                     severity=audit.severity,
                     message=f"Audit execution error: {e}",
                     columns=audit.columns,
+                    errored=True,
                 )
             result.duration_ms = int((time.time() - start) * 1000)
             results.append(result)

@@ -422,6 +422,9 @@ class RuleExecutor(BaseExecutor):
                     row_count=0,
                     metadata={
                         "warning": "Input data is empty, no validation performed",
+                        # Counted and listed as a data quality warning in the run summary.
+                        "warned": 1,
+                        "message": "the input has no rows, so no values were checked",
                         "rule_type": self.node.config.get("rule", {}).get("type"),
                     },
                 )

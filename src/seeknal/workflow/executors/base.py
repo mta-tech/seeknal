@@ -31,6 +31,8 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Type, Union
 
+import typer
+
 from seeknal.dag.manifest import Node, NodeType
 
 logger = logging.getLogger(__name__)
@@ -386,14 +388,7 @@ class BaseExecutor(ABC):
                 parts = ref.split(".")
                 if len(parts) == 2:
                     kind, name = parts
-                    target = self.context.target_path
-                    candidates = [
-                        target / "intermediate" / f"{kind}_{name}.parquet",
-                        target / "cache" / kind / f"{name}.parquet",
-                    ]
-                    if kind == "aggregation":  # the only place where aggregations store their result
-                        candidates = [target / kind / name / "result.parquet"]
-                    cache_path = next((path for path in candidates if path.exists()), None)
+                    cache_path = self._stored_result_path(kind, name)
                     if cache_path is not None:
                         escaped_path = str(cache_path).replace("'", "''")
                         try:
@@ -461,11 +456,9 @@ class BaseExecutor(ABC):
 
     def post_execute(self, result: ExecutorResult) -> ExecutorResult:
         """
-        Perform cleanup after node execution, including audit execution.
+        Perform cleanup after node execution.
 
-        Runs any audits defined in the node's config `audits:` section.
-        On error-severity failure: sets result.status = FAILED.
-        On warn-severity failure: adds warning to result.metadata.
+        The step's ``audits:`` are checked before this, by ``run()``.
 
         Args:
             result: The result from execute()
@@ -473,36 +466,83 @@ class BaseExecutor(ABC):
         Returns:
             Possibly modified ExecutorResult
         """
-        # Run audits if defined
-        audit_configs = self.node.config.get("audits", [])
-        if audit_configs and result.is_success():
+        return result
+
+    def _stored_result_candidates(self, kind: str, name: str) -> List[Path]:
+        """Return where the step ``kind.name`` stores its result, in order of preference."""
+        target = self.context.target_path
+        if kind == "aggregation":  # the only place where aggregations store their result
+            return [target / kind / name / "result.parquet"]
+        return [
+            target / "intermediate" / f"{kind}_{name}.parquet",
+            target / "cache" / kind / f"{name}.parquet",
+        ]
+
+    def _stored_result_path(self, kind: str, name: str) -> Optional[Path]:
+        """Return the stored result file of the step ``kind.name``, if there is one."""
+        return next((p for p in self._stored_result_candidates(kind, name) if p.exists()), None)
+
+    def _stored_result_files(self) -> Dict[Path, tuple]:
+        """Return this step's stored result files with what identifies each version."""
+        files = {}
+        for path in self._stored_result_candidates(self.node.node_type.value, self.node.name):
             try:
-                from seeknal.workflow.audits import parse_audits, AuditRunner
-                audits = parse_audits(self.node.config)
-                if audits:
-                    conn = self.context.get_duckdb_connection()
-                    table_name = f"{self.node.node_type.value}.{self.node.name}"
-                    runner = AuditRunner(conn)
-                    audit_results = runner.run_audits(audits, table_name)
+                st = path.stat()
+            except OSError:
+                continue
+            files[path] = (st.st_mtime_ns, st.st_size, st.st_ino)
+        return files
 
-                    # Store results in metadata
-                    result.metadata["audits"] = [r.to_dict() for r in audit_results]
+    def _run_audits(self, result: ExecutorResult, before: Dict[Path, tuple]) -> ExecutorResult:
+        """Check the step's ``audits:`` against the result of this run.
 
-                    # Check for failures
-                    for ar in audit_results:
-                        if not ar.passed:
-                            if ar.severity == "error":
-                                result.status = ExecutionStatus.FAILED
-                                result.error_message = f"Audit failed: {ar.audit_type} - {ar.message}"
-                                break
-                            elif ar.severity == "warn":
-                                warnings = result.metadata.setdefault("warnings", [])
-                                warnings.append(f"Audit warning: {ar.audit_type} - {ar.message}")
-            except Exception as e:
-                if self.context.verbose:
-                    import warnings
-                    warnings.warn(f"Audit execution failed: {e}")
+        A failing ``severity: error`` audit, or an audit that cannot run,
+        fails the step. A failing ``severity: warn`` audit prints a warning.
+        """
+        if not self.node.config.get("audits") or not result.is_success() or result.is_dry_run:
+            return result
+        from seeknal.utils.sql_names import quote_identifier, quote_literal
+        from seeknal.workflow.audits import AuditRunner, parse_audits
 
+        # A cursor keeps the audit view apart from other steps on the same database.
+        cursor = None
+        try:
+            audits = parse_audits(self.node.config)
+            kind, name = self.node.node_type.value, self.node.name
+            cursor = self.context.get_duckdb_connection().cursor()
+            # Prefer the file this run wrote (one that is new or changed since
+            # before the step): a source's view may read live data, and a file
+            # from an earlier run is not this result.
+            written = [p for p, key in self._stored_result_files().items() if before.get(p) != key]
+            if written:
+                relation = f"read_parquet({quote_literal(written[0])})"
+            else:
+                relation = f"{quote_identifier(kind)}.{quote_identifier(name)}"
+                try:
+                    cursor.execute(f"SELECT 1 FROM {relation} LIMIT 0")
+                except Exception:
+                    raise ValueError("the step has no result to audit") from None
+            cursor.execute(f"CREATE OR REPLACE TEMP VIEW __audit_target AS SELECT * FROM {relation}")
+            audit_results = AuditRunner(cursor).run_audits(audits, "__audit_target")
+        except Exception as e:
+            result.status = ExecutionStatus.FAILED
+            result.error_message = f"Audits could not run: {e}"
+            return result
+        finally:
+            if cursor is not None:
+                cursor.close()
+
+        result.metadata["audits"] = [r.to_dict() for r in audit_results]
+        for ar in audit_results:
+            if ar.passed:
+                continue
+            if ar.errored or ar.severity == "error":
+                result.status = ExecutionStatus.FAILED
+                result.error_message = f"Audit failed: {ar.audit_type} - {ar.message}"
+                break
+            message = f"Audit warning: {self.node.id}: {ar.audit_type} - {ar.message}"
+            result.metadata.setdefault("warnings", []).append(message)
+            typer.secho(f"  {message}", fg=typer.colors.YELLOW)
         return result
 
     def run(self) -> ExecutorResult:
@@ -547,6 +587,7 @@ class BaseExecutor(ABC):
             ) from e
 
         # Main execution
+        audit_files_before = self._stored_result_files() if self.node.config.get("audits") else {}
         start_time = time.time()
         try:
             result = self.execute()
@@ -567,6 +608,10 @@ class BaseExecutor(ABC):
                 f"Execution failed: {str(e)}",
                 e
             ) from e
+
+        # Audits come before post_execute, which writes to external targets
+        # such as PostgreSQL or Iceberg only when the step succeeded.
+        result = self._run_audits(result, audit_files_before)
 
         # Post-execution cleanup
         try:
