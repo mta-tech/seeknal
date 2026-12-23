@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import weakref
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -204,7 +205,11 @@ class CatalogIO:
     def __init__(self, ctx: GovernedContext, project: str | None = None) -> None:
         self.ctx = ctx
         self.project = project or getattr(ctx, "project", None)
-        self._attached: dict[tuple[int, str], str] = {}
+        # Keyed by the connection itself: a connection closed by `--parallel`
+        # can leave its id() to a new one that has nothing attached.
+        self._attached: weakref.WeakKeyDictionary[Any, dict[str, str]] = (
+            weakref.WeakKeyDictionary()
+        )
         self._lineage_emitter: Any | None = None
 
     @property
@@ -245,8 +250,8 @@ class CatalogIO:
         Never sets static S3 credentials.
         """
         token = self._read_token()
-        key = (id(con), alias)
-        last_token = self._attached.get(key)
+        attached = self._attached.setdefault(con, {})
+        last_token = attached.get(alias)
 
         if last_token == token:
             return
@@ -260,7 +265,7 @@ class CatalogIO:
         warehouse = self.ctx.lakekeeper_warehouse
         quoted_alias = _qi(alias)
 
-        if key in self._attached:
+        if alias in attached:
             try:
                 con.execute(f"DETACH {quoted_alias}")
             except Exception:
@@ -286,7 +291,7 @@ class CatalogIO:
                     raise exc
             else:
                 raise
-        self._attached[key] = token
+        attached[alias] = token
 
     def check_read(self, table: str) -> None:
         """Ensure 3-part table is authorized for reading in the run grant."""

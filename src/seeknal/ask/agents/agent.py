@@ -78,9 +78,12 @@ def _effective_toolset_mode(configured_mode: str, governed_ontology: bool) -> st
     return "analysis" if governed_ontology else configured_mode
 
 
-def _ontology_context_toolsets(ontology_configured: bool, ontology_access):
-    """Return ontology-specific dynamic context toolsets when configured."""
-    if not ontology_configured:
+def _ontology_context_toolsets(ontology_configured: bool, ontology_access, governed: bool = False):
+    """Return ontology-specific dynamic context toolsets when configured.
+
+    A governed cell gets none: their ontology tools are not in GOVERNED_TOOL_NAMES.
+    """
+    if not ontology_configured or governed:
         return []
     from seeknal.ask.agents.context_toolset import SqlPairPrematchToolset
     from seeknal.ask.agents.ontology_toolset import OntologyPrematchToolset
@@ -620,7 +623,7 @@ in the final response.
         context_toolset,
     ]
     toolsets_list.extend(
-        _ontology_context_toolsets(ontology_configured, ontology_access)
+        _ontology_context_toolsets(ontology_configured, ontology_access, governed=governed_mode)
     )
 
     if atlas_context is not None:
@@ -697,6 +700,9 @@ in the final response.
     auto_summary_config = get_auto_summarization_config(agent_config)
     cost_config = get_cost_tracking_config(agent_config)
     hooks_config = get_hooks_config(agent_config)
+    if governed_mode:
+        # The project file cannot turn off the SQL check in a governed cell.
+        hooks_config = {**hooks_config, "enabled": True, "sql_security": True}
     plan_config = get_plan_config(agent_config)
     stuck_loop_config = get_stuck_loop_config(agent_config)
     subagents_config = get_subagents_config(agent_config)

@@ -40,7 +40,7 @@ If any prohibited variable is present in the environment, `GovernedAskContext.fr
 
 ## Tool Allowlist
 
-Governed mode replaces open-ended tool discovery with an explicit, strict allowlist. Only the following 16 tools are permitted:
+Governed mode replaces open-ended tool discovery with an explicit, strict allowlist. Only the following 13 tools are permitted:
 
 ### 1. Database Analysis Tools
 - `execute_sql`: Sends queries to `POST /api/ask/v1/query` with `maxRows`. Does not perform local unhardened DuckDB execution or secondary row counting.
@@ -54,8 +54,7 @@ Governed mode replaces open-ended tool discovery with an explicit, strict allowl
 ### 3. Read-Only Context Tools
 - `list_source_context`: List generated context file paths and descriptions (without sample rows).
 - `list_sql_pairs` / `read_sql_pair` / `execute_sql_pair`: Read and execute pre-approved SQL examples.
-- `list_ask_tests` / `read_ask_test` / `run_ask_test`: QA regression test inspection and execution.
-- `list_ask_test_results` / `read_ask_test_result`: QA regression test result inspection.
+- `list_ask_tests` / `read_ask_test`: QA regression test inspection. Running tests and reading saved results (`run_ask_test`, `list_ask_test_results`, `read_ask_test_result`) is not available in governed mode; run `seeknal ask test` outside the cell.
 
 ### 4. Memory Read Tools
 - `list_context_files`: List project-local context files.

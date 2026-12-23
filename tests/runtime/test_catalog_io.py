@@ -425,3 +425,20 @@ def test_admit_run_success_and_uncovered(governed_env_setup, monkeypatch):
             admit_run(Path("."), env=env)
 
     set_catalog_io(None)
+
+
+def test_a_new_connection_is_attached_even_if_it_reuses_an_old_id(governed_env_setup):
+    """`seeknal run --parallel` gives each step its own connection and closes it."""
+    import gc
+
+    ctx = GovernedContext.from_env(governed_env_setup["env"])
+    cio = CatalogIO(ctx)
+    seen_ids = set()
+    for _ in range(5):
+        con = FakeConnection()
+        seen_ids.add(id(con))
+        cio.attach_iceberg(con, "raw_catalog")
+        assert [c for c in con.calls if c.strip().startswith("ATTACH ")], "no ATTACH"
+        del con
+        gc.collect()
+    assert len(seen_ids) < 5  # the ids were reused, which is the case under test

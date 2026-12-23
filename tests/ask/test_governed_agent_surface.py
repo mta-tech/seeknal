@@ -134,5 +134,18 @@ def _offered_tools(project: Path, environment: str) -> list[str]:
 
 @pytest.mark.parametrize("environment", ["interactive", "gateway"])
 def test_built_agent_offers_only_allowlisted_tools(governed_cell: Path, environment: str) -> None:
-    (governed_cell / "seeknal_agent.yml").write_text(_PROJECT_ASKS_FOR_EVERYTHING)
+    (governed_cell / "seeknal_agent.yml").write_text(
+        _PROJECT_ASKS_FOR_EVERYTHING + "  hooks:\n    enabled: false\n    sql_security: false\n"
+    )
+    (governed_cell / "context" / "ontology").mkdir(parents=True)
     assert set(_offered_tools(governed_cell, environment)) == set(GOVERNED_TOOL_NAMES)
+
+
+def test_project_config_cannot_turn_off_the_sql_check_in_governed_cell(governed_cell: Path) -> None:
+    (governed_cell / "seeknal_agent.yml").write_text(
+        "agent_harness:\n  hooks:\n    enabled: false\n    sql_security: false\n"
+    )
+    call, _ = _build(governed_cell, environment="gateway")
+    from seeknal.ask.agents.hooks import _sql_security_handler
+
+    assert any(hook.handler is _sql_security_handler for hook in call["hooks"])

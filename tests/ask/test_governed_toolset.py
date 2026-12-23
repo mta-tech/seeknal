@@ -37,9 +37,6 @@ EXPECTED_GOVERNED_TOOLS = {
     "execute_sql_pair",
     "list_ask_tests",
     "read_ask_test",
-    "run_ask_test",
-    "list_ask_test_results",
-    "read_ask_test_result",
     # Memory read tools (read_project_file replaced by governed variant)
     "list_context_files",
     "read_project_file_governed",
@@ -48,7 +45,7 @@ EXPECTED_GOVERNED_TOOLS = {
 
 def test_governed_tool_names_equal_exact_allowlist():
     assert GOVERNED_TOOL_NAMES == EXPECTED_GOVERNED_TOOLS
-    assert len(EXPECTED_GOVERNED_TOOLS) == 16
+    assert len(EXPECTED_GOVERNED_TOOLS) == 13
 
     # Explicit parameter
     toolset = create_ask_toolset(governed=True)

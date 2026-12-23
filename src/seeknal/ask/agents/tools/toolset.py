@@ -184,9 +184,8 @@ _GOVERNED_CONTEXT_TOOLS = [
     execute_sql_pair,
     list_ask_tests,
     read_ask_test,
-    run_ask_test,
-    list_ask_test_results,
-    read_ask_test_result,
+    # Not run_ask_test or the saved results: expected SQL runs on the project's
+    # own connections, outside the governed execute_sql, and results are files.
 ]
 
 _GOVERNED_MEMORY_READ_TOOLS = [
