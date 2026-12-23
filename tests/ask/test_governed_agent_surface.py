@@ -87,3 +87,52 @@ def test_mode_spelling_does_not_open_the_cell(
     monkeypatch.setenv("ATLAS_ASK_MODE", value)
     call, _ = _build(governed_cell, environment="gateway")
     assert _tool_names(call) == set(GOVERNED_TOOL_NAMES)
+
+
+_PROJECT_ASKS_FOR_EVERYTHING = """\
+agent_harness:
+  subagents:
+    enabled: true
+    include_builtin: true
+  teams:
+    enabled: true
+  plan:
+    enabled: true
+  auto_summarization:
+    enabled: true
+    context_manager: true
+"""
+
+
+def _offered_tools(project: Path, environment: str) -> list[str]:
+    """Tools the model is offered by the real agent, pydantic-deep's own included."""
+    import pydantic_deep
+    from pydantic_ai.messages import ModelResponse, TextPart
+    from pydantic_ai.models.function import AgentInfo, FunctionModel
+
+    offered: list[str] = []
+
+    def answer(messages: list, info: AgentInfo) -> ModelResponse:
+        offered.extend(tool.name for tool in info.function_tools)
+        return ModelResponse(parts=[TextPart("ok")])
+
+    build = pydantic_deep.create_deep_agent
+
+    def build_with_test_model(**kwargs: Any) -> Any:
+        return build(**{**kwargs, "model": FunctionModel(answer), "summarization_model": None})
+
+    with (
+        patch("seeknal.ask.agents.providers.get_model_string", return_value="test"),
+        patch("pydantic_deep.create_deep_agent", build_with_test_model),
+    ):
+        from seeknal.ask.agents.agent import create_agent
+
+        agent, deps, _, _ = create_agent(project_path=project, environment=environment)
+    agent.run_sync("hi", deps=deps)
+    return offered
+
+
+@pytest.mark.parametrize("environment", ["interactive", "gateway"])
+def test_built_agent_offers_only_allowlisted_tools(governed_cell: Path, environment: str) -> None:
+    (governed_cell / "seeknal_agent.yml").write_text(_PROJECT_ASKS_FOR_EVERYTHING)
+    assert set(_offered_tools(governed_cell, environment)) == set(GOVERNED_TOOL_NAMES)

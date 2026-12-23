@@ -710,6 +710,9 @@ in the final response.
         auto_summary_config["context_manager"],
         default=not analysis_toolset,
     )
+    if governed_mode:
+        # Its compact_conversation tool is not in GOVERNED_TOOL_NAMES.
+        context_manager_enabled = False
 
     history_processors = []
     if auto_summary_enabled and auto_summary_config["microcompact"]["enabled"]:
@@ -824,7 +827,8 @@ in the final response.
         else WorkspaceSkillsDirectory(path=Path(path).relative_to(project_path).as_posix())
         for path in _resolve_skill_directories(project_path)
     ]
-    if directories:
+    # A governed cell offers only GOVERNED_TOOL_NAMES; skill tools are not among them.
+    if directories and not governed_mode:
         toolsets_list.append(
             SkillsToolset(
                 id="deep-skills", directories=directories, exclude_tools=["run_skill_script"],
