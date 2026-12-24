@@ -97,6 +97,16 @@ def _validate_materialization_config(
         raise ValueError(str(exc)) from exc
 
 
+def _check_run_timeout(run_timeout: Any) -> None:
+    """Refuse a run_timeout that is not a positive whole number of seconds."""
+    if run_timeout is None:
+        return
+    if isinstance(run_timeout, bool) or not isinstance(run_timeout, int) or run_timeout <= 0:
+        raise ValueError(
+            f"run_timeout must be a positive whole number of seconds, got {run_timeout!r}"
+        )
+
+
 def _set_node_meta(wrapper: Callable, node_id: str, meta: dict) -> None:
     """Store node metadata on the wrapper and register it globally."""
     wrapper.__dict__["_seeknal_node"] = meta
@@ -291,6 +301,7 @@ def transform(
     inputs: Optional[list[str]] = None,
     tags: Optional[list[str]] = None,
     materialization: Optional[Union[dict, MaterializationConfig]] = None,
+    run_timeout: Optional[int] = None,
     **params,
 ):
     """Decorator to define a transformation node.
@@ -304,6 +315,8 @@ def transform(
         inputs: List of upstream node IDs this transform depends on
         tags: Optional tags for organization
         materialization: Optional Iceberg materialization config (dict or MaterializationConfig)
+        run_timeout: Seconds the step may run before it is stopped (default:
+            ``SEEKNAL_PYTHON_TIMEOUT``, else 1800)
         **params: Additional transform-specific parameters
 
     Example:
@@ -328,6 +341,7 @@ def transform(
     """
     # Validate materialization config
     _validate_materialization_config(materialization)
+    _check_run_timeout(run_timeout)
 
     def decorator(func: Callable) -> Callable:
         node_name = name or getattr(func, "__name__", "unknown")
@@ -360,6 +374,7 @@ def transform(
             "tags": tags or [],
             "params": params,
             "materialization": mat_dict,
+            "run_timeout": run_timeout,
             "func": func,
         })
         return wrapper
@@ -373,6 +388,7 @@ def feature_group(
     inputs: Optional[list[str]] = None,
     materialization: Optional[Any] = None,
     tags: Optional[list[str]] = None,
+    run_timeout: Optional[int] = None,
     **params,
 ):
     """Decorator to define a feature group node.
@@ -390,6 +406,8 @@ def feature_group(
         materialization: Optional Materialization config for offline/online stores
             (Can be Materialization, MaterializationConfig, or dict)
         tags: Optional tags for organization
+        run_timeout: Seconds the step may run before it is stopped (default:
+            ``SEEKNAL_PYTHON_TIMEOUT``, else 1800)
         **params: Additional feature group-specific parameters
 
     Example:
@@ -419,6 +437,8 @@ def feature_group(
         def user_features_v2(ctx):
             return ctx.duckdb.sql("SELECT * FROM df").df()
     """
+    _check_run_timeout(run_timeout)
+
     def decorator(func: Callable) -> Callable:
         node_name = name or getattr(func, "__name__", "unknown")
         node_id = f"feature_group.{node_name}"
@@ -454,6 +474,7 @@ def feature_group(
             "materialization": mat_dict,
             "tags": tags or [],
             "params": params,
+            "run_timeout": run_timeout,
             "func": func,
         })
         return wrapper
@@ -470,6 +491,7 @@ def second_order_aggregation(
     owner: Optional[str] = None,
     tags: Optional[list[str]] = None,
     materialization: Optional[Union[dict, Any]] = None,
+    run_timeout: Optional[int] = None,
     **params,
 ):
     """Decorator to define a second-order aggregation node using the built-in SOA engine.
@@ -488,6 +510,8 @@ def second_order_aggregation(
         owner: Optional team/person responsible
         tags: Optional tags for organization
         materialization: Optional Iceberg materialization config (dict or MaterializationConfig)
+        run_timeout: Seconds the step may run before it is stopped (default:
+            ``SEEKNAL_PYTHON_TIMEOUT``, else 1800)
         **params: Additional parameters
 
     Example:
@@ -506,6 +530,7 @@ def second_order_aggregation(
     """
     # Validate materialization config
     _validate_materialization_config(materialization)
+    _check_run_timeout(run_timeout)
 
     def decorator(func: Callable) -> Callable:
         node_id = f"second_order_aggregation.{name}"
@@ -538,6 +563,7 @@ def second_order_aggregation(
             "tags": tags or [],
             "materialization": mat_dict,
             "params": params,
+            "run_timeout": run_timeout,
             "func": func,
         })
         return wrapper

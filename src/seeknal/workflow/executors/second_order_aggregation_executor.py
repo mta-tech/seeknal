@@ -270,7 +270,9 @@ class SecondOrderAggregationExecutor(BaseExecutor):
         result = py_executor.execute()
 
         if result.status != ExecutionStatus.SUCCESS:
-            error_msg = result.metadata.get('stderr', 'unknown error') if result.metadata else 'unknown error'
+            error_msg = (
+                (result.metadata or {}).get('stderr') or result.error_message or 'unknown error'
+            )
             raise ExecutorExecutionError(
                 self.node.id,
                 f"Python preprocessing failed: {error_msg}"
