@@ -842,6 +842,53 @@ class DAGRunner:
         """Flush buffered lineage events and log statistics at end of governed run."""
         flush_governed_lineage()
 
+    def _record_node_success(self, node_id: str, result: NodeResult) -> None:
+        """Persist successful node state, fingerprint, and source watermarks."""
+        meta = result.metadata if isinstance(result.metadata, dict) else None
+        update_node_state(
+            self.run_state,
+            node_id,
+            status=NodeStatus.SUCCESS.value,
+            duration_ms=int(result.duration * 1000),
+            row_count=result.row_count,
+            metadata=meta,
+        )
+        node_state = self.run_state.nodes.get(node_id)
+        if node_state is not None and meta is not None:
+            # Replace metadata so stale error fields from an earlier retry do not persist
+            node_state.metadata = dict(meta)
+
+        # Store fingerprint if computed
+        if hasattr(self, '_current_fingerprints') and node_id in self._current_fingerprints:
+            self.run_state.nodes[node_id].fingerprint = self._current_fingerprints[node_id]
+
+        # Store Iceberg metadata for source nodes
+        node = self.manifest.get_node(node_id)
+        if (
+            node
+            and node.node_type == NodeType.SOURCE
+            and node.config.get("source") == "iceberg"
+        ):
+            iceberg_meta = meta or {}
+            if node_state:
+                if iceberg_meta.get("iceberg_snapshot_id"):
+                    node_state.iceberg_snapshot_id = iceberg_meta["iceberg_snapshot_id"]
+                if iceberg_meta.get("iceberg_snapshot_timestamp"):
+                    node_state.iceberg_snapshot_timestamp = iceberg_meta["iceberg_snapshot_timestamp"]
+                if iceberg_meta.get("iceberg_table_ref"):
+                    node_state.iceberg_table_ref = iceberg_meta["iceberg_table_ref"]
+                if iceberg_meta.get("last_watermark"):
+                    node_state.last_watermark = iceberg_meta["last_watermark"]
+
+        # Persist PostgreSQL watermark metadata to node state
+        pg_meta = meta or {}
+        if any(k.startswith("pg_") for k in pg_meta):
+            if node_state:
+                if pg_meta.get("pg_last_watermark"):
+                    node_state.pg_last_watermark = pg_meta["pg_last_watermark"]
+                if pg_meta.get("pg_time_column"):
+                    node_state.pg_time_column = pg_meta["pg_time_column"]
+
     def _run_internal(
         self,
         full: bool = False,
@@ -919,47 +966,8 @@ class DAGRunner:
                 _echo_success(f"{node.name} completed in {result.duration:.2f}s")
                 summary.successful_nodes += 1
 
-                # Update state on success
                 if not dry_run:
-                    update_node_state(
-                        self.run_state,
-                        node_id,
-                        status=NodeStatus.SUCCESS.value,
-                        duration_ms=int(result.duration * 1000),
-                        row_count=result.row_count,
-                    )
-                    # Store fingerprint if computed
-                    if hasattr(self, '_current_fingerprints') and node_id in self._current_fingerprints:
-                        self.run_state.nodes[node_id].fingerprint = self._current_fingerprints[node_id]
-
-                    # Store Iceberg metadata for source nodes
-                    node = self.manifest.get_node(node_id)
-                    if (
-                        node
-                        and node.node_type == NodeType.SOURCE
-                        and node.config.get("source") == "iceberg"
-                    ):
-                        iceberg_meta = result.metadata or {}
-                        node_state = self.run_state.nodes.get(node_id)
-                        if node_state:
-                            if iceberg_meta.get("iceberg_snapshot_id"):
-                                node_state.iceberg_snapshot_id = iceberg_meta["iceberg_snapshot_id"]
-                            if iceberg_meta.get("iceberg_snapshot_timestamp"):
-                                node_state.iceberg_snapshot_timestamp = iceberg_meta["iceberg_snapshot_timestamp"]
-                            if iceberg_meta.get("iceberg_table_ref"):
-                                node_state.iceberg_table_ref = iceberg_meta["iceberg_table_ref"]
-                            if iceberg_meta.get("last_watermark"):
-                                node_state.last_watermark = iceberg_meta["last_watermark"]
-
-                    # Persist PostgreSQL watermark metadata to node state
-                    pg_meta = result.metadata or {}
-                    if any(k.startswith("pg_") for k in pg_meta):
-                        pg_node_state = self.run_state.nodes.get(node_id)
-                        if pg_node_state:
-                            if pg_meta.get("pg_last_watermark"):
-                                pg_node_state.pg_last_watermark = pg_meta["pg_last_watermark"]
-                            if pg_meta.get("pg_time_column"):
-                                pg_node_state.pg_time_column = pg_meta["pg_time_column"]
+                    self._record_node_success(node_id, result)
 
             elif result.status == ExecutionStatus.FAILED:
                 _echo_error(f"{node.name} failed: {result.error_message}")
@@ -976,11 +984,6 @@ class DAGRunner:
                     summary.results.append(result)
                     break
 
-                if not continue_on_error:
-                    _echo_error("Stopping execution due to failure")
-                    summary.results.append(result)
-                    break
-
                 # Retry logic
                 from seeknal.workflow.materialization.dispatcher import iceberg_commit_requires_reconciliation
 
@@ -991,6 +994,13 @@ class DAGRunner:
                             break
                         _echo_warning(f"Retry {attempt}/{retry} for {node.name}")
                         result = self._execute_node(node_id, dry_run=dry_run)
+                        if result.status == ExecutionStatus.SUCCESS:
+                            if not dry_run:
+                                self._record_node_success(node_id, result)
+                            _echo_success(f"{node.name} succeeded on retry {attempt}")
+                            summary.failed_nodes -= 1
+                            summary.successful_nodes += 1
+                            break
                         if not dry_run:
                             update_node_state(
                                 self.run_state, node_id, status=result.status.value,
@@ -998,13 +1008,20 @@ class DAGRunner:
                                 row_count=result.row_count,
                                 metadata={**result.metadata, "error": result.error_message},
                             )
-                        if result.status == ExecutionStatus.SUCCESS:
-                            _echo_success(f"{node.name} succeeded on retry {attempt}")
-                            summary.failed_nodes -= 1
-                            summary.successful_nodes += 1
+                        if is_governed_stop(result):
                             break
                     else:
                         _echo_error(f"{node.name} failed after {retry} retries")
+
+                if is_governed_stop(result):
+                    _echo_error("Stopping execution due to revoked or unauthorized node start")
+                    summary.results.append(result)
+                    break
+
+                if result.status == ExecutionStatus.FAILED and not continue_on_error:
+                    _echo_error("Stopping execution due to failure")
+                    summary.results.append(result)
+                    break
 
             summary.results.append(result)
 

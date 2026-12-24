@@ -114,6 +114,11 @@ seeknal run --continue-on-error
 seeknal run --retry 2
 ```
 
+Retries a failing step up to the given number of times, whether it returns a
+failed result or raises an exception (such as a SQL error), even without
+`--continue-on-error`. Iceberg commits that require reconciliation are not
+retried. Note that `--parallel` does not retry failed nodes.
+
 ### Run in parallel
 
 ```bash
