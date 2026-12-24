@@ -132,6 +132,8 @@ from seeknal.workflow.executors.base import (
 )
 from seeknal.dag.manifest import Node, NodeType
 
+DEFAULT_RUN_TIMEOUT = 1800  # seconds a Python step may run unless set otherwise
+
 
 def check_uv_installed() -> bool:
     """Check if uv is available in PATH.
@@ -156,7 +158,8 @@ class PythonExecutor(BaseExecutor):
     - Executes Python files via `uv run`
     - Preserves PEP 723 inline dependencies
     - Provides helpful error message if uv is missing
-    - 30-minute subprocess timeout
+    - Subprocess timeout: the step's ``run_timeout``, else ``SEEKNAL_PYTHON_TIMEOUT``,
+      else 30 minutes
     - Output truncation for large logs
 
     Example:
@@ -213,6 +216,16 @@ class PythonExecutor(BaseExecutor):
 
         # Execute via uv run
         cmd = ["uv", "run", str(runner_path)]
+        try:
+            run_timeout = self._run_timeout()
+        except ValueError as exc:
+            return ExecutorResult(
+                node_id=self.node.id,
+                status=ExecutionStatus.FAILED,
+                duration_seconds=0.0,
+                error_message=str(exc),
+                metadata={"error": str(exc)},
+            )
 
         try:
             result = subprocess.run(
@@ -220,7 +233,7 @@ class PythonExecutor(BaseExecutor):
                 cwd=str(self.context.workspace_path),
                 capture_output=True,
                 text=True,
-                timeout=1800,  # 30 minute timeout
+                timeout=run_timeout,
                 env=self._get_subprocess_env(),
             )
 
@@ -278,9 +291,30 @@ class PythonExecutor(BaseExecutor):
                 node_id=self.node.id,
                 status=ExecutionStatus.FAILED,
                 duration_seconds=duration,
-                error_message="Execution timed out after 30 minutes",
-                metadata={"error": "Execution timed out after 30 minutes"},
+                error_message=self._timeout_message(run_timeout),
+                metadata={"error": self._timeout_message(run_timeout)},
             )
+
+    def _run_timeout(self) -> int:
+        """Seconds the step may run: its ``run_timeout``, else SEEKNAL_PYTHON_TIMEOUT, else 1800."""
+        step_timeout = self.node.config.get("run_timeout")
+        if step_timeout is not None:
+            return int(step_timeout)
+        value = os.environ.get("SEEKNAL_PYTHON_TIMEOUT", "").strip()
+        if not value:
+            return DEFAULT_RUN_TIMEOUT
+        if not (value.isascii() and value.isdigit()) or int(value) <= 0:
+            raise ValueError(
+                f"SEEKNAL_PYTHON_TIMEOUT must be a positive whole number of seconds, got {value!r}"
+            )
+        return int(value)
+
+    def _timeout_message(self, seconds: int) -> str:
+        return (
+            f"Execution timed out after {seconds} seconds. To allow longer, set "
+            f"run_timeout=<seconds> on the step's decorator, or SEEKNAL_PYTHON_TIMEOUT "
+            f"for all Python steps."
+        )
 
     def post_execute(self, result: ExecutorResult) -> ExecutorResult:
         """Post-execution: handle materialization for Python transforms.

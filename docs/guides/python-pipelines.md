@@ -128,6 +128,7 @@ Define data transformation logic using SQL or Python.
 | `inputs` | `list[str]` | No | `None` | List of upstream node IDs (`["source.users"]`) |
 | `tags` | `list[str]` | No | `None` | Tags for organization |
 | `materialization` | `dict \| MaterializationConfig` | No | `None` | Iceberg materialization config |
+| `run_timeout` | `int` | No | `SEEKNAL_PYTHON_TIMEOUT`, else `1800` | Seconds the step may run before it is stopped |
 | `**params` | `Any` | No | — | Additional transform-specific parameters |
 
 **Function Signature:**
@@ -282,6 +283,7 @@ Define feature groups for ML models with offline/online materialization.
 | `inputs` | `list[str]` | No | `None` | List of upstream node IDs |
 | `materialization` | `Materialization \| MaterializationConfig \| dict` | No | `None` | Offline/online store config or Iceberg config |
 | `tags` | `list[str]` | No | `None` | Tags for organization |
+| `run_timeout` | `int` | No | `SEEKNAL_PYTHON_TIMEOUT`, else `1800` | Seconds the step may run before it is stopped |
 | `**params` | `Any` | No | — | Additional parameters |
 
 **Function Signature:**
@@ -485,6 +487,7 @@ Define aggregations on already-aggregated data for multi-level feature engineeri
 | `owner` | `str` | No | `None` | Team/person responsible |
 | `tags` | `list[str]` | No | `None` | Tags for organization |
 | `materialization` | `dict \| Any` | No | `None` | Iceberg materialization config |
+| `run_timeout` | `int` | No | `SEEKNAL_PYTHON_TIMEOUT`, else `1800` | Seconds the step may run before it is stopped |
 | `**params` | `Any` | No | — | Additional parameters |
 
 **Function Signature:**
@@ -1236,6 +1239,24 @@ def export_results(ctx):
 ---
 
 ## Troubleshooting
+
+### Issue: A Python step times out
+
+**Error:**
+```
+Execution timed out after 1800 seconds. To allow longer, set run_timeout=<seconds> on the step's decorator, or SEEKNAL_PYTHON_TIMEOUT for all Python steps.
+```
+
+**Solution:** A Python step (`@transform`, `@feature_group`, `@second_order_aggregation`) may run for 30 minutes by default. Give one step more time on its decorator, or set a default for every Python step in the environment or the project's `.env`:
+```python
+@transform(name="train_embeddings", run_timeout=7200)  # 2 hours
+def train_embeddings(ctx):
+    ...
+```
+```bash
+SEEKNAL_PYTHON_TIMEOUT=3600 seeknal run
+```
+`run_timeout` on a step comes first. `seeknal run` reads `.env` from the folder it runs in (or a parent). A step's own parameter named `timeout` is passed to `ctx.params` as before. Python `@source` steps run inside Seeknal and have no such limit.
 
 ### Issue: Import Errors
 

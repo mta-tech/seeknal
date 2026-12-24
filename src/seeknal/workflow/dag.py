@@ -799,6 +799,10 @@ class DAGBuilder:
                         yaml_data["entity"] = entity_raw
                     yaml_data["features"] = node_meta.get("features", {})
 
+                # Seconds a Python step may run (PythonExecutor)
+                if node_meta.get("run_timeout") is not None:
+                    yaml_data["run_timeout"] = node_meta["run_timeout"]
+
                 # Decorator keyword params (e.g. run_day="{{ today }}") reach
                 # ctx.params; a CLI override replaces a declared key.
                 if kind_str != "source" and node_meta.get("params"):
