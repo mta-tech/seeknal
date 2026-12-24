@@ -30,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - In a Python step, `ctx.ref("aggregation.<name>")` reads the aggregation's stored result. `ctx.ref` on a rule, exposure, semantic model, metric or model now says that such steps store no table, instead of "not found".
 - `seeknal ask chat` now shows the tokens and cost so far in the chat when cost tracking is on, or "unknown" for a model with no known price.
 - In connected-source analysis mode, the agent's tool calls run one at a time, as intended.
+- With Atlas rules on (`ATLAS_GOVERNANCE=enforce` or `seeknal auth config set --governance`), `seeknal run` and `seeknal env apply` no longer send every source to Atlas's retired access check, which refused all of them, local files included. Sources that are not Atlas tables run as usual. A source that reads an Atlas table (an Iceberg source whose catalog is on the Atlas host, or that has no catalog address) is refused with one sentence and left out together with the steps that read it, also from a stored copy; the rest runs and the run ends with exit code 1. Reading Atlas tables in a local run with the rules on comes in a later version.
 
 ## [2.15.5]
 

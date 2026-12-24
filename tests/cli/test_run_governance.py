@@ -84,74 +84,38 @@ def test_source_fqtn_none_when_no_table() -> None:
     assert main_module._source_fqtn(node_empty) is None
 
 
-# -- _enforce_pre_run --------------------------------------------------------
+# -- _enforce_pre_run (see also tests/cli/test_run_atlas_rules.py) ----------
 
 
-def test_gate_none_skips_enforcement(monkeypatch: pytest.MonkeyPatch) -> None:
-    # A gate that would explode if used -- proves None short-circuits.
-    sentinel = _FakeGate()
+def test_gate_none_skips_enforcement() -> None:
     dag = _FakeDAG(
         {"source.a": _FakeNode(NodeType.SOURCE, {"source": "iceberg", "table": "w.n.a"})}
     )
-    # gate is None => no calls.
-    main_module._enforce_pre_run({"source.a"}, dag, None)
-    assert sentinel.calls == []
+    assert main_module._enforce_pre_run({"source.a"}, dag, None) == set()
 
 
-def test_gate_allows_checks_only_sources(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(main_module, "user_sub_from_credentials", lambda: "user-1", raising=False)
-    dag = _FakeDAG(
+def test_the_old_access_check_is_not_called(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("ATLAS_RUNTIME_MODE", "ATLAS_ASK_MODE", "LAKEKEEPER_URI", "LAKEKEEPER_URL"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("ATLAS_API_URL", "https://atlas.example.test")
+
+    class Dag(_FakeDAG):
+        def get_downstream(self, node_id: str) -> set:
+            return {"transform.b"} if node_id == "source.a" else set()
+
+        def get_upstream(self, node_id: str) -> set:
+            return {"source.a"} if node_id == "transform.b" else set()
+
+    dag = Dag(
         {
             "source.a": _FakeNode(NodeType.SOURCE, {"source": "iceberg", "table": "w.n.a"}),
+            "source.c": _FakeNode(NodeType.SOURCE, {"source": "csv", "table": "data/c.csv"}),
             "transform.b": _FakeNode(NodeType.TRANSFORM, {"transform": "SELECT 1"}),
         }
     )
     gate = _FakeGate()
 
-    main_module._enforce_pre_run({"source.a", "transform.b"}, dag, gate)
+    left_out = main_module._enforce_pre_run({"source.a", "source.c", "transform.b"}, dag, gate)
 
-    # Only the source node was access-checked, with action=read.
-    assert len(gate.calls) == 1
-    assert gate.calls[0]["resource"] == "w.n.a"
-    assert gate.calls[0]["action"] == "read"
-
-
-def test_gate_denies_aborts_with_request_access_hint(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    import typer
-
-    monkeypatch.setattr(main_module, "user_sub_from_credentials", lambda: "user-1", raising=False)
-    dag = _FakeDAG(
-        {"source.secret": _FakeNode(NodeType.SOURCE, {"source": "iceberg", "table": "w.n.secret"})}
-    )
-    gate = _FakeGate(deny="w.n.secret")
-
-    with pytest.raises(typer.Exit) as excinfo:
-        main_module._enforce_pre_run({"source.secret"}, dag, gate)
-
-    assert excinfo.value.exit_code == 1
-    out = capsys.readouterr().out
-    assert "request-access" in out
-    assert "w.n.secret" in out
-
-
-# -- run() integration at the enforcement boundary ---------------------------
-
-
-def test_run_proceeds_when_gate_none(monkeypatch: pytest.MonkeyPatch) -> None:
-    """gate None => the factory returns None and enforcement is a no-op."""
-
-    called = {"enforced": False}
-
-    def fake_enforce(nodes_to_run, dag_builder, gate):
-        called["enforced"] = True
-        assert gate is None
-
-    monkeypatch.setattr(main_module, "create_governance_gate_from_env", lambda: None)
-    monkeypatch.setattr(main_module, "_enforce_pre_run", fake_enforce)
-
-    # Call the hook the way run() does.
-    gate = main_module.create_governance_gate_from_env()
-    main_module._enforce_pre_run({"source.a"}, _FakeDAG({}), gate)
-    assert called["enforced"] is True
+    assert left_out == {"source.a", "transform.b"}
+    assert gate.calls == []
