@@ -196,7 +196,11 @@ class ExecutionContext:
         """Get or create DuckDB connection."""
         if self.duckdb_connection is None:
             import duckdb
+
+            from seeknal.utils.duckdb_compat import avoid_stale_file_reads
+
             self.duckdb_connection = duckdb.connect(":memory:")
+            avoid_stale_file_reads(self.duckdb_connection)
         return self.duckdb_connection
 
     def get_spark_session(self):

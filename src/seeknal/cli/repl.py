@@ -14,6 +14,7 @@ from typing import Optional
 import duckdb
 from tabulate import tabulate
 
+from seeknal.utils.duckdb_compat import avoid_stale_file_reads
 from seeknal.utils.path_security import is_insecure_path
 from seeknal.db_utils import sanitize_error_message
 from seeknal.utils.sql_names import quote_identifier
@@ -109,6 +110,7 @@ class REPL:
         attach_atlas_catalog: Optional[bool] = None,
     ) -> None:
         self.conn = duckdb.connect(":memory:")
+        avoid_stale_file_reads(self.conn)
         self.attached: set[str] = set()
         self._starrocks_connections: dict = {}
         self._active_starrocks: Optional[str] = None

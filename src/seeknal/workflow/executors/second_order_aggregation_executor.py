@@ -363,6 +363,9 @@ class SecondOrderAggregationExecutor(BaseExecutor):
 
         # Register result as a view for downstream nodes
         view_name = f"second_order_aggregation.{self.node.name}"
+        from seeknal.utils.duckdb_compat import finish_pending_result
+
+        finish_pending_result(con)  # the aggregator may have left a result unread
         con.register(view_name, result_df)
 
         # Save to node-specific output directory for materialization

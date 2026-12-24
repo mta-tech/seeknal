@@ -6,6 +6,8 @@ Python code execution cannot bypass the SQL security blocklist.
 
 from typing import Any
 
+from seeknal.utils.duckdb_compat import finish_pending_result
+
 
 class SafeConnection:
     """DuckDB connection wrapper that validates all SQL before execution.
@@ -32,7 +34,13 @@ class SafeConnection:
     def sql(self, query: str, *args: Any, **kwargs: Any) -> Any:
         """Execute SQL after validation."""
         self._validate(query)
+        finish_pending_result(self.__conn)
         return self.__conn.sql(query, *args, **kwargs)
+
+    def register(self, name: str, data: Any) -> Any:
+        """Register a DataFrame, after any result an earlier execute() left unread."""
+        finish_pending_result(self.__conn)
+        return self.__conn.register(name, data)
 
     def execute(self, query: str, *args: Any, **kwargs: Any) -> Any:
         """Execute SQL after validation."""

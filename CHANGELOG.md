@@ -26,6 +26,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Grant checks in the Atlas runtime now match Atlas Serving: strict JSON (duplicate keys refused), typed claims (`max_rows`, `execution_timeout_seconds`, `act`, table rules), and more than one accepted issuer. Governed DuckDB sessions use the same settings as Serving (single-arrow lambdas, no statistics propagation). A refused grant now raises `GrantTokenError` as documented.
 
 ### Fixed
+- With DuckDB 1.4.x, `seeknal repl`, Ask and a run could read the old rows of a Parquet file that was rewritten within the same second at the same size. Seeknal now turns DuckDB's external file cache off on 1.4.x; DuckDB 2 does not have the problem and keeps it on.
+- With DuckDB 2, a feature group `transform:` and Ask Python code that calls `conn.sql()` or `conn.register()` no longer stop with "connection has an unfinished result" when an earlier query left a result unread.
 - `seeknal env apply` (and `seeknal run --env`) exits with an error when a step failed. `seeknal env promote` refuses an environment until its current plan has an apply that succeeded: after a new plan, or an apply that failed or stopped. Before, apply exited 0 and a promote copied the results of an earlier apply.
 - `seeknal env promote` promotes a changed aggregation; it stopped with "missing outputs". Promoting one environment to another and then to production now updates production; it updated 0 files.
 - A `model` step in `seeknal run` now reads its input from the upstream step's stored result instead of looking for a file named after the input kind under `target/state/` or `target/source/`.

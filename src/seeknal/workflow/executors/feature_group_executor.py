@@ -698,7 +698,10 @@ class FeatureGroupExecutor(BaseExecutor):
         """
         import duckdb
 
+        from seeknal.utils.duckdb_compat import finish_pending_result
+
         con = self.context.get_duckdb_connection()
+        finish_pending_result(con)  # an earlier step may have left a result open
         con.register("source", df)
 
         # Execute transform

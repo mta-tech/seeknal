@@ -585,7 +585,7 @@ class IcebergMaterializationHelper:
                 if mode == MaterializationMode.APPEND:
                     try:
                         # Check if table exists by querying it
-                        con.execute(f"SELECT 1 FROM atlas.{schema}.{table} LIMIT 1")
+                        con.execute(f"SELECT 1 FROM atlas.{schema}.{table} LIMIT 0")
                         use_insert = True
                         logger.info(f"Table exists, using INSERT INTO for append mode")
                     except:
