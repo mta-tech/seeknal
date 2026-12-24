@@ -111,9 +111,7 @@ def feature_project(project):
     (project / "seeknal" / "transforms" / "totals.yml").write_text(
         TOTALS.format(table="feature_group.spend").replace("ref: transform.clean", "ref: feature_group.spend")
     )
-    yield project
-    for name in (project.name, f"dev_{project.name}"):
-        shutil.rmtree(f"/tmp/feature_store/{name}", ignore_errors=True)
+    return project
 
 
 @pytest.mark.parametrize("table", ["source", "transform.clean"])
@@ -203,12 +201,13 @@ def test_an_environment_skips_the_steps_after_a_failed_step(project):
     assert "Skipping totals (upstream failed)" in result.output
 
 
-def production_file(project_name):
-    return Path(f"/tmp/feature_store/{project_name}/customer/spend/data.parquet")
+def production_file(project, project_name=None):
+    store = project / "target" / "offline_store" / (project_name or project.name)
+    return store / "customer" / "spend" / "data.parquet"
 
 
 def feature_store(project):
-    return read(f"SELECT amount FROM '{production_file(project.name)}' ORDER BY 1")
+    return read(f"SELECT amount FROM '{production_file(project)}' ORDER BY 1")
 
 
 def environment_store(project, environment):
@@ -236,7 +235,7 @@ def test_an_environment_does_not_change_the_production_features(feature_project,
 
 
 def test_an_environment_does_not_touch_a_project_with_a_similar_name(feature_project):
-    other = production_file(f"dev_{feature_project.name}")
+    other = production_file(feature_project, f"dev_{feature_project.name}")
     other.parent.mkdir(parents=True)
     duckdb.sql("SELECT 'C9' AS customer_id, 7 AS amount, DATE '2026-01-01' AS event_time").write_parquet(str(other))
     before = other.read_bytes()
@@ -269,6 +268,54 @@ def test_environments_with_similar_names_stay_apart(feature_project, monkeypatch
     assert environment_store(second, "a_b") == [(30,), (60,)]
 
 
+@pytest.fixture
+def old_store(feature_project, monkeypatch, tmp_path_factory):
+    """Features a run before 2.16 kept in /tmp/feature_store/<project>"""
+    from seeknal.workflow.executors import feature_group_executor
+
+    store = tmp_path_factory.mktemp("old_store")
+    monkeypatch.setattr(feature_group_executor, "OLD_OFFLINE_STORE", store)
+    kept = store / feature_project.name / "customer" / "visits" / "data.parquet"
+    kept.parent.mkdir(parents=True)
+    duckdb.sql("SELECT 'C1' AS customer_id, 3 AS visits").write_parquet(str(kept))
+    return kept
+
+
+def test_a_new_project_does_not_take_old_features_of_the_same_name(feature_project, old_store):
+    assert invoke("run").exit_code == 0
+
+    assert not (feature_project / "target" / "offline_store" / feature_project.name / "customer" / "visits").exists()
+
+
+def test_a_run_copies_the_features_of_the_old_store_once(feature_project, old_store):
+    kept = old_store
+    # A project that 2.15 ran: its run state lists the feature group, its features are in /tmp
+    assert invoke("run").exit_code == 0
+    shutil.rmtree(feature_project / "target" / "offline_store")
+
+    assert invoke("run", "--full").exit_code == 0
+
+    assert feature_store(feature_project) == [(10,), (20,)]
+    copied = feature_project / "target" / "offline_store" / feature_project.name / "customer" / "visits"
+    assert read(f"SELECT visits FROM '{copied / 'data.parquet'}'") == [(3,)]
+    assert kept.exists()  # the old folder is left in place
+
+    duckdb.sql("SELECT 'C1' AS customer_id, 99 AS visits").write_parquet(str(kept))
+    assert invoke("run", "--full").exit_code == 0
+    assert read(f"SELECT visits FROM '{copied / 'data.parquet'}'") == [(3,)]  # copied once
+
+
+def test_a_deleted_target_folder_does_not_bring_old_features_back(feature_project, old_store):
+    assert invoke("run").exit_code == 0
+    shutil.rmtree(feature_project / "target" / "offline_store")
+    assert invoke("run", "--full").exit_code == 0  # copies
+    shutil.rmtree(feature_project / "target")
+
+    assert invoke("run").exit_code == 0
+
+    assert not (feature_project / "target" / "offline_store" / feature_project.name / "customer" / "visits").exists()
+
+
 def test_rematerialize_is_refused_for_another_environment(feature_project):
     assert invoke("run").exit_code == 0
     step = feature_project / "seeknal" / "feature_groups" / "spend.yml"
@@ -279,8 +326,8 @@ def test_rematerialize_is_refused_for_another_environment(feature_project):
             assert invoke("env", command, environment).exit_code == 0
 
     def files():
-        folders = (production_file(feature_project.name).parent, feature_project / "target")
-        return {f: f.read_bytes() for folder in folders for f in folder.rglob("*") if f.is_file()}
+        # The production features are in target/offline_store
+        return {f: f.read_bytes() for f in (feature_project / "target").rglob("*") if f.is_file()}
 
     before = files()
     for extra in ([], ["--dry-run"]):

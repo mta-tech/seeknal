@@ -220,6 +220,7 @@ target/
 ```
 
 This is the per-node execution output. The REPL reads from these parquets.
+The feature group's stored versions are kept in `target/offline_store/<project>/<entity>/<name>/`.
 
 When you have **multiple feature groups for the same entity** (e.g., `customer_features` and `product_preferences` both with `entity="customer"`), Seeknal automatically consolidates them into a unified **entity store** with struct-namespaced columns:
 
