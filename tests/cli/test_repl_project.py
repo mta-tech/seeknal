@@ -43,7 +43,7 @@ def test_repl_command_detects_project(tmp_path):
                 project_path=tmp_path,
                 profile_path=None,
                 env_name=None,
-                attach_atlas_catalog=True,
+                attach_atlas_catalog=False,
             )
 
 
@@ -60,7 +60,7 @@ def test_repl_command_no_project(tmp_path):
                 project_path=None,
                 profile_path=None,
                 env_name=None,
-                attach_atlas_catalog=True,
+                attach_atlas_catalog=False,
             )
 
 

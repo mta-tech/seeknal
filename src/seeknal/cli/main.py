@@ -4762,6 +4762,12 @@ def repl(
     limit: Optional[int] = typer.Option(
         None, "--limit", help="Limit number of result rows for --exec"
     ),
+    atlas: bool = typer.Option(
+        False, "--atlas", help="Query Atlas as yourself instead of local data"
+    ),
+    local: bool = typer.Option(
+        False, "--local", "--lokal", help="Query local data even when Atlas is set up"
+    ),
 ):
     """Start interactive SQL REPL or execute a one-shot query.
 
@@ -4775,6 +4781,10 @@ def repl(
 
     Use --exec/-e to run a single query and exit (non-interactive mode).
     Use --env to query outputs from a virtual environment instead of production.
+
+    When Atlas is set up, the interactive REPL opens in Atlas mode: statements run
+    in Atlas as the signed-in user. --local opens local data instead. --exec reads
+    local data unless --atlas is given.
 
     Examples (interactive):
         seeknal repl
@@ -4790,6 +4800,10 @@ def repl(
         seeknal repl -e "SELECT * FROM orders" --limit 50
         echo "SELECT * FROM orders" | seeknal repl -e -
         cat query.sql | seeknal repl -e -
+
+    Examples (Atlas):
+        seeknal repl --atlas
+        seeknal repl --atlas -e "SELECT * FROM sales.orders" --format json
     """
     import sys
     from pathlib import Path
@@ -4799,6 +4813,16 @@ def repl(
     if not exec_sql and (format != "table" or output or limit is not None):
         _echo_error("The --format, --output, and --limit flags require --exec/-e")
         raise typer.Exit(code=1)
+
+    if atlas and local:
+        _echo_error("Use either --atlas or --local, not both.")
+        raise typer.Exit(code=1)
+    if atlas and (env or profile):
+        _echo_error("--env and --profile select local data and cannot be used with --atlas.")
+        raise typer.Exit(code=1)
+    if atlas and exec_sql:
+        _exec_atlas(exec_sql, format, output, limit)
+        raise typer.Exit(0)
 
     # Detect project context
     project_path = None
@@ -4828,7 +4852,8 @@ def repl(
             profile_path=profile_path,
             env_name=env,
             skip_history=True,
-            attach_atlas_catalog=True,
+            # Atlas tables are read with --atlas, as the signed-in user.
+            attach_atlas_catalog=False,
         )
 
         try:
@@ -4856,7 +4881,53 @@ def repl(
         raise typer.Exit(0)
 
     # Interactive REPL path (existing behavior)
-    run_repl(project_path=project_path, profile_path=profile_path, env_name=env)
+    try:
+        run_repl(
+            project_path=project_path,
+            profile_path=profile_path,
+            env_name=env,
+            mode="atlas" if atlas else "local" if local else "auto",
+        )
+    except ValueError as e:
+        _echo_error(str(e))
+        raise typer.Exit(code=1)
+
+
+def _exec_atlas(sql: str, fmt: str, output: Optional[str], limit: Optional[int]) -> None:
+    """Run one statement in Atlas for ``repl --atlas --exec``."""
+    import sys
+
+    from seeknal.cli.atlas_repl import atlas_unavailable_reason, format_table, result_notes
+    from seeknal.integrations.atlas_query import (
+        DEFAULT_MAX_ROWS,
+        AtlasQueryClient,
+        AtlasQueryError,
+        atlas_query_url,
+    )
+
+    reason = atlas_unavailable_reason()
+    if reason:
+        _echo_error(reason)
+        raise typer.Exit(code=1)
+    if sql == "-":
+        sql = sys.stdin.read()
+    try:
+        result = AtlasQueryClient(atlas_query_url()).query(
+            sql, max_rows=DEFAULT_MAX_ROWS if limit is None else limit
+        )
+    except AtlasQueryError as e:
+        suffix = f" (request ID {e.request_id})" if e.request_id else ""
+        print(f"Error: {e}{suffix}", file=sys.stderr)
+        raise typer.Exit(code=1)
+
+    if output:
+        _exec_export_to_file(result.columns, result.rows, output)
+    elif fmt == "table":
+        typer.echo(format_table(result.columns, result.rows))
+    else:
+        _exec_format_output(result.columns, result.rows, fmt)
+    for note in result_notes(result):
+        print(note, file=sys.stderr)
 
 
 def _exec_format_output(columns: list, rows: list, fmt: str) -> None:
