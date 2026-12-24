@@ -114,6 +114,8 @@ class ToolContext:
     pending_visualization: list[dict[str, Any]] | None = None
     atlas_context: Any = field(default=None, repr=False)
     atlas_transport: Any = field(default=None, repr=False)
+    # Egress tier for Atlas rows outside a governed pod; None until an agent sets it.
+    atlas_egress_tier: Any = None
     # M9: the dataset this turn exported as CSV, as
     # ``{"name": str, "columns": [...], "rows": [[...], ...]}``.
     #
