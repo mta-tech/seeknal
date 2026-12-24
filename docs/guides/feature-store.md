@@ -44,6 +44,20 @@ fg = FeatureGroupDuckDB(
 | **Offline** | Batch training data | Model training, batch inference |
 | **Online** | Real-time feature serving | Online predictions, real-time scoring |
 
+**Where features are stored**
+
+- `seeknal run` stores feature groups in the project's `target/offline_store/`, and
+  `seeknal env apply` in `target/environments/<env>/offline_store/`. Before 2.16, runs
+  used `/tmp/feature_store/`; the first time a feature group that an earlier version ran
+  runs again, the project's features are copied from there once, and the old folder is
+  left in place.
+- In Python, `OfflineStoreDuckDB()` and `OnlineStoreDuckDB()` without a path use
+  `~/.seeknal/feature_store` and `~/.seeknal/feature_store_online` (with
+  `SEEKNAL_BASE_CONFIG_PATH` set: `$SEEKNAL_BASE_CONFIG_PATH/feature_store`; with
+  `XDG_DATA_HOME`: `$XDG_DATA_HOME/seeknal/feature_store`). To use another folder, pass it:
+  `OfflineStoreDuckDB(value=FeatureStoreFileOutput(path="/data/features"))`. To read
+  the features of `seeknal run`, pass `path="<project>/target/offline_store"`.
+
 ---
 
 ## Quick Start

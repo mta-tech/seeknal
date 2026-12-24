@@ -59,6 +59,17 @@ def quiet():
 
 
 @pytest.fixture(autouse=True)
+def no_old_feature_store(monkeypatch):
+    """Runs in tests do not copy features from the machine's /tmp/feature_store.
+
+    Runs in a separate seeknal process copy only for steps an earlier run built.
+    """
+    from seeknal.workflow.executors import feature_group_executor
+
+    monkeypatch.setattr(feature_group_executor, "OLD_OFFLINE_STORE", Path(os.devnull) / "no-old-feature-store")
+
+
+@pytest.fixture(autouse=True)
 def enable_seeknal_logger_propagation():
     """
     Enable log propagation for the seeknal logger during tests.
