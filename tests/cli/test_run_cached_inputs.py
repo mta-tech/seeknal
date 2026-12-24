@@ -516,3 +516,84 @@ def test_a_changed_feature_group_on_an_aggregation_runs_in_an_environment(aggreg
     assert "applied successfully" in result.output
     assert feature_store(aggregation_project) == [(10,), (20,)]
     assert environment_store(aggregation_project, "dev") == [(1000,), (2000,)]
+
+
+def promote(*args):
+    return CliRunner().invoke(app, ["env", "promote", *args], input="y\n")
+
+
+@pytest.mark.parametrize("flags", [[], ["--parallel"], ["--continue-on-error"]])
+def test_a_failed_apply_exits_with_an_error_and_cannot_be_promoted(project, flags):
+    assert invoke("run").exit_code == 0
+    step = project / "seeknal" / "transforms" / "totals.yml"
+    original = step.read_text()
+    step.write_text(original.replace("SUM(amount)", "SUM(amount) * 2"))
+    for command in ("plan", "apply"):
+        assert invoke("env", command, "dev").exit_code == 0
+    # A later apply of the same environment fails: the results of the earlier one must not be promoted
+    step.write_text(original.replace("SUM(amount)", "SUM(no_such_column)"))
+    assert invoke("env", "plan", "dev").exit_code == 0
+
+    applied = invoke("env", "apply", "dev", *flags)
+    dry_run = invoke("env", "apply", "dev", "--dry-run")
+    promoted = promote("dev")
+
+    assert applied.exit_code == 1, applied.output
+    assert "1 failure(s)" in applied.output
+    assert dry_run.exit_code == 0, dry_run.output
+    assert promoted.exit_code != 0, promoted.output
+    assert "no finished apply" in " ".join(promoted.output.split())
+    assert totals(project) == [("C1", 15)]
+
+    step.write_text(original.replace("SUM(amount)", "SUM(amount) * 3"))
+    for command in ("plan", "apply"):
+        assert invoke("env", command, "dev").exit_code == 0
+    assert promote("dev").exit_code == 0
+    assert totals(project) == [("C1", 45)]
+
+
+def test_a_new_plan_must_be_applied_before_it_is_promoted(project):
+    assert invoke("run").exit_code == 0
+    step = project / "seeknal" / "transforms" / "totals.yml"
+    original = step.read_text()
+    step.write_text(original.replace("SUM(amount)", "SUM(amount) * 2"))
+    for command in ("plan", "apply"):
+        assert invoke("env", command, "dev").exit_code == 0
+    step.write_text(original.replace("SUM(amount)", "SUM(amount) * 3"))
+    assert invoke("env", "plan", "dev").exit_code == 0
+
+    promoted = promote("dev")
+
+    assert promoted.exit_code != 0, promoted.output
+    assert totals(project) == [("C1", 15)]
+
+
+def test_a_changed_aggregation_is_promoted(aggregation_project):
+    assert invoke("run").exit_code == 0
+    step = aggregation_project / "seeknal" / "aggregations" / "daily.yml"
+    step.write_text(step.read_text().replace("basic: [sum]", "basic: [sum, max]"))
+    for command in ("plan", "apply"):
+        result = invoke("env", command, "dev")
+        assert result.exit_code == 0, result.output
+
+    result = promote("dev")
+
+    assert result.exit_code == 0, result.output
+    stored = aggregation_project / "target" / "aggregation" / "daily" / "result.parquet"
+    assert "amount_max" in [name for name, *_ in read(f"DESCRIBE SELECT * FROM '{stored}'")]
+
+
+def test_promoting_through_another_environment_reaches_production(project):
+    assert invoke("run").exit_code == 0
+    step = project / "seeknal" / "transforms" / "totals.yml"
+    step.write_text(step.read_text().replace("SUM(amount)", "SUM(amount) * 2"))
+    for command in ("plan", "apply"):
+        assert invoke("env", command, "dev").exit_code == 0
+
+    to_staging = promote("dev", "staging")
+    to_production = promote("staging")
+
+    assert to_staging.exit_code == 0, to_staging.output
+    assert to_production.exit_code == 0, to_production.output
+    assert "(0 file(s) updated)" not in to_production.output
+    assert totals(project) == [("C1", 30)]
