@@ -33,6 +33,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `seeknal ask chat` now shows the tokens and cost so far in the chat when cost tracking is on, or "unknown" for a model with no known price.
 - In connected-source analysis mode, the agent's tool calls run one at a time, as intended.
 - With Atlas rules on (`ATLAS_GOVERNANCE=enforce` or `seeknal auth config set --governance`), `seeknal run` and `seeknal env apply` no longer send every source to Atlas's retired access check, which refused all of them, local files included. Sources that are not Atlas tables run as usual. A source that reads an Atlas table (an Iceberg source whose catalog is on the Atlas host, or that has no catalog address) is refused with one sentence and left out together with the steps that read it, also from a stored copy; the rest runs and the run ends with exit code 1. Reading Atlas tables in a local run with the rules on comes in a later version.
+- `seeknal atlas governance stats`, `policies`, `violations`, `access-requests` and `audit-logs` use the configured Atlas address (`ATLAS_API_URL` or `seeknal auth config set`, also with https) and sign in like the other Atlas commands, and they say when Atlas asks for a login or an administrator. `--host` and `--port` now only point a command at a local test server, without sign-in.
+- `seeknal gov request-access` and `seeknal dataset request-access` ask you to run `seeknal auth login` instead of sending a request without a login, and `gov request-access` renews an expired login once.
 
 ## [2.15.5]
 

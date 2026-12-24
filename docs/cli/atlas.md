@@ -33,6 +33,12 @@ whether enforcement is active; `atlas governance check` works whenever Atlas is
 connected. The legacy `atlas info` and `atlas api start|status` commands
 (which required the `atlas-data-platform` package) were removed in 2.15.0.
 
+`stats`, `policies`, `violations`, `access-requests` and `audit-logs` ask the
+Atlas you configured (`ATLAS_API_URL` or `seeknal auth config set`) and sign in
+like the other Atlas commands: with `ATLAS_API_TOKEN` or your `seeknal auth login`.
+Some of them, such as `audit-logs`, need an Atlas administrator. `--host` and `--port` point a command at a local test server
+instead; Seeknal sends no sign-in there.
+
 ## Commands
 
 | Command | Description |

@@ -51,6 +51,7 @@ def _patch(monkeypatch, *, client, gate="allow"):
         gate.check_access.return_value = AccessDecision(allowed=True)
         gate.enforce_access.return_value = AccessDecision(allowed=True)
     monkeypatch.setattr(dataset_mod, "create_governance_gate_from_env", lambda **_: gate)
+    monkeypatch.setattr(dataset_mod, "user_token_from_credentials", lambda: "tok")  # signed in
     return gate
 
 
