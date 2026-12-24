@@ -19,7 +19,10 @@ from typing import Any, Optional
 import httpx
 import typer
 
+from seeknal.integrations.atlas_client import NOT_LOGGED_IN_HINT, SESSION_EXPIRED_HINT
+from seeknal.integrations.atlas_config import atlas_config
 from seeknal.integrations.atlas_governance import (
+    refresh_access_token,
     user_email_from_credentials,
     user_token_from_credentials,
 )
@@ -37,11 +40,17 @@ _REQUEST_TIMEOUT_SECONDS = 30.0
 def _atlas_base_url() -> str:
     """Resolve the Atlas API base URL from the environment.
 
-    Honours ``SEEKNAL_API_URL`` first, then ``ATLAS_API_URL``, defaulting to the
-    local dev server. A trailing slash is stripped so paths join cleanly.
+    Honours ``SEEKNAL_API_URL`` first, then ``ATLAS_API_URL``, then the address saved by
+    ``seeknal auth config set``, defaulting to the local dev server. A trailing slash is
+    stripped so paths join cleanly.
     """
 
-    base = os.getenv("SEEKNAL_API_URL") or os.getenv("ATLAS_API_URL") or "http://localhost:8000"
+    base = (
+        os.getenv("SEEKNAL_API_URL")
+        or os.getenv("ATLAS_API_URL")
+        or atlas_config().api_url
+        or "http://localhost:8000"
+    )
     return base.rstrip("/")
 
 
@@ -90,11 +99,16 @@ def request_access(
     """Request access to a dataset via the Atlas governance backend.
 
     Builds a governance access-request body and ``POST``s it to
-    ``{API}/governance/access-requests``. When the user has logged in, the stored
-    access token is sent as a bearer credential so the request is attributed to
-    them. On success the created request id and status are printed; a non-2xx
-    response prints an error and exits with code 1.
+    ``{API}/governance/access-requests`` with the stored login, which Atlas uses as the
+    requester (renewed once after a 401). Without a login nothing is sent. On success
+    the created request id and status are printed; a non-2xx response prints an error
+    and exits with code 1.
     """
+
+    token = user_token_from_credentials()
+    if not token:
+        echo_error(NOT_LOGGED_IN_HINT)
+        raise typer.Exit(1)
 
     body: dict[str, Any] = {
         "requester": _requester_email(),
@@ -107,16 +121,24 @@ def request_access(
         "type": "dataset",
     }
 
-    headers = {"Content-Type": "application/json"}
-    token = user_token_from_credentials()
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
-
     url = f"{_atlas_base_url()}/governance/access-requests"
+
+    def post(bearer: str) -> httpx.Response:
+        headers = {"Content-Type": "application/json", "Authorization": f"Bearer {bearer}"}
+        return httpx.post(url, json=body, headers=headers, timeout=_REQUEST_TIMEOUT_SECONDS)
+
     try:
-        response = httpx.post(url, json=body, headers=headers, timeout=_REQUEST_TIMEOUT_SECONDS)
+        response = post(token)
+        if response.status_code == 401:
+            renewed = refresh_access_token()
+            if renewed:
+                response = post(renewed)
     except httpx.HTTPError as exc:
         echo_error(f"Access request failed: {exc}")
+        raise typer.Exit(1)
+
+    if response.status_code == 401:
+        echo_error(SESSION_EXPIRED_HINT)
         raise typer.Exit(1)
 
     if not (200 <= response.status_code < 300):

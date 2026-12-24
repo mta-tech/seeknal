@@ -96,5 +96,5 @@ seeknal dataset request-access retail_demo.sales --reason "need it for the churn
 seeknal dataset annotate retail_demo.sales --tag pii --owner data-team
 ```
 
-`request-access` files an Atlas access request (auto-refreshing an expired session
-once before giving up); annotations are written back to the unified catalog.
+`request-access` files an Atlas access request in your name, so it needs
+`seeknal auth login` first (an expired session is renewed once before giving up); annotations are written back to the unified catalog.
