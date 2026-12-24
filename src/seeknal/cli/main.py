@@ -5951,7 +5951,12 @@ def _run_in_environment(
     if profile_path is None and apply_info.get("profile_path"):
         profile_path = apply_info["profile_path"]
 
+    from seeknal.workflow.environment import APPLY_PENDING_MARKER
+
+    pending_marker = env_dir / APPLY_PENDING_MARKER
     if not nodes_to_execute:
+        if not dry_run and not show_plan:
+            pending_marker.unlink(missing_ok=True)
         _echo_success("No nodes to execute (metadata-only changes).")
         return
 
@@ -5963,6 +5968,10 @@ def _run_in_environment(
             node_name = node.name if node else node_id
             _echo_info(f"    - {node_name}")
         return
+
+    # Until this apply succeeds, `env promote` refuses the environment (failure, stop, crash)
+    if not dry_run:
+        pending_marker.write_text('{"reason": "applying"}')
 
     # Copy production refs for unchanged nodes into env intermediate/
     # so the executor can find upstream parquets when running changed nodes.
@@ -6102,10 +6111,17 @@ def _run_in_environment(
         with open(env_state_path, "w") as f:
             json.dump({"applied": True, "env_name": env_name}, f)
 
-    if failed > 0:
-        _echo_warning(f"Environment '{env_name}' applied with {failed} failure(s).")
-    else:
-        _echo_success(f"Environment '{env_name}' applied successfully.")
+    if failed > 0 and not dry_run:
+        _echo_error(
+            f"Environment '{env_name}' applied with {failed} failure(s). "
+            f"Fix them and apply again before you promote."
+        )
+        raise typer.Exit(1)
+    if dry_run:
+        _echo_success(f"Dry run of environment '{env_name}' complete; nothing applied.")
+        return
+    pending_marker.unlink(missing_ok=True)
+    _echo_success(f"Environment '{env_name}' applied successfully.")
 
 
 @env_app.command("apply")

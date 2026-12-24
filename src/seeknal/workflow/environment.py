@@ -24,6 +24,11 @@ from typing import Any, Dict, List, Optional, Set
 from seeknal.dag.diff import ManifestDiff, ChangeCategory
 from seeknal.dag.manifest import Manifest
 
+# Present while the current plan of an environment has no finished apply: written by
+# `env plan` and when `env apply` starts, removed when an apply succeeds. `env promote`
+# refuses an environment that has it.
+APPLY_PENDING_MARKER = "apply_pending.json"
+
 
 @dataclass
 class EnvironmentConfig:
@@ -168,8 +173,9 @@ class EnvironmentManager:
             )
         self._save_json(config_path, asdict(config))
 
-        # Save plan
+        # Save plan; it has to be applied before it can be promoted
         self._save_json(env_dir / "plan.json", asdict(plan))
+        self._save_json(env_dir / APPLY_PENDING_MARKER, {"reason": "planned"})
 
         # Save new manifest for apply
         self._save_json(env_dir / "manifest.json", new_manifest.to_dict())
@@ -333,6 +339,13 @@ class EnvironmentManager:
                 f"Run 'seeknal env apply {from_env}' first."
             )
 
+        if (from_dir / APPLY_PENDING_MARKER).exists():
+            raise ValueError(
+                f"Environment '{from_env}' has no finished apply of its current plan: the "
+                f"plan changed since, or the last apply failed or stopped. "
+                f"Run 'seeknal env apply {from_env}' first."
+            )
+
         # Load plan to know which nodes actually changed
         plan_data = self._load_json(from_dir / "plan.json")
         changed_node_ids: Set[str] = set()
@@ -350,13 +363,16 @@ class EnvironmentManager:
         # Map changed nodes to their expected output locations
         # Transforms write to intermediate/<type>_<name>.parquet
         # Sources write to cache/<type>/<name>.parquet
-        changed_filenames: Set[str] = set()  # intermediate filenames
+        # Aggregations write to aggregation/<name>/result.parquet
+        changed_filenames: Set[str] = set()  # intermediate filenames, aggregation/<name>/result.parquet
         env_intermediate = from_dir / "intermediate"
         env_cache = from_dir / "cache"
         if manifest:
             for node_id in changed_node_ids:
                 node = manifest.get_node(node_id)
-                if node:
+                if node and node.node_type.value == "aggregation":
+                    changed_filenames.add(f"aggregation/{node.name}/result.parquet")
+                elif node:
                     changed_filenames.add(
                         f"{node.node_type.value}_{node.name}.parquet"
                     )
@@ -393,6 +409,10 @@ class EnvironmentManager:
                     continue
                 ntype = node.node_type.value
                 nname = node.name
+                if ntype == "aggregation":
+                    if not (from_dir / "aggregation" / nname / "result.parquet").exists():
+                        missing_outputs.append(f"aggregation/{nname}/result.parquet")
+                    continue
                 in_intermediate = (env_intermediate / f"{ntype}_{nname}.parquet").exists()
                 in_cache = (env_cache / ntype / f"{nname}.parquet").exists()
                 if not in_intermediate and not in_cache:
@@ -428,13 +448,7 @@ class EnvironmentManager:
 
         if to_env == "prod":
             # Promote to production — only copy files for changed nodes
-            prod_intermediate = self.target_path / "intermediate"
-            if changed_filenames and env_intermediate.exists():
-                prod_intermediate.mkdir(parents=True, exist_ok=True)
-                for fname in changed_filenames:
-                    src = env_intermediate / fname
-                    if src.exists():
-                        shutil.copy2(src, prod_intermediate / fname)
+            self._copy_changed_outputs(from_dir, self.target_path, changed_filenames)
 
             # Copy changed node cache entries (source cache, etc.)
             env_cache = from_dir / "cache"
@@ -466,16 +480,12 @@ class EnvironmentManager:
             to_dir.mkdir(parents=True, exist_ok=True)
 
             # Copy changed intermediate files
-            to_intermediate = to_dir / "intermediate"
-            if changed_filenames and env_intermediate.exists():
-                to_intermediate.mkdir(parents=True, exist_ok=True)
-                for fname in changed_filenames:
-                    src = env_intermediate / fname
-                    if src.exists():
-                        shutil.copy2(src, to_intermediate / fname)
+            self._copy_changed_outputs(from_dir, to_dir, changed_filenames)
 
-            # Copy cache, state, manifest
-            for item_name in ["cache", "run_state.json", "manifest.json"]:
+            # Copy cache, state, manifest, and the plan and refs, so that promoting
+            # this environment on to production knows which steps changed.
+            (to_dir / APPLY_PENDING_MARKER).unlink(missing_ok=True)  # it now holds the applied source
+            for item_name in ["cache", "run_state.json", "manifest.json", "plan.json", "refs.json"]:
                 src = from_dir / item_name
                 dst = to_dir / item_name
                 if src.exists():
@@ -487,6 +497,16 @@ class EnvironmentManager:
                         shutil.copy2(src, dst)
 
         return result
+
+    @staticmethod
+    def _copy_changed_outputs(from_dir: Path, to_dir: Path, changed_filenames: Set[str]) -> None:
+        """Copy the stored results of changed steps from one target folder to another."""
+        for fname in changed_filenames:
+            relative = Path(fname) if fname.startswith("aggregation/") else Path("intermediate") / fname
+            src = from_dir / relative
+            if src.exists():
+                (to_dir / relative).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src, to_dir / relative)
 
     def _merge_run_state(self, env_state: Path, prod_state: Path) -> None:
         """Merge env run_state into production, preserving unchanged node states.

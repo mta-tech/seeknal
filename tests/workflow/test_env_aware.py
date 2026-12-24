@@ -68,6 +68,7 @@ def _setup_applied_env(target: Path, env_name: str = "dev", mat_config=None):
     run_state = {"status": "completed", "nodes_executed": 1}
     with open(env_dir / "run_state.json", "w") as f:
         json.dump(run_state, f)
+    (env_dir / "apply_pending.json").unlink(missing_ok=True)  # the apply finished
 
     cache_dir = env_dir / "cache" / "transform"
     cache_dir.mkdir(parents=True)
