@@ -1276,7 +1276,7 @@ def run_repl(
                     project_path=project_path,
                     profile_path=profile_path,
                     env_name=env_name,
-                    attach_atlas_catalog=True,
+                    attach_atlas_catalog=False,
                 )
                 local.atlas_switch = available
             else:

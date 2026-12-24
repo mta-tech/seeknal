@@ -197,17 +197,13 @@ that offers the BI query API.
 
 ## Atlas Catalog
 
-When Atlas is connected (`ATLAS_API_URL` or `seeknal auth login`),
-`seeknal repl` (interactive and `-e`) lists the Atlas governed catalog and, when
-`LAKEKEEPER_URI` is configured, attaches it so datasets are queryable as
-`atlas.<namespace>.<table>`. Attaching is best-effort: an unreachable Atlas
-prints a warning and the rest of the REPL still works.
+`seeknal repl` no longer attaches the Atlas warehouse with the service account in
+your environment. Read Atlas tables in [Atlas mode](#atlas-mode).
 
-Other commands that build the same DuckDB session programmatically (Seeknal
-Ask, `seeknal ask test`, `seeknal source`, `seeknal document`) attach the Atlas
-catalog only when governance is opted in (`ATLAS_GOVERNANCE=enforce` or
-`seeknal auth config set --governance`). Merely configuring Atlas never makes
-them contact it.
+Seeknal Ask, `seeknal ask test`, `seeknal source` and `seeknal document` still
+attach the Atlas catalog when governance is opted in
+(`ATLAS_GOVERNANCE=enforce` or `seeknal auth config set --governance`). Merely
+configuring Atlas never makes them contact it.
 
 ## REPL Commands
 
@@ -218,6 +214,7 @@ them contact it.
 | `.sources` | List registered pipeline sources |
 | `.schema <table>` | Show table column details |
 | `.duckdb` | Switch back to DuckDB query mode |
+| `.atlas` | Switch to Atlas mode |
 | `.quit` | Exit the REPL |
 | `.help` | Show available commands |
 

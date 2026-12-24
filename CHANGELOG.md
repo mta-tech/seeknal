@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Python steps take `run_timeout=<seconds>` on `@transform`, `@feature_group` and `@second_order_aggregation`, and `SEEKNAL_PYTHON_TIMEOUT` sets the default for all Python steps. Without either, a step may still run for 30 minutes. The time-out error names both settings.
 
 ### Changed
+- **Breaking:** `seeknal repl` no longer attaches the Atlas warehouse as `atlas.<namespace>.<table>` with a service account. Use Atlas mode, which reads as the signed-in user.
 - Seeknal Ask runs on pydantic-deep 0.5.1 and pydantic-ai 2. Seeknal now needs Python 3.11.5 or newer, pydantic 2.12.5 or newer, pydantic-deep 0.5.x and pydantic-ai-slim 2.80 to 2.82. Chats saved with 2.15 resume as before.
 - pydantic-ai's startup banner and daily update check are turned off.
 - Ask no longer runs scripts that come with a skill. Skills and their files still load.

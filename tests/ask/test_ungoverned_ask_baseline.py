@@ -396,10 +396,10 @@ def test_governed_ask_repl_still_attaches_atlas_catalog(
     assert len(calls) == 1
 
 
-def test_seeknal_repl_command_still_attaches_atlas_catalog(
+def test_seeknal_repl_command_does_not_attach_atlas_catalog(
     atlas_connected: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """Explicit ``seeknal repl`` keeps Atlas catalog browsing for logged-in users."""
+    """``seeknal repl`` reads Atlas as the signed-in person, never with a shared account."""
     from seeknal.cli.repl import REPL, run_repl
 
     calls: list[REPL] = []
@@ -409,7 +409,7 @@ def test_seeknal_repl_command_still_attaches_atlas_catalog(
 
     run_repl(project_path=tmp_path)
 
-    assert len(calls) == 1
+    assert calls == []
 
 
 # ── W3 (2.15.1): Atlas-governed cells enforce without ATLAS_GOVERNANCE ─────

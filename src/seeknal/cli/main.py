@@ -4852,7 +4852,8 @@ def repl(
             profile_path=profile_path,
             env_name=env,
             skip_history=True,
-            attach_atlas_catalog=True,
+            # Atlas tables are read with --atlas, as the signed-in user.
+            attach_atlas_catalog=False,
         )
 
         try:
