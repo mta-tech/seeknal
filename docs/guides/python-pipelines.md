@@ -634,6 +634,12 @@ yaml_data = ctx.ref("source.sales_data")  # From sales_data.yml
 2. If not found, loads from `target/intermediate/<node_id>.parquet`
 3. Caches for future references
 
+`ctx.ref` reads steps that store a table: sources, transforms, feature groups,
+aggregations (from `target/aggregation/<name>/result.parquet`), second-order aggregations
+and profiles. Rules, exposures, semantic models, metrics and models store no table, so
+`ctx.ref("rule.<name>")` fails with a message that says so; read the step the rule checks
+instead.
+
 ---
 
 ### ctx.duckdb

@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** `seeknal run --nodes` runs only the named nodes, as its help says, plus any upstream node that has no stored result yet, so a named node also works in a new project. The rules that check a node of the run still run when all their inputs are in the run or built; the other nodes after the named ones no longer do. Add `--with-downstream` to run them, for example in scripts that use `--nodes source.x` to refresh everything after it. `DAGRunner.run(nodes=...)` and `print_plan` work the same way and take `with_downstream`; they no longer add the project's other rules.
 
 ### Fixed
+- In a Python step, `ctx.ref("aggregation.<name>")` reads the aggregation's stored result. `ctx.ref` on a rule, exposure, semantic model, metric or model now says that such steps store no table, instead of "not found".
 - `seeknal ask chat` now shows the tokens and cost so far in the chat when cost tracking is on, or "unknown" for a model with no known price.
 - In connected-source analysis mode, the agent's tool calls run one at a time, as intended.
 

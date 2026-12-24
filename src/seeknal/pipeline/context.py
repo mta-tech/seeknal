@@ -151,8 +151,13 @@ class PipelineContext:
 
         # Load from intermediate storage
         intermediate_path = self.target_dir / "intermediate" / f"{node_id.replace('.', '_')}.parquet"
-        if intermediate_path.exists():
-            df = pd.read_parquet(intermediate_path)
+        kind, _, name = node_id.partition(".")
+        stored_path = intermediate_path
+        if kind == "aggregation" and not intermediate_path.exists():
+            # Aggregations store their result only here (see stored_result_candidates)
+            stored_path = self.target_dir / "aggregation" / name / "result.parquet"
+        if stored_path.exists():
+            df = pd.read_parquet(stored_path)
             # Convert Arrow-backed string columns to object dtype so DuckDB
             # replacement scan can handle them (DuckDB doesn't recognize pd.StringDtype)
             str_cols = df.select_dtypes(include=["string"]).columns
@@ -176,6 +181,14 @@ class PipelineContext:
             self._node_outputs[node_id] = df
             return df
 
+        if kind in ("rule", "exposure", "semantic_model", "metric", "model"):
+            stored = "a trained model file, not a table" if kind == "model" else "no result"
+            raise ValueError(
+                f"ctx.ref('{node_id}'): a {kind} step stores {stored} to read. "
+                f"Read the step it uses instead, for example ctx.ref('transform.<name>'); "
+                f"ctx.ref reads sources, transforms, feature groups, aggregations, "
+                f"second-order aggregations and profiles."
+            )
         raise ValueError(
             f"Node '{node_id}' not found. Ensure it is executed before this node. "
             f"Available nodes: {list(self._node_outputs.keys())}"
