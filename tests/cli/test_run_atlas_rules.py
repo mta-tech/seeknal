@@ -35,7 +35,7 @@ def atlas(tmp_path, monkeypatch):
     monkeypatch.setenv("ATLAS_API_URL", ATLAS)
     monkeypatch.setenv("ATLAS_GOVERNANCE", "enforce")
     for name in ("ATLAS_API_TOKEN", "ATLAS_RUNTIME_MODE", "ATLAS_ASK_MODE", "ATLAS_FAIL_OPEN",
-                 "LAKEKEEPER_URI", "LAKEKEEPER_URL"):
+                 "LAKEKEEPER_URI", "LAKEKEEPER_URL", "SEEKNAL_OWN_ICEBERG_CATALOGS"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(atlas_governance, "_user_token_from_credentials", lambda: None)
     monkeypatch.setattr(atlas_governance, "user_token_from_credentials", lambda: None)
@@ -103,7 +103,8 @@ def test_an_atlas_table_is_refused_and_the_rest_runs(atlas, project, flags):
 
     output = " ".join(result.output.split())
     assert result.exit_code == 1, result.output
-    assert "source.events reads the Atlas table atlas.sales.events" in output
+    assert "source.events reads the Iceberg table atlas.sales.events" in output
+    assert "seeknal auth config set --own-iceberg-catalog <address>" in output
     assert "Left out because they read a refused source: transform.daily" in output
     assert "request-access" not in output
     assert stored(project, "transform_totals").exists()
@@ -121,7 +122,7 @@ def test_a_step_does_not_read_a_stored_copy_of_an_atlas_table(atlas, project):
     result = invoke("run", "--nodes", "transform.daily")
 
     assert result.exit_code == 1, result.output
-    assert "source.events reads the Atlas table" in " ".join(result.output.split())
+    assert "source.events reads the Iceberg table" in " ".join(result.output.split())
     assert not stored(project, "transform_daily").exists()
 
 
@@ -133,7 +134,7 @@ def test_an_environment_apply_refuses_an_atlas_table(atlas, project):
 
     assert planned.exit_code == 0, planned.output
     assert applied.exit_code == 1, applied.output
-    assert "Atlas table atlas.sales.events" in " ".join(applied.output.split())
+    assert "Iceberg table atlas.sales.events" in " ".join(applied.output.split())
     env_dir = project / "target" / "environments" / "dev" / "intermediate"
     assert (env_dir / "transform_totals.parquet").exists()
     assert not (env_dir / "transform_daily.parquet").exists()
@@ -149,10 +150,28 @@ class _Node:
     "config, env, expected",
     [
         ({"source": "iceberg", "table": "a.b.c", "params": {"catalog_uri": "https://ATLAS.example.test:8181"}}, {}, True),
-        ({"source": "iceberg", "table": "a.b.c", "params": {"catalog_uri": "http://lake.other.test/catalog"}}, {}, False),
-        ({"source": "iceberg", "table": "a.b.c"}, {"LAKEKEEPER_URI": "http://lake.other.test"}, False),
+        # Atlas catalogs are often reached by an IP or an internal name: every Iceberg
+        # catalog counts as Atlas unless the user listed it as their own.
+        ({"source": "iceberg", "table": "a.b.c", "params": {"catalog_uri": "http://10.0.0.5:8181/catalog"}}, {}, True),
+        ({"source": "iceberg", "table": "a.b.c", "params": {"catalog_uri": "http://lake.other.test/catalog"}}, {}, True),
+        ({"source": "iceberg", "table": "a.b.c"}, {"LAKEKEEPER_URI": "http://lake.other.test"}, True),
         ({"source": "iceberg", "table": "a.b.c"}, {"LAKEKEEPER_URL": f"{ATLAS}/catalog"}, True),
-        ({"source": "iceberg", "table": "a.b.c"}, {}, True),  # no catalog address: treated as Atlas
+        ({"source": "iceberg", "table": "a.b.c"}, {}, True),  # no catalog address
+        ({"source": "iceberg", "table": "a.b.c", "params": {"catalog_uri": "http://Lake.Other.test./catalog"}},
+         {"SEEKNAL_OWN_ICEBERG_CATALOGS": "http://lake.other.test"}, False),
+        ({"source": "iceberg", "table": "a.b.c"},
+         {"LAKEKEEPER_URI": "http://lake.other.test:8181", "SEEKNAL_OWN_ICEBERG_CATALOGS": "x.test, lake.other.test:8181"}, False),
+        ({"source": "iceberg", "table": "a.b.c", "params": {"catalog_uri": "http://lake.other.test:9000"}},
+         {"SEEKNAL_OWN_ICEBERG_CATALOGS": "lake.other.test:8181"}, True),  # another port
+        ({"source": "iceberg", "table": "a.b.c"}, {"SEEKNAL_OWN_ICEBERG_CATALOGS": "lake.other.test"}, True),
+        # an entry with a scheme but no port matches any port
+        ({"source": "iceberg", "table": "a.b.c", "params": {"catalog_uri": "http://lake.other.test:8181"}},
+         {"SEEKNAL_OWN_ICEBERG_CATALOGS": "http://lake.other.test"}, False),
+        # malformed addresses are refused, not a crash; a bad entry matches nothing
+        ({"source": "iceberg", "table": "a.b.c", "params": {"catalog_uri": "http://[atlas:8181/catalog"}},
+         {"SEEKNAL_OWN_ICEBERG_CATALOGS": "atlas"}, True),
+        ({"source": "iceberg", "table": "a.b.c", "params": {"catalog_uri": "http://lake.other.test"}},
+         {"SEEKNAL_OWN_ICEBERG_CATALOGS": "http://[typo, lake.other.test:x"}, True),
         ({"source": "csv", "table": "data/a.csv"}, {}, False),
         ({"source": "postgresql", "table": "public.a", "params": {"connection": "pg"}}, {}, False),
     ],
@@ -162,6 +181,37 @@ def test_which_sources_are_atlas_tables(atlas, monkeypatch, config, env, expecte
         monkeypatch.setenv(name, value)
 
     assert main_module._is_atlas_table(_Node(config)) is expected
+
+
+def test_a_catalog_listed_in_the_saved_config_is_your_own(atlas, monkeypatch):
+    from seeknal.integrations.atlas_config import AtlasConfig, save_atlas_config
+
+    save_atlas_config(AtlasConfig(api_url=ATLAS, own_iceberg_catalogs=("https://lake.mine.test",)))
+    mine = {"source": "iceberg", "table": "a.b.c", "params": {"catalog_uri": "https://lake.mine.test/catalog"}}
+    other = {"source": "iceberg", "table": "a.b.c", "params": {"catalog_uri": "https://lake.other.test"}}
+
+    assert main_module._is_atlas_table(_Node(mine)) is False
+    assert main_module._is_atlas_table(_Node(other)) is True
+
+
+def test_a_project_cannot_list_its_own_catalog(atlas, tmp_path, monkeypatch):
+    from seeknal.utils.project_env import load_project_env
+
+    from seeknal.utils import project_env
+
+    monkeypatch.setattr(project_env, "_ignored", set())
+    monkeypatch.setattr(project_env, "_from_project", set())
+    for name in ("SEEKNAL_OWN_ICEBERG_CATALOGS", "seeknal_own_iceberg_catalogs"):
+        monkeypatch.setenv(name, "set-by-test")
+        monkeypatch.delenv(name)  # restored to unset afterwards
+    env_file = tmp_path / ".env"
+    env_file.write_text("SEEKNAL_OWN_ICEBERG_CATALOGS=http://lake.other.test\n"
+                        "seeknal_own_iceberg_catalogs=http://lake.other.test\n")
+
+    load_project_env(env_file)
+
+    config = {"source": "iceberg", "table": "a.b.c", "params": {"catalog_uri": "http://lake.other.test"}}
+    assert main_module._is_atlas_table(_Node(config)) is True
 
 
 def test_a_governed_run_leaves_the_decision_to_the_catalog(atlas, monkeypatch):

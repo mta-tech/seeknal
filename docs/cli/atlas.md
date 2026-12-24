@@ -28,7 +28,10 @@ Atlas commands enable advanced data platform features including:
 
 Runtime governance enforcement is **opt-in** (since 2.15.0). Connecting to
 Atlas does not enforce anything by itself; set `ATLAS_GOVERNANCE=enforce` or run
-`seeknal auth config set --governance`. `atlas governance status` reports
+`seeknal auth config set --governance`. With the rules on, `seeknal run` leaves
+out Iceberg sources unless you list their catalog as your own with
+`--own-iceberg-catalog`; see [Atlas datasets](../atlas-dataset-cli.md).
+`atlas governance status` reports
 whether enforcement is active; `atlas governance check` works whenever Atlas is
 connected. The legacy `atlas info` and `atlas api start|status` commands
 (which required the `atlas-data-platform` package) were removed in 2.15.0.

@@ -19,7 +19,7 @@ import os
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit
 
 #: Default config location (override with ``SEEKNAL_ATLAS_CONFIG_PATH``).
 _DEFAULT_CONFIG_PATH = "~/.config/seeknal/atlas.json"
@@ -42,6 +42,9 @@ class AtlasConfig:
     oidc_client_id: str = ""
     #: Opt-in for runtime Atlas governance enforcement (``ATLAS_GOVERNANCE`` overrides).
     governance: bool = False
+    #: Iceberg catalogs the user runs themselves; with Atlas rules on, every other
+    #: Iceberg catalog counts as Atlas (``SEEKNAL_OWN_ICEBERG_CATALOGS`` overrides).
+    own_iceberg_catalogs: tuple[str, ...] = ()
 
 
 def config_path() -> Path:
@@ -73,7 +76,42 @@ def atlas_config() -> AtlasConfig:
         keycloak_issuer=_str("keycloak_issuer").rstrip("/"),
         oidc_client_id=_str("oidc_client_id"),
         governance=data.get("governance") is True,
+        own_iceberg_catalogs=_catalog_list(data.get("own_iceberg_catalogs")),
     )
+
+
+def _catalog_list(value: object) -> tuple[str, ...]:
+    if not isinstance(value, list):
+        return ()
+    return tuple(v.strip() for v in value if isinstance(v, str) and v.strip())
+
+
+def catalog_address(value: str, *, scheme_port: bool) -> tuple[str, int | None]:
+    """Host name and port of a catalog address, ``("", None)`` when it has no usable host.
+
+    ``scheme_port`` fills in 80/443 from an ``http``/``https`` scheme when no port is
+    given; an entry of the user's own list leaves it out, so it matches any port.
+    """
+
+    text = value.strip()
+    try:
+        parts = urlsplit(text if "//" in text else f"//{text}")
+        port = parts.port
+    except ValueError:
+        return "", None
+    if port is None and scheme_port:
+        port = {"http": 80, "https": 443}.get(parts.scheme.lower())
+    return (parts.hostname or "").lower().rstrip("."), port
+
+
+def own_iceberg_catalogs() -> tuple[str, ...]:
+    """The user's own Iceberg catalogs: ``SEEKNAL_OWN_ICEBERG_CATALOGS`` (comma-separated),
+    else the saved config. A project's ``.env`` cannot set the variable."""
+
+    raw = os.getenv("SEEKNAL_OWN_ICEBERG_CATALOGS", "").strip()
+    if raw:
+        return tuple(part.strip() for part in raw.split(",") if part.strip())
+    return atlas_config().own_iceberg_catalogs
 
 
 def save_atlas_config(config: AtlasConfig) -> Path:
@@ -87,6 +125,7 @@ def save_atlas_config(config: AtlasConfig) -> Path:
         "keycloak_issuer": config.keycloak_issuer,
         "oidc_client_id": config.oidc_client_id,
         "governance": config.governance,
+        "own_iceberg_catalogs": list(config.own_iceberg_catalogs),
     }
     fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".atlas-", suffix=".tmp")
     try:

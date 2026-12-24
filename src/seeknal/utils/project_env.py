@@ -33,6 +33,8 @@ USER_ONLY = frozenset(
         "SEEKNAL_ATLAS_ASK_SESSION_TOKEN",
         # turns "Atlas unreachable" into "allowed"
         "ATLAS_FAIL_OPEN",
+        # Iceberg catalogs that Atlas rules leave alone
+        "SEEKNAL_OWN_ICEBERG_CATALOGS",
         # name a program, or code, that harmless-looking commands start
         "SEEKNAL_TUI_BINARY_PATH",
         "BROWSER",

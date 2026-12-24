@@ -1710,18 +1710,17 @@ def _governance_gate() -> Any:
 
 
 def _is_atlas_table(node: Any) -> bool:
-    """Whether a source reads an Atlas table: decided here, never by the project.
+    """Whether a source may read an Atlas table: decided here, never by the project.
 
-    Atlas tables are Iceberg tables in the Atlas catalog. An Iceberg source counts as
-    one when its catalog address (``params.catalog_uri``, which includes the profile's
-    ``source_defaults``, else ``LAKEKEEPER_URI``/``LAKEKEEPER_URL``) has the host name of
-    the Atlas address (``ATLAS_API_URL`` or ``seeknal auth config set``), or when it has
-    no catalog address. Other sources (files, own databases, an own Iceberg catalog on
-    another host) are not Atlas tables.
+    Atlas tables are Iceberg tables in the Atlas catalog, which is often reached by an
+    IP or an internal name, so every Iceberg source counts as one unless its catalog
+    address (``params.catalog_uri``, which includes the profile's ``source_defaults``,
+    else ``LAKEKEEPER_URI``/``LAKEKEEPER_URL``) is one the user listed as their own:
+    ``SEEKNAL_OWN_ICEBERG_CATALOGS`` or ``seeknal auth config set --own-iceberg-catalog``.
+    An entry matches the catalog's host name, and its port when the entry gives one.
+    Other sources (files, own databases) are not Atlas tables.
     """
-    from urllib.parse import urlsplit
-
-    from seeknal.integrations.atlas_config import atlas_config
+    from seeknal.integrations.atlas_config import catalog_address, own_iceberg_catalogs
     from seeknal.utils.lakekeeper import lakekeeper_uri_from_env
 
     config = getattr(node, "config", None) or {}
@@ -1732,12 +1731,13 @@ def _is_atlas_table(node: Any) -> bool:
     catalog = str(catalog or lakekeeper_uri_from_env() or "").strip()
     if not catalog:
         return True
-    atlas = os.getenv("ATLAS_API_URL", "").strip() or atlas_config().api_url
 
-    def host(url: str) -> str:
-        return (urlsplit(url if "//" in url else f"//{url}").hostname or "").lower().rstrip(".")
-
-    return host(catalog) == host(atlas)
+    host, port = catalog_address(catalog, scheme_port=True)
+    for entry in own_iceberg_catalogs():
+        own_host, own_port = catalog_address(entry, scheme_port=False)
+        if host and own_host == host and (own_port is None or own_port == port):
+            return False
+    return True
 
 
 def _enforce_pre_run(nodes_to_run: set, dag_builder: Any, gate: Any) -> set:
@@ -1786,8 +1786,10 @@ def _enforce_pre_run(nodes_to_run: set, dag_builder: Any, gate: Any) -> set:
             continue
         refused.add(node_id)
         _echo_error(
-            f"{node_id} reads the Atlas table {_source_fqtn(node) or '(unknown)'}, which a "
-            f"local run cannot read while Atlas rules are on; it is left out."
+            f"{node_id} reads the Iceberg table {_source_fqtn(node) or '(unknown)'}, which "
+            "may be an Atlas table: a local run cannot read it while Atlas rules are on, so "
+            "it is left out. If its catalog is your own, list it with "
+            "`seeknal auth config set --own-iceberg-catalog <address>`."
         )
 
     left_out = closure(refused, children) & nodes_to_run
