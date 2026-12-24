@@ -36,13 +36,15 @@ No database or catalog migration is required.
   must become `- ref: transform.clean`.
 - **Aggregations.** If an aggregation has `inputs:` and no `source:`, run it once
   with `seeknal run --nodes aggregation.<name>`: its stored result can come from
-  another transform. This also runs the steps after it, and an Iceberg target in
-  `append` mode gets those rows again. If it has more than one input, first put the
+  another transform. Up to 2.15.5 this also runs the steps after it (from 2.16, add
+  `--with-downstream` for that), and an Iceberg target in `append` mode gets those
+  rows again. If it has more than one input, first put the
   one it must read at the top of the list, or name it with `source:`.
 - **Feature groups.** A feature group that was changed on its own with an earlier
   version can still have old features. Run it once with
-  `seeknal run --nodes feature_group.<name>`. This also runs the steps after it,
-  and an Iceberg target in `append` mode gets those rows again.
+  `seeknal run --nodes feature_group.<name>`. Up to 2.15.5 this also runs the steps
+  after it (from 2.16, add `--with-downstream` for that), and an Iceberg target in
+  `append` mode gets those rows again.
 - **Environments.** Run `seeknal env plan` and `seeknal env apply` again before
   you promote an environment that was applied more than once.
 

@@ -256,6 +256,30 @@ class ExecutorValidationError(ExecutorError):
         super().__init__(f"Validation failed for {node_id}: {message}")
 
 
+def stored_result_candidates(target_path: Path, kind: str, name: str) -> List[Path]:
+    """Return where the step ``kind.name`` stores its result, in order of preference."""
+    if kind == "aggregation":  # the only place where aggregations store their result
+        return [target_path / kind / name / "result.parquet"]
+    return [
+        target_path / "intermediate" / f"{kind}_{name}.parquet",
+        target_path / "cache" / kind / f"{name}.parquet",
+    ]
+
+
+def has_stored_result(target_path: Path, kind: str, name: str) -> bool:
+    """Return whether the step ``kind.name`` has a stored result from an earlier run."""
+    if kind == "model":  # a trained model is saved as models/<name>_<algorithm>_<time>.pkl
+        import re
+
+        from seeknal.workflow.executors.model_executor import ALGORITHM_REGISTRY
+
+        algorithms = "|".join(re.escape(a) for a in ALGORITHM_REGISTRY)
+        saved = re.compile(rf"{re.escape(name)}_(?:{algorithms})_\d+\.pkl")
+        folder = target_path / "models"
+        return folder.is_dir() and any(saved.fullmatch(p.name) for p in folder.iterdir())
+    return any(p.exists() for p in stored_result_candidates(target_path, kind, name))
+
+
 class BaseExecutor(ABC):
     """
     Abstract base class for all node executors.
@@ -470,13 +494,7 @@ class BaseExecutor(ABC):
 
     def _stored_result_candidates(self, kind: str, name: str) -> List[Path]:
         """Return where the step ``kind.name`` stores its result, in order of preference."""
-        target = self.context.target_path
-        if kind == "aggregation":  # the only place where aggregations store their result
-            return [target / kind / name / "result.parquet"]
-        return [
-            target / "intermediate" / f"{kind}_{name}.parquet",
-            target / "cache" / kind / f"{name}.parquet",
-        ]
+        return stored_result_candidates(self.context.target_path, kind, name)
 
     def _stored_result_path(self, kind: str, name: str) -> Optional[Path]:
         """Return the stored result file of the step ``kind.name``, if there is one."""

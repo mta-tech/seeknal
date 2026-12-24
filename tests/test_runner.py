@@ -207,14 +207,20 @@ def test_get_nodes_to_run_tags_and_exclude_tags(simple_manifest):
 def test_get_nodes_to_run_tags_and_nodes_union(simple_manifest):
     """Test --tags + --nodes compose as union."""
     runner = DAGRunner(simple_manifest)
-    # Tags match source (tag:source), nodes match clean_users (+ downstream)
+    # Tags match source (tag:source), nodes match clean_users
     to_run, _ = runner._get_nodes_to_run(
         tags=["source"], nodes=["clean_users"]
     )
 
-    # Source from tags, clean_users from --nodes, user_features as downstream
+    # Source from tags, clean_users from --nodes
     assert "source.users" in to_run
     assert "transform.clean_users" in to_run
+    assert "feature_group.user_features" not in to_run
+
+    to_run, _ = runner._get_nodes_to_run(
+        tags=["source"], nodes=["clean_users"], with_downstream=True
+    )
+
     assert "feature_group.user_features" in to_run
 
 
@@ -258,14 +264,35 @@ def test_get_nodes_to_run_tags_skip_rules():
 
 
 def test_get_nodes_to_run_specific_nodes(simple_manifest):
-    """Test running specific nodes."""
+    """A named node runs alone; with_downstream adds the nodes after it."""
     runner = DAGRunner(simple_manifest)
     to_run, _ = runner._get_nodes_to_run(nodes=["users"])
 
-    # Should include the source and all downstream
     assert "source.users" in to_run
+    assert "transform.clean_users" not in to_run
+    assert "feature_group.user_features" not in to_run
+
+    to_run, reasons = runner._get_nodes_to_run(nodes=["users"], with_downstream=True)
+
     assert "transform.clean_users" in to_run
     assert "feature_group.user_features" in to_run
+    assert reasons["transform.clean_users"] == "downstream of users"
+
+
+def test_get_nodes_to_run_named_node_adds_inputs_without_a_stored_result(simple_manifest, tmp_path):
+    runner = DAGRunner(simple_manifest, target_path=tmp_path)
+    to_run, reasons = runner._get_nodes_to_run(nodes=["user_features"])
+
+    assert to_run >= {"source.users", "transform.clean_users", "feature_group.user_features"}
+    assert reasons["transform.clean_users"] == "upstream with no stored result yet"
+
+    stored = tmp_path / "intermediate" / "transform_clean_users.parquet"
+    stored.parent.mkdir(parents=True)
+    stored.write_bytes(b"")
+    to_run, _ = runner._get_nodes_to_run(nodes=["user_features"])
+
+    assert "transform.clean_users" not in to_run
+    assert "source.users" not in to_run
 
 
 def test_dry_run(simple_manifest, tmp_path):
@@ -520,13 +547,28 @@ class TestRuleAlwaysRun:
         self._simulate_successful_run(manifest_with_rule, tmp_path)
 
         runner = DAGRunner(manifest_with_rule, target_path=tmp_path)
-        # Select only the source node
+        # The rule checks the transform: it runs with the transform, not with the source alone
+        to_run, reasons = runner._get_nodes_to_run(nodes=["clean_orders"])
+
+        assert "rule.check_orders" in to_run
+        assert reasons["rule.check_orders"] == "checks a node of this run"
+
         to_run, _ = runner._get_nodes_to_run(nodes=["orders"])
 
-        # Source explicitly selected, transform and rule are downstream
         assert "source.orders" in to_run
-        assert "transform.clean_orders" in to_run
-        assert "rule.check_orders" in to_run
+        assert "transform.clean_orders" not in to_run
+        assert "rule.check_orders" not in to_run
+
+        # A second input that is neither built nor in the run keeps the rule out
+        manifest_with_rule.add_node(
+            Node(id="transform.other", name="other", node_type=NodeType.TRANSFORM, config={})
+        )
+        manifest_with_rule.add_edge("transform.other", "rule.check_orders")
+        to_run, _ = DAGRunner(manifest_with_rule, target_path=tmp_path)._get_nodes_to_run(
+            nodes=["clean_orders"]
+        )
+
+        assert "rule.check_orders" not in to_run
 
 
 if __name__ == "__main__":

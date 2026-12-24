@@ -1229,7 +1229,7 @@ seeknal run --show-plan
 # Run all nodes (ignore state)
 seeknal run --full
 
-# Run specific nodes and downstream dependents
+# Run specific nodes (add --with-downstream for the nodes after them)
 seeknal run --nodes customers,orders
 
 # Filter by node type

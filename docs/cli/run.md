@@ -32,7 +32,8 @@ into per-entity views in `target/feature_store/`.
 |--------|-------------|
 | `--dry-run` | Show what would be executed without running |
 | `--full`, `-f` | Run all nodes regardless of state; cannot combine with `--tags`, `--nodes` or `--types` |
-| `--nodes`, `-n` | Run specific nodes only (repeatable) |
+| `--nodes`, `-n` | Run only the named nodes (repeatable), plus any upstream node that has no stored result yet and the rules that check them |
+| `--with-downstream` | With `--nodes`, also run every node downstream of the named nodes |
 | `--types`, `-t` | Filter by node types (e.g., `transform,feature_group`) |
 | `--tags` | Select tagged nodes plus their upstream dependencies (repeatable) |
 | `--exclude-tags` | Skip nodes with these tags |
@@ -83,6 +84,16 @@ seeknal run --show-plan
 
 ```bash
 seeknal run --nodes transform.clean_data --nodes feature_group.user_features
+```
+
+The named nodes read the stored results of the nodes before them. An upstream
+node that has no stored result yet, for example in a new project, runs first.
+The data-quality rules (`kind: rule`) that check a node of the run also run, when
+all their inputs are in the run or already built. Other
+nodes after the named ones do not run; add `--with-downstream` to run them too:
+
+```bash
+seeknal run --nodes transform.clean_data --with-downstream
 ```
 
 ### Run only transforms and feature groups
