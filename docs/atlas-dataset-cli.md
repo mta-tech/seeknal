@@ -83,10 +83,24 @@ With Atlas rules on, `seeknal run` does not read Atlas tables yet: Atlas decides
 access and masking where the rows come from, which a local run does not use. Each
 source that reads an Atlas table is refused with one sentence and left out with the
 steps after it; the rest of the run goes on and the run ends with exit code 1. Seeknal
-decides which sources are Atlas tables: Iceberg sources whose catalog is on the host of
-the Atlas address, or that have no catalog address. A step that reads a stored copy of
-such a source is left out too. Files, your own databases and other catalogs are not
-sent to Atlas.
+decides which sources are Atlas tables: every Iceberg source counts as one, because the
+Atlas catalog is often reached by an IP or an internal name, unless its catalog is one
+you listed as your own. A step that reads a stored copy of such a source is left out
+too. Files and your own databases are not sent to Atlas.
+
+To run an Iceberg catalog of your own with the rules on, list it in your saved config
+or your shell (a project's `.env` cannot set this):
+
+```bash
+seeknal auth config set --own-iceberg-catalog http://lake.mycompany.example:8181
+# or, for this shell only (comma-separated)
+export SEEKNAL_OWN_ICEBERG_CATALOGS=http://lake.mycompany.example:8181
+```
+
+An entry matches the catalog's host name, and its port when the entry gives one.
+Without `--host`/`--api-url`, `config set` changes only this list.
+`--clear-own-iceberg-catalogs` removes the list, and `seeknal auth config show` shows it.
+Do not list the Atlas catalog: listing a catalog exempts every warehouse on it.
 `seeknal env apply` works the same way.
 
 ## Request access · annotate

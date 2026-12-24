@@ -16,6 +16,7 @@ runner = CliRunner()
 _ATLAS_ENV_VARS = (
     "ATLAS_API_URL", "ATLAS_PORTAL_URL", "ATLAS_API_TOKEN", "ATLAS_ENVIRONMENT",
     "KEYCLOAK_ISSUER", "KEYCLOAK_URL", "KEYCLOAK_CLIENT_ID", "ATLAS_GOVERNANCE",
+    "SEEKNAL_OWN_ICEBERG_CATALOGS",
 )
 
 
@@ -105,3 +106,78 @@ def test_config_show_reports_governance_source(monkeypatch, tmp_path):
     monkeypatch.setenv("ATLAS_GOVERNANCE", "off")
     result = runner.invoke(auth_app, ["config", "show"])
     assert "governance      : off  [env]" in result.output
+
+
+def test_own_iceberg_catalogs_are_saved_kept_and_cleared(monkeypatch, tmp_path):
+    path = _isolate_config(monkeypatch, tmp_path)
+    result = runner.invoke(auth_app, ["config", "set", "--host", "ghost",
+                                      "--own-iceberg-catalog", "http://lake.mine.test:8181",
+                                      "--own-iceberg-catalog", "lake2.mine.test"])
+    assert result.exit_code == 0, result.output
+    assert json.loads(path.read_text())["own_iceberg_catalogs"] == [
+        "http://lake.mine.test:8181", "lake2.mine.test"]
+    assert "own_iceberg_catalogs: http://lake.mine.test:8181, lake2.mine.test" in result.output
+
+    # A later config set or login without the option keeps the list.
+    runner.invoke(auth_app, ["config", "set", "--host", "ghost2"])
+    assert len(json.loads(path.read_text())["own_iceberg_catalogs"]) == 2
+
+    def _boom(*args, **kwargs):
+        raise httpx.HTTPError("discovery offline in test")
+
+    monkeypatch.setattr(auth_mod, "_discover_endpoints", _boom)
+    runner.invoke(auth_app, ["login", "--host", "lhost", "--no-browser"])
+    assert len(json.loads(path.read_text())["own_iceberg_catalogs"]) == 2
+
+    shown = runner.invoke(auth_app, ["config", "show"])
+    assert "own_iceberg_catalogs: http://lake.mine.test:8181, lake2.mine.test  [config]" in shown.output
+
+    runner.invoke(auth_app, ["config", "set", "--host", "ghost", "--clear-own-iceberg-catalogs"])
+    assert json.loads(path.read_text())["own_iceberg_catalogs"] == []
+
+
+def test_own_iceberg_catalogs_can_change_alone_and_keep_the_rest(monkeypatch, tmp_path):
+    path = _isolate_config(monkeypatch, tmp_path)
+    runner.invoke(auth_app, ["config", "set", "--host", "ghost",
+                             "--keycloak-issuer", "https://sso.example.test/realms/x"])
+
+    result = runner.invoke(auth_app, ["config", "set", "--own-iceberg-catalog", "lake.mine.test"])
+
+    assert result.exit_code == 0, result.output
+    saved = json.loads(path.read_text())
+    assert saved["own_iceberg_catalogs"] == ["lake.mine.test"]
+    assert saved["keycloak_issuer"] == "https://sso.example.test/realms/x"
+    assert saved["api_url"] == "http://ghost:8000"
+
+
+def test_unusable_own_iceberg_catalogs_are_refused(monkeypatch, tmp_path):
+    path = _isolate_config(monkeypatch, tmp_path)
+    for bad in ("http://[typo", "lake.mine.test:x", "::1"):
+        result = runner.invoke(auth_app, ["config", "set", "--own-iceberg-catalog", bad])
+        assert result.exit_code == 1, bad
+        assert "not a catalog address" in result.output
+    both = runner.invoke(auth_app, ["config", "set", "--own-iceberg-catalog", "lake.mine.test",
+                                    "--clear-own-iceberg-catalogs"])
+    assert both.exit_code == 1
+    assert not path.exists()
+
+
+def test_config_show_reports_own_catalogs_from_the_shell(monkeypatch, tmp_path):
+    _isolate_config(monkeypatch, tmp_path)
+    monkeypatch.setenv("SEEKNAL_OWN_ICEBERG_CATALOGS", "lake.mine.test")
+    result = runner.invoke(auth_app, ["config", "show"])
+    assert "own_iceberg_catalogs: lake.mine.test  [env]" in result.output
+
+
+def test_other_options_still_need_a_host_when_the_list_changes(monkeypatch, tmp_path):
+    path = _isolate_config(monkeypatch, tmp_path)
+    for extra in (["--governance"], ["--no-governance"], ["--portal-url", "http://p.test"],
+                  ["--keycloak-issuer", "http://k.test/realms/x"], ["--client-id", "c"],
+                  ["--realm", "other"]):
+        result = runner.invoke(auth_app, ["config", "set", *extra,
+                                          "--own-iceberg-catalog", "lake.mine.test"])
+        assert result.exit_code == 1, extra
+        assert "--host" in result.output
+    blank = runner.invoke(auth_app, ["config", "set", "--own-iceberg-catalog", " "])
+    assert blank.exit_code == 1
+    assert not path.exists()
