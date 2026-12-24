@@ -68,7 +68,10 @@ def load_project_data(project_path: str):
         # an unavailable external service.
         import duckdb
 
+        from seeknal.utils.duckdb_compat import avoid_stale_file_reads
+
         conn = duckdb.connect(":memory:")
+        avoid_stale_file_reads(conn)
         conn.execute("SET memory_limit='256MB'")
         conn.execute("SET threads=2")
 

@@ -232,12 +232,10 @@ class ParallelDAGRunner:
         ctx = self.runner.exec_context
         if ctx is None:
             return self.runner._execute_node(node_id)
-        import duckdb
-
         tmp_root = Path(ctx.target_path) / ".duckdb_tmp"
         tmp_root.mkdir(parents=True, exist_ok=True)
         temp_dir = tempfile.mkdtemp(dir=tmp_root)
-        conn = duckdb.connect(":memory:", config=_node_database_config(temp_dir, workers))
+        conn = _connect_node_database(temp_dir, workers)
         node_ctx = copy.copy(ctx)
         node_ctx.duckdb_connection = conn
         node_ctx.config = dict(ctx.config)
@@ -273,6 +271,17 @@ class ParallelDAGRunner:
                     self.runner.run_state.nodes[result.node_id].fingerprint = (
                         self.runner._current_fingerprints[result.node_id]
                     )
+
+
+def _connect_node_database(temp_dir: str, workers: int) -> Any:
+    """Open the in-memory DuckDB database of one node run in parallel."""
+    import duckdb
+
+    from seeknal.utils.duckdb_compat import avoid_stale_file_reads
+
+    conn = duckdb.connect(":memory:", config=_node_database_config(temp_dir, workers))
+    avoid_stale_file_reads(conn)
+    return conn
 
 
 def _node_database_config(temp_dir: str, workers: int) -> Dict[str, Any]:
