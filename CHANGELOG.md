@@ -27,6 +27,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - `seeknal env apply` (and `seeknal run --env`) exits with an error when a step failed. `seeknal env promote` refuses an environment until its current plan has an apply that succeeded: after a new plan, or an apply that failed or stopped. Before, apply exited 0 and a promote copied the results of an earlier apply.
 - `seeknal env promote` promotes a changed aggregation; it stopped with "missing outputs". Promoting one environment to another and then to production now updates production; it updated 0 files.
+- A `model` step in `seeknal run` now reads its input from the upstream step's stored result instead of looking for a file named after the input kind under `target/state/` or `target/source/`.
+- `seeknal run --retry` now retries steps that raise an exception (such as a failing SQL transform) and runs retries even without `--continue-on-error`. Steps that keep failing still fail the run, and Iceberg commits that need reconciliation are still not retried. `DAGRunner.run(retry=...)` behaves the same way.
 - In a Python step, `ctx.ref("aggregation.<name>")` reads the aggregation's stored result. `ctx.ref` on a rule, exposure, semantic model, metric or model now says that such steps store no table, instead of "not found".
 - `seeknal ask chat` now shows the tokens and cost so far in the chat when cost tracking is on, or "unknown" for a model with no known price.
 - In connected-source analysis mode, the agent's tool calls run one at a time, as intended.

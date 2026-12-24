@@ -81,6 +81,19 @@ def test_run_stops_at_a_refused_step_despite_continue_on_error_and_retry(project
     fake.lineage_emitter.flush.assert_called()
 
 
+def test_run_stops_at_a_refused_step_with_retry_and_no_continue_on_error(project, governed):
+    fake, planned = governed
+
+    result = invoke("run", "--retry", "2")
+
+    assert result.exit_code != 0, result.output
+    assert len(fake.started) == 1, fake.started
+    assert "Retry 1/2" not in result.output
+    assert "revoked or unauthorized" in result.output
+    assert planned and planned[0] == project
+    fake.lineage_emitter.flush.assert_called()
+
+
 def test_parallel_run_stops_at_a_refused_step(project, governed):
     fake, _ = governed
 

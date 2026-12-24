@@ -2710,6 +2710,34 @@ def _run_yaml_pipeline(
     skipped = 0
     rule_quality = []  # Track rule results: (node_id, passed, severity, message)
 
+    def _record_node_success(node_id: str, node: Any, result: Any, duration: float) -> None:
+        current_hash = current_hashes.get(node_id, "")
+        meta = result.metadata if isinstance(result.metadata, dict) else None
+        update_node_state(
+            run_state,
+            node_id,
+            NodeStatus.SUCCESS.value,
+            duration_ms=int(duration * 1000),
+            row_count=result.row_count,
+            metadata=meta,
+            hash=current_hash,
+        )
+        ns = run_state.nodes.get(node_id)
+        if ns is not None and meta is not None:
+            # Replace metadata so stale error fields from an earlier retry do not persist
+            ns.metadata = dict(meta)
+
+        # Persist Iceberg metadata to top-level NodeState fields
+        # so snapshot-based change detection works on next run
+        if node.kind.value == "source" and node.yaml_data.get("source") == "iceberg":
+            iceberg_meta = meta or {}
+            if ns and iceberg_meta.get("iceberg_snapshot_id"):
+                ns.iceberg_snapshot_id = iceberg_meta["iceberg_snapshot_id"]
+            if ns and iceberg_meta.get("iceberg_table_ref"):
+                ns.iceberg_table_ref = iceberg_meta["iceberg_table_ref"]
+            if ns and iceberg_meta.get("last_watermark"):
+                ns.last_watermark = iceberg_meta["last_watermark"]
+
     for idx, node_id in enumerate(execution_order, 1):
         node = dag_builder.nodes[node_id]
 
@@ -2770,201 +2798,168 @@ def _run_yaml_pipeline(
         else:
             exec_context.config.pop("_iceberg_last_watermark", None)
 
+        result = None
+        initial_error: Optional[str] = None
         try:
             # Get executor for node type
             executor = get_executor(node, exec_context)
 
             # Execute
             result = executor.run()
-
-            duration = time.time() - node_start
-
-            if result.is_success():
-                status_msg = typer.style("SUCCESS", fg=typer.colors.GREEN, bold=True)
-                typer.echo(f"  {status_msg} in {duration:.2f}s")
-
-                if result.row_count > 0:
-                    typer.echo(f"  Rows: {result.row_count:,}")
-
-                # Update state with hash
-                current_hash = current_hashes.get(node_id, "")
-                update_node_state(
-                    run_state,
-                    node_id,
-                    NodeStatus.SUCCESS.value,
-                    duration_ms=int(duration * 1000),
-                    row_count=result.row_count,
-                    metadata=result.metadata,
-                    hash=current_hash,
-                )
-
-                # Persist Iceberg metadata to top-level NodeState fields
-                # so snapshot-based change detection works on next run
-                if node.kind.value == "source" and node.yaml_data.get("source") == "iceberg":
-                    iceberg_meta = result.metadata or {}
-                    ns = run_state.nodes.get(node_id)
-                    if ns and iceberg_meta.get("iceberg_snapshot_id"):
-                        ns.iceberg_snapshot_id = iceberg_meta["iceberg_snapshot_id"]
-                    if ns and iceberg_meta.get("iceberg_table_ref"):
-                        ns.iceberg_table_ref = iceberg_meta["iceberg_table_ref"]
-                    if ns and iceberg_meta.get("last_watermark"):
-                        ns.last_watermark = iceberg_meta["last_watermark"]
-
-                successful += 1
-                run_logger.log_node(
-                    node_id,
-                    "SUCCESS",
-                    duration_seconds=duration,
-                    row_count=result.row_count,
-                )
-
-            elif result.is_failed() or result.status.value == "failed":
-                status_msg = typer.style("FAILED", fg=typer.colors.RED, bold=True)
-                typer.echo(f"  {status_msg}: {result.error_message}")
-
-                # Verbose mode: show full subprocess output inline
-                if verbose and result.output_log:
-                    typer.echo("")
-                    for line in result.output_log.splitlines():
-                        typer.echo(f"    {line}")
-                    typer.echo("")
-
-                update_node_state(
-                    run_state,
-                    node_id,
-                    NodeStatus.FAILED.value,
-                    duration_ms=int(duration * 1000),
-                    metadata={**(result.metadata or {}), "error": result.error_message},
-                )
-                failed += 1
-                run_logger.log_node(
-                    node_id,
-                    "FAILED",
-                    duration_seconds=duration,
-                    error_message=result.error_message,
-                    output_log=result.output_log,
-                )
-
-                # Show log path hint (non-verbose mode)
-                if not verbose:
-                    _echo_info(f"  Details: {run_logger.log_path}")
-
-                if is_governed_stop(result):
-                    typer.echo("")
-                    _echo_error("Stopping execution due to revoked or unauthorized node start")
-                    break
-
-                if not continue_on_error:
-                    typer.echo("")
-                    _echo_error("Stopping execution due to failure")
-                    break
-
-                # Retry logic
-                from seeknal.workflow.materialization.dispatcher import iceberg_commit_requires_reconciliation
-
-                if retry > 0 and iceberg_commit_requires_reconciliation(result.metadata):
-                    _echo_warning("Iceberg commit requires reconciliation; automatic retries suppressed")
-                if retry > 0:
-                    total_attempts = retry + 1  # initial + retries
-                    # Log the initial failure as attempt 1
-                    run_logger.log_node(
-                        node_id,
-                        "FAILED",
-                        duration_seconds=duration,
-                        error_message=result.error_message,
-                        output_log=result.output_log,
-                        attempt=1,
-                        total_attempts=total_attempts,
-                    )
-                    for attempt in range(1, retry + 1):
-                        if iceberg_commit_requires_reconciliation(result.metadata):
-                            break
-                        typer.echo(f"  Retry {attempt}/{retry}...")
-
-                        try:
-                            executor = get_executor(node, exec_context)
-                            result = executor.run()
-
-                            if result.is_success():
-                                duration = time.time() - node_start
-                                status_msg = typer.style("SUCCESS", fg=typer.colors.GREEN)
-                                typer.echo(f"  {status_msg} on retry {attempt} in {duration:.2f}s")
-
-                                current_hash = current_hashes.get(node_id, "")
-                                update_node_state(
-                                    run_state,
-                                    node_id,
-                                    NodeStatus.SUCCESS.value,
-                                    duration_ms=int(duration * 1000),
-                                    row_count=result.row_count,
-                                    hash=current_hash,
-                                )
-                                failed -= 1
-                                successful += 1
-                                run_logger.log_node(
-                                    node_id,
-                                    "SUCCESS",
-                                    duration_seconds=duration,
-                                    row_count=result.row_count,
-                                    attempt=attempt + 1,
-                                    total_attempts=total_attempts,
-                                )
-                                break
-                            else:
-                                update_node_state(
-                                    run_state,
-                                    node_id,
-                                    NodeStatus.FAILED.value,
-                                    duration_ms=int((time.time() - node_start) * 1000),
-                                    metadata={**(result.metadata or {}), "error": result.error_message},
-                                )
-                                run_logger.log_node(
-                                    node_id,
-                                    "FAILED",
-                                    duration_seconds=time.time() - node_start,
-                                    error_message=result.error_message,
-                                    output_log=result.output_log,
-                                    attempt=attempt + 1,
-                                    total_attempts=total_attempts,
-                                )
-                                if is_governed_stop(result):
-                                    break
-                        except Exception as e:
-                            typer.echo(f"  Retry {attempt} failed: {e}")
-                            run_logger.log_node(
-                                node_id,
-                                "FAILED",
-                                duration_seconds=time.time() - node_start,
-                                error_message=str(e),
-                                attempt=attempt + 1,
-                                total_attempts=total_attempts,
-                            )
-                    if is_governed_stop(result):
-                        typer.echo("")
-                        _echo_error("Stopping execution due to revoked or unauthorized node start")
-                        break
-
         except Exception as e:
-            duration = time.time() - node_start
+            initial_error = str(e)
+
+        duration = time.time() - node_start
+
+        if result is not None and result.is_success():
+            status_msg = typer.style("SUCCESS", fg=typer.colors.GREEN, bold=True)
+            typer.echo(f"  {status_msg} in {duration:.2f}s")
+
+            if result.row_count > 0:
+                typer.echo(f"  Rows: {result.row_count:,}")
+
+            _record_node_success(node_id, node, result, duration)
+
+            successful += 1
+            run_logger.log_node(
+                node_id,
+                "SUCCESS",
+                duration_seconds=duration,
+                row_count=result.row_count,
+            )
+
+        elif initial_error is not None or result.is_failed() or result.status.value == "failed":
+            error_msg = initial_error if initial_error is not None else result.error_message
+            output_log = None if result is None else result.output_log
+            meta = {} if result is None else (result.metadata or {})
+
             status_msg = typer.style("FAILED", fg=typer.colors.RED, bold=True)
-            typer.echo(f"  {status_msg}: {e}")
+            typer.echo(f"  {status_msg}: {error_msg}")
+
+            # Verbose mode: show full subprocess output inline
+            if verbose and output_log:
+                typer.echo("")
+                for line in output_log.splitlines():
+                    typer.echo(f"    {line}")
+                typer.echo("")
 
             update_node_state(
                 run_state,
                 node_id,
                 NodeStatus.FAILED.value,
                 duration_ms=int(duration * 1000),
-                metadata={"error": str(e)},
+                metadata={**meta, "error": error_msg},
             )
             failed += 1
-            run_logger.log_node(
-                node_id,
-                "FAILED",
-                duration_seconds=duration,
-                error_message=str(e),
-            )
 
-            if not continue_on_error:
+            governed_stop = result is not None and is_governed_stop(result)
+            if retry > 0 and not governed_stop:
+                total_attempts = retry + 1  # initial + retries
+                run_logger.log_node(
+                    node_id,
+                    "FAILED",
+                    duration_seconds=duration,
+                    error_message=error_msg,
+                    output_log=output_log,
+                    attempt=1,
+                    total_attempts=total_attempts,
+                )
+            else:
+                run_logger.log_node(
+                    node_id,
+                    "FAILED",
+                    duration_seconds=duration,
+                    error_message=error_msg,
+                    output_log=output_log,
+                )
+
+            # Show log path hint (non-verbose mode)
+            if not verbose and result is not None:
+                _echo_info(f"  Details: {run_logger.log_path}")
+
+            if governed_stop:
+                typer.echo("")
+                _echo_error("Stopping execution due to revoked or unauthorized node start")
+                break
+
+            # Retry logic
+            from seeknal.workflow.materialization.dispatcher import iceberg_commit_requires_reconciliation
+
+            if retry > 0 and result is not None and iceberg_commit_requires_reconciliation(result.metadata):
+                _echo_warning("Iceberg commit requires reconciliation; automatic retries suppressed")
+            if retry > 0:
+                total_attempts = retry + 1  # initial + retries
+                for attempt in range(1, retry + 1):
+                    if result is not None and iceberg_commit_requires_reconciliation(result.metadata):
+                        break
+                    typer.echo(f"  Retry {attempt}/{retry}...")
+
+                    try:
+                        executor = get_executor(node, exec_context)
+                        result = executor.run()
+
+                        if result.is_success():
+                            duration = time.time() - node_start
+                            status_msg = typer.style("SUCCESS", fg=typer.colors.GREEN)
+                            typer.echo(f"  {status_msg} on retry {attempt} in {duration:.2f}s")
+
+                            _record_node_success(node_id, node, result, duration)
+                            failed -= 1
+                            successful += 1
+                            run_logger.log_node(
+                                node_id,
+                                "SUCCESS",
+                                duration_seconds=duration,
+                                row_count=result.row_count,
+                                attempt=attempt + 1,
+                                total_attempts=total_attempts,
+                            )
+                            break
+                        else:
+                            typer.echo(f"  Retry {attempt} failed: {result.error_message}")
+                            update_node_state(
+                                run_state,
+                                node_id,
+                                NodeStatus.FAILED.value,
+                                duration_ms=int((time.time() - node_start) * 1000),
+                                metadata={**(result.metadata or {}), "error": result.error_message},
+                            )
+                            run_logger.log_node(
+                                node_id,
+                                "FAILED",
+                                duration_seconds=time.time() - node_start,
+                                error_message=result.error_message,
+                                output_log=result.output_log,
+                                attempt=attempt + 1,
+                                total_attempts=total_attempts,
+                            )
+                            if is_governed_stop(result):
+                                break
+                    except Exception as e:
+                        result = None
+                        typer.echo(f"  Retry {attempt} failed: {e}")
+                        update_node_state(
+                            run_state,
+                            node_id,
+                            NodeStatus.FAILED.value,
+                            duration_ms=int((time.time() - node_start) * 1000),
+                            metadata={"error": str(e)},
+                        )
+                        run_logger.log_node(
+                            node_id,
+                            "FAILED",
+                            duration_seconds=time.time() - node_start,
+                            error_message=str(e),
+                            attempt=attempt + 1,
+                            total_attempts=total_attempts,
+                        )
+
+                if result is not None and is_governed_stop(result):
+                    typer.echo("")
+                    _echo_error("Stopping execution due to revoked or unauthorized node start")
+                    break
+
+            if (result is None or not result.is_success()) and not continue_on_error:
                 typer.echo("")
                 _echo_error("Stopping execution due to failure")
                 break

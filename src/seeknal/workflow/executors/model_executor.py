@@ -352,35 +352,39 @@ class ModelExecutor(BaseExecutor):
 
         # For now, we'll load from the first input ref
         # In production, this would resolve refs via the manifest/state
-        input_ref = inputs[0].get("ref", "")
+        first_input = inputs[0]
+        if isinstance(first_input, dict):
+            input_ref = first_input.get("ref", "")
+        elif isinstance(first_input, str):
+            input_ref = first_input
+        else:
+            input_ref = ""
         if not input_ref:
             raise ExecutorExecutionError(
                 self.node.id,
                 "First input must specify 'ref'"
             )
 
-        # Try to load from cache/target directory
-        # This assumes data has been materialized by upstream nodes
+        # Load from the upstream step's stored result
         try:
-            # Extract node name from ref (e.g., "source.features" -> "source")
-            ref_parts = input_ref.split(".")
-            source_name = ref_parts[0]
-
-            # Try to find cached data
-            cache_path = self.context.state_dir / f"{source_name}.parquet"
-
-            if cache_path.exists():
-                df = pd.read_parquet(cache_path)
-            else:
-                # Fallback: try to load from target directory
-                data_path = self.context.target_path / "source" / f"{source_name}.parquet"
-                if not data_path.exists():
-                    raise ExecutorExecutionError(
-                        self.node.id,
-                        f"Cannot find training data for ref '{input_ref}'. "
-                        f"Looked in: {cache_path}, {data_path}"
-                    )
-                df = pd.read_parquet(data_path)
+            ref = input_ref.removeprefix("ref:")
+            ref_parts = ref.split(".", 1)
+            if len(ref_parts) != 2 or not all(ref_parts):
+                raise ExecutorExecutionError(
+                    self.node.id,
+                    f"Invalid input ref '{input_ref}' (expected '<kind>.<name>')",
+                )
+            kind, name = ref_parts
+            candidates = self._stored_result_candidates(kind, name)
+            data_path = self._stored_result_path(kind, name)
+            if data_path is None:
+                looked_in = ", ".join(str(p) for p in candidates)
+                raise ExecutorExecutionError(
+                    self.node.id,
+                    f"Cannot find training data for ref '{input_ref}'. "
+                    f"Looked in: {looked_in}",
+                )
+            df = pd.read_parquet(data_path)
 
         except ExecutorExecutionError:
             raise
