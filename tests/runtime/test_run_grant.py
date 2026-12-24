@@ -94,6 +94,8 @@ def test_valid_grant(key_pair):
         ("trigger", {"type": "unknown", "id": "1"}, "trigger"),
         ("trigger", {"type": "schedule"}, "trigger"),
         ("nbf", 1700000010, "nbf"),  # iat + 10 exceeds iat + 5
+        ("iat", True, "iat"),  # a bool is not a time
+        ("exp", "1700000600", "exp"),  # a string is not a time
         ("exp", 1700000059, "bounds"),  # exp - iat = 59 < 60
         ("exp", 1700086401, "bounds"),  # exp - iat = 86401 > 86400
         ("reads", [{"table": "not_three_parts", "actions": ["read"]}], "reads"),
