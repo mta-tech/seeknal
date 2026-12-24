@@ -37,6 +37,8 @@ USER_ONLY = frozenset(
         "SEEKNAL_OWN_ICEBERG_CATALOGS",
         # opt-in experimental remote-run client (must come from the user)
         "SEEKNAL_EXPERIMENTAL_REMOTE_RUN",
+        # how much of Atlas data an AI model may be sent
+        "ATLAS_ASK_EGRESS_TIER",
         # name a program, or code, that harmless-looking commands start
         "SEEKNAL_TUI_BINARY_PATH",
         "BROWSER",

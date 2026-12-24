@@ -9,6 +9,7 @@ from __future__ import annotations
 import ipaddress
 import os
 import re
+import urllib.request
 from enum import Enum
 from typing import Any, Sequence
 from urllib.parse import urlsplit
@@ -71,9 +72,10 @@ def model_is_on_this_machine(
 ) -> bool:
     """Whether everything Ask sends to a model stays on this machine.
 
-    True only for Ollama at a loopback address, without a cloud model and without a
-    summarization model of another provider. Other providers at a loopback address
-    may be proxies to an outside service, so they do not count.
+    True only for Ollama at a loopback address that no proxy stands in front of,
+    without a cloud model and without a summarization model of another provider.
+    Other providers at a loopback address may be proxies to an outside service, so
+    they do not count.
     """
     from seeknal.ask.agents.providers import resolve_provider_config
 
@@ -85,13 +87,30 @@ def model_is_on_this_machine(
     host = urlsplit(url if "//" in url else f"//{url}").hostname or ""
     if host != "localhost" and not _is_loopback_ip(host):
         return False
+    if _goes_through_a_proxy(host):
+        return False
     models = [str(resolved["model"])]
     if summarization_model:
         prefix, _, name = summarization_model.partition(":")
         if prefix != "ollama":
             return False
         models.append(name)
-    return not any(name.endswith(("-cloud", ":cloud")) for name in models)
+    return not any(name.strip().lower().endswith(("-cloud", ":cloud")) for name in models)
+
+
+def _goes_through_a_proxy(host: str) -> bool:
+    """Whether the model client could hand a request for ``host`` to a proxy.
+
+    The client takes proxies from the same place as this: ``HTTP_PROXY``,
+    ``HTTPS_PROXY``, ``ALL_PROXY`` in any case, or the system settings. Only ``*``
+    or the host itself in ``NO_PROXY`` counts as an exception, so an entry this
+    does not understand leaves the request counted as proxied.
+    """
+    proxies = urllib.request.getproxies()
+    if not any(proxies.get(scheme) for scheme in ("http", "https", "all")):
+        return False
+    exceptions = {entry.strip().lower() for entry in proxies.get("no", "").split(",")}
+    return "*" not in exceptions and host not in exceptions
 
 
 def _is_loopback_ip(host: str) -> bool:

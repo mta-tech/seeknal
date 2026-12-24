@@ -122,6 +122,9 @@ from Atlas tables to a model outside this machine:
 - A model counts as on this machine only when the provider is Ollama at a loopback
   address, without a cloud model and without a summarization model of another
   provider. Such a model gets what you may read, as before.
+- When a proxy is set (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` or the system
+  settings), a loopback address counts only if `NO_PROXY` lists that host, written
+  as in the model address (for example `localhost,127.0.0.1`), or is `*`.
 - With any other model the tier is `E0`. The Atlas catalog is not attached to the
   session and `query_atlas_table` runs no query. `describe_atlas_table` still shows
   columns and types.
@@ -132,6 +135,7 @@ from Atlas tables to a model outside this machine:
 - `ATLAS_ASK_EGRESS_TIER` overrides this. `E1` and `E2` filter the results of
   `query_atlas_table` by its column labels. Attached tables have no labels, so only
   `E3` attaches them.
+  Set it in your own environment; a project's `.env` cannot set it.
 
 This is a default, not a lock: you control the machine, and the rule covers the tools
 of Ask, not code you run yourself or results already stored in the project.

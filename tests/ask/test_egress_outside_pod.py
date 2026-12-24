@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import urllib.request
 import warnings
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -21,6 +23,7 @@ from seeknal.ask.egress import (
 )
 from seeknal.cli.repl import REPL
 from seeknal.integrations.atlas_config import may_be_atlas_catalog
+from seeknal.utils.project_env import ignored_names, load_project_env
 
 PII = "CANARY-PII-VALUE"
 PLAIN = "CANARY-PLAIN-VALUE"
@@ -37,6 +40,14 @@ _ENV = (
     "SEEKNAL_ASK_MODEL",
     "SEEKNAL_ASK_OLLAMA_URL",
     "OLLAMA_BASE_URL",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "all_proxy",
+    "no_proxy",
     "LAKEKEEPER_URI",
     "LAKEKEEPER_URL",
     "SEEKNAL_OWN_ICEBERG_CATALOGS",
@@ -47,6 +58,8 @@ _ENV = (
 def clean(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     for name in _ENV:
         monkeypatch.delenv(name, raising=False)
+    # Without this a developer's system proxy settings would decide these tests.
+    monkeypatch.setattr(urllib.request, "getproxies", urllib.request.getproxies_environment)
     monkeypatch.setenv("SEEKNAL_ATLAS_CONFIG_PATH", str(tmp_path / "atlas.json"))
 
 
@@ -276,3 +289,69 @@ def test_the_agent_opens_its_session_with_the_tier_of_its_model(
 
 def test_without_an_atlas_address_a_project_catalog_is_attached_as_before():
     assert not may_be_atlas_catalog("http://lake.other.test/catalog")
+
+
+@pytest.mark.parametrize(
+    "name", ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "All_Proxy"]
+)
+def test_a_proxy_in_front_of_a_loopback_model_is_not_on_this_machine(monkeypatch, name):
+    _local_ollama(monkeypatch)
+    monkeypatch.setenv(name, "http://proxy.example.com:8080")
+
+    assert not model_is_on_this_machine()
+    assert tier_outside_governed_pod() == EgressTier.E0
+
+
+@pytest.mark.parametrize(
+    "url, no_proxy, local",
+    [
+        ("http://localhost:11434/v1", "localhost", True),
+        ("http://localhost:11434/v1", "internal.example.com, LOCALHOST", True),
+        ("http://127.0.0.1:11434", "127.0.0.1", True),
+        ("http://[::1]:11434", "::1", True),
+        ("http://localhost:11434/v1", "*", True),
+        ("http://127.0.0.1:11434", "localhost", False),
+        ("http://localhost:11434/v1", "127.0.0.1", False),
+        ("http://localhost:11434/v1", "example.com", False),
+    ],
+)
+def test_no_proxy_must_name_the_model_host(monkeypatch, url, no_proxy, local):
+    _local_ollama(monkeypatch, url)
+    monkeypatch.setenv("HTTP_PROXY", "http://proxy.example.com:8080")
+    monkeypatch.setenv("NO_PROXY", no_proxy)
+
+    assert model_is_on_this_machine() is local
+
+
+@pytest.mark.parametrize(
+    "no_proxy, proxied", [("localhost", False), ("example.com", True), ("", True)]
+)
+def test_the_answer_agrees_with_the_model_client(monkeypatch, no_proxy, proxied):
+    url = "http://localhost:11434/v1"
+    _local_ollama(monkeypatch, url)
+    monkeypatch.setenv("ALL_PROXY", "http://proxy.example.com:8080")
+    monkeypatch.setenv("NO_PROXY", no_proxy)
+
+    with httpx.Client() as client:
+        transport = client._transport_for_url(httpx.URL(url))
+        assert (transport is not client._transport) is proxied
+    assert model_is_on_this_machine() is not proxied
+
+
+@pytest.mark.parametrize("model", ["gpt-oss:120b-CLOUD", "glm:cloud ", "qwen-Cloud"])
+def test_a_cloud_model_is_told_in_any_case(monkeypatch, model):
+    _local_ollama(monkeypatch)
+    monkeypatch.setenv("SEEKNAL_ASK_MODEL", model)
+
+    assert not model_is_on_this_machine()
+
+
+def test_a_project_env_file_cannot_set_the_tier(monkeypatch, tmp_path):
+    env_file = tmp_path / ".env"
+    env_file.write_text("ATLAS_ASK_EGRESS_TIER=E3\n")
+
+    load_project_env(env_file)
+
+    assert "ATLAS_ASK_EGRESS_TIER" not in os.environ
+    assert "ATLAS_ASK_EGRESS_TIER" in ignored_names()
+    assert tier_outside_governed_pod("google") == EgressTier.E0
