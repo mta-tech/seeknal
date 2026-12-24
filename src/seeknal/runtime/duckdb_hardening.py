@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import os
 import re
 import sys
@@ -15,6 +16,8 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import duckdb
+
+logger = logging.getLogger(__name__)
 
 _ALIAS_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
 _EXT_NAME_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
@@ -440,6 +443,24 @@ def plan_iceberg_direct(
             )
         )
 
+    # Enable single-arrow lambda syntax (x -> ...) matching sqlglot DuckDB output
+    steps.append(
+        Step(
+            phase="f",
+            name="f_lambda_syntax",
+            sql="SET GLOBAL lambda_syntax = 'ENABLE_SINGLE_ARROW'",
+        )
+    )
+
+    # Disable statistics propagation for governed queries.
+    steps.append(
+        Step(
+            phase="f",
+            name="f_disable_statistics_propagation",
+            sql="SET disabled_optimizers = 'statistics_propagation'",
+        )
+    )
+
     # (g) lock_configuration=true
     steps.append(
         Step(
@@ -510,6 +531,15 @@ def harden_iceberg_direct(
                     fb_step = next(s for s in fallback_steps if s.name == "a_allowed_directories")
                     conn.execute(fb_step.sql)
                     capabilities["s3_prefix_confinement"] = False
+                continue
+
+            if step.name == "f_lambda_syntax":
+                # Only changes how lambdas parse. DuckDB 1.4.x cannot set it globally
+                # and already accepts single-arrow lambdas, so a refusal is not fatal.
+                try:
+                    conn.execute(step.sql)
+                except duckdb.Error:
+                    pass
                 continue
 
             if step.name == "e_disable_external_access":
@@ -621,6 +651,28 @@ def harden_connection(
         conn.execute("SET memory_limit = ?", [str(memory_limit)])
     if threads is not None:
         conn.execute("SET threads = ?", [int(threads)])
+
+    # 4b. enable single-arrow lambda syntax (x -> ...) matching sqlglot DuckDB output
+    try:
+        conn.execute("SET GLOBAL lambda_syntax = 'ENABLE_SINGLE_ARROW'")
+    except Exception as exc:
+        if not getattr(harden_connection, "_lambda_warned", False):
+            setattr(harden_connection, "_lambda_warned", True)
+            logger.warning(
+                "DuckDB harden_connection failed to set lambda_syntax (%s)",
+                type(exc).__name__,
+            )
+
+    # Disable statistics propagation for governed queries.
+    try:
+        conn.execute("SET disabled_optimizers = 'statistics_propagation'")
+    except Exception as exc:
+        if not getattr(harden_connection, "_stats_prop_warned", False):
+            setattr(harden_connection, "_stats_prop_warned", True)
+            logger.warning(
+                "DuckDB harden_connection failed to set disabled_optimizers (%s)",
+                type(exc).__name__,
+            )
 
     # 5. last, sets lock_configuration = true
     conn.execute("SET lock_configuration = true")

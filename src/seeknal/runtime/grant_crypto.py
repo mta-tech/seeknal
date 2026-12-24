@@ -7,7 +7,7 @@ import json
 import math
 import re
 import time
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from typing import Any
 
 from cryptography.exceptions import InvalidSignature
@@ -18,17 +18,33 @@ from cryptography.hazmat.primitives.asymmetric.utils import (
     encode_dss_signature,
 )
 
-
 B64URL_PATTERN = re.compile(r"^[A-Za-z0-9_-]+\Z")
 
 
-class GrantTokenError(Exception):
-    """Raised when grant token verification or decoding fails."""
+def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    obj: dict[str, Any] = {}
+    for name, value in pairs:
+        if name in obj:
+            raise ValueError("Duplicate JSON key")
+        obj[name] = value
+    return obj
 
-    code: str = "grant_invalid"
+
+class EnforcementError(ValueError):
+    """A runtime policy refusal with a stable error code."""
+
+    code = "access_denied"
 
     def __init__(self, message: str = "", *, code: str | None = None) -> None:
-        super().__init__(message, code=code)
+        super().__init__(message)
+        if code is not None:
+            self.code = code
+
+
+class GrantTokenError(EnforcementError):
+    """Raised when grant token verification or decoding fails."""
+
+    code = "grant_invalid"
 
 
 class GrantExpiredError(GrantTokenError):
@@ -71,17 +87,118 @@ def _b64url_decode(s: str) -> bytes:
     return data
 
 
+MAX_GRANT_ROWS = 2_147_483_647
+
+
 def _parse_numeric_claim(val: Any, name: str) -> float:
-    """Parse and validate numeric claim, rejecting booleans, non-numbers, NaN and infinity."""
-    if isinstance(val, bool):
-        raise GrantTokenError(f"'{name}' claim must be a number, not boolean")
+    """Parse and validate numeric claim, rejecting booleans, strings, non-numbers, NaN and infinity."""
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        raise GrantTokenError(f"'{name}' claim must be a JSON number")
     try:
         f = float(val)
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, OverflowError):
         raise GrantTokenError(f"'{name}' claim must be a number")
     if math.isnan(f) or math.isinf(f):
         raise GrantTokenError(f"'{name}' claim must be finite")
     return f
+
+
+def _validate_grant_payload_types(claims: Mapping[str, Any]) -> None:
+    """Validate structural types of known grant payload claims, failing closed with GrantTokenError."""
+    for str_claim in ("sub", "ws", "jti", "sql_sha256"):
+        if str_claim in claims:
+            val = claims[str_claim]
+            if not isinstance(val, str):
+                raise GrantTokenError(f"'{str_claim}' claim must be a string")
+
+    if "max_rows" in claims:
+        max_rows = claims["max_rows"]
+        if isinstance(max_rows, bool) or not isinstance(max_rows, int):
+            raise GrantTokenError("'max_rows' claim must be an integer")
+        if max_rows < 1 or max_rows > MAX_GRANT_ROWS:
+            raise GrantTokenError(
+                f"'max_rows' claim must be between 1 and {MAX_GRANT_ROWS}"
+            )
+
+    if "execution_timeout_seconds" in claims:
+        timeout = _parse_numeric_claim(
+            claims["execution_timeout_seconds"], "execution_timeout_seconds"
+        )
+        if timeout <= 0 or timeout > 300:
+            raise GrantTokenError(
+                "'execution_timeout_seconds' claim must be between 0 and 300"
+            )
+
+    if "act" in claims:
+        act = claims["act"]
+        if not isinstance(act, dict):
+            raise GrantTokenError("'act' claim must be a JSON object")
+        if set(act.keys()) != {"sub", "typ"}:
+            raise GrantTokenError("'act' claim must have exactly 'sub' and 'typ' fields")
+        act_sub = act.get("sub")
+        if not isinstance(act_sub, str) or not act_sub:
+            raise GrantTokenError("'act.sub' claim must be a non-empty string")
+        act_typ = act.get("typ")
+        if not isinstance(act_typ, str) or not act_typ:
+            raise GrantTokenError("'act.typ' claim must be a non-empty string")
+
+    if "tables" in claims:
+        tables = claims["tables"]
+        if not isinstance(tables, dict):
+            raise GrantTokenError("'tables' claim must be a JSON object")
+        for tbl_name, tbl_spec in tables.items():
+            if not isinstance(tbl_name, str) or not tbl_name:
+                raise GrantTokenError("'tables' keys must be non-empty strings")
+            if not isinstance(tbl_spec, dict):
+                raise GrantTokenError(
+                    f"'tables.{tbl_name}' claim must be a JSON object"
+                )
+            if "columns" in tbl_spec:
+                cols = tbl_spec["columns"]
+                if not isinstance(cols, list) or not all(
+                    isinstance(c, str) for c in cols
+                ):
+                    raise GrantTokenError(
+                        f"'tables.{tbl_name}.columns' must be a list of strings"
+                    )
+            if "masks" in tbl_spec:
+                masks = tbl_spec["masks"]
+                if not isinstance(masks, dict) or not all(
+                    isinstance(k, str) and isinstance(v, str)
+                    for k, v in masks.items()
+                ):
+                    raise GrantTokenError(
+                        f"'tables.{tbl_name}.masks' must be an object mapping strings to strings"
+                    )
+            if "row_filters" in tbl_spec:
+                rfs = tbl_spec["row_filters"]
+                if not isinstance(rfs, list):
+                    raise GrantTokenError(
+                        f"'tables.{tbl_name}.row_filters' must be a list"
+                    )
+                for rf in rfs:
+                    if not isinstance(rf, dict):
+                        raise GrantTokenError(
+                            f"'tables.{tbl_name}.row_filters' entries must be JSON objects"
+                        )
+                    if not isinstance(rf.get("column"), str) or not isinstance(
+                        rf.get("op"), str
+                    ):
+                        raise GrantTokenError(
+                            f"'tables.{tbl_name}.row_filters' entries must have string 'column' and 'op'"
+                        )
+                    if not isinstance(rf.get("values"), list):
+                        raise GrantTokenError(
+                            f"'tables.{tbl_name}.row_filters' entries must have list 'values'"
+                        )
+            if "actions" in tbl_spec:
+                actions = tbl_spec["actions"]
+                if not isinstance(actions, list) or not all(
+                    isinstance(a, str) for a in actions
+                ):
+                    raise GrantTokenError(
+                        f"'tables.{tbl_name}.actions' must be a list of strings"
+                    )
 
 
 def _load_private_key(key: Any) -> ec.EllipticCurvePrivateKey:
@@ -142,18 +259,44 @@ def sign_grant_token(claims: Mapping[str, Any], private_key: Any, *, kid: str) -
     return f"{header_b64}.{payload_b64}.{sig_b64}"
 
 
+def _normalize_expected_issuers(issuer: str | Collection[str]) -> tuple[str, ...]:
+    """Normalize an expected issuer string or non-empty collection of strings."""
+    if isinstance(issuer, str):
+        if not issuer.strip():
+            raise GrantTokenError("Expected issuer must be a non-empty string")
+        return (issuer,)
+    if isinstance(issuer, Collection) and not isinstance(
+        issuer, (bytes, bytearray, Mapping)
+    ):
+        cleaned: list[str] = []
+        for item in issuer:
+            if not isinstance(item, str) or not item.strip():
+                raise GrantTokenError(
+                    "Expected issuer entries must be non-empty strings"
+                )
+            cleaned.append(item)
+        if not cleaned:
+            raise GrantTokenError("Expected issuer collection must not be empty")
+        return tuple(dict.fromkeys(cleaned))
+    raise GrantTokenError("Expected issuer must be a string or collection of strings")
+
+
 def verify_grant_token(
     token: str,
     public_keys: Mapping[str, Any],
     *,
     audience: str = "seeknal-serving",
-    issuer: str = "atlas-catalog",
+    issuer: str | Collection[str] = "atlas-catalog",
     now: float | None = None,
     leeway_seconds: float = 5,
     max_lifetime_seconds: float = 300,
     require_grant_typ: bool = False,
 ) -> dict[str, Any]:
     """Verify an ES256 compact JWS grant token and return its claims dictionary."""
+    if not isinstance(audience, str) or not audience.strip():
+        raise GrantTokenError("Expected audience must be a non-empty string")
+    expected_issuers = _normalize_expected_issuers(issuer)
+
     if not isinstance(token, str):
         raise GrantTokenError("Token must be a string")
 
@@ -166,7 +309,7 @@ def verify_grant_token(
     # 1. Decode and validate header
     header_bytes = _b64url_decode(header_b64)
     try:
-        header = json.loads(header_bytes.decode("utf-8"))
+        header = json.loads(header_bytes.decode("utf-8"), object_pairs_hook=_unique_object)
     except Exception as exc:
         raise GrantTokenError("Invalid token header JSON") from exc
 
@@ -214,7 +357,7 @@ def verify_grant_token(
     # 3. Decode and validate payload
     payload_bytes = _b64url_decode(payload_b64)
     try:
-        claims = json.loads(payload_bytes.decode("utf-8"))
+        claims = json.loads(payload_bytes.decode("utf-8"), object_pairs_hook=_unique_object)
     except Exception as exc:
         raise GrantTokenError("Invalid token payload JSON") from exc
 
@@ -225,12 +368,13 @@ def verify_grant_token(
     # iss / aud check helper for attaching verified identity on post-signature errors
     iss = claims.get("iss")
     aud = claims.get("aud")
+    iss_match = isinstance(iss, str) and iss in expected_issuers
     aud_match = False
     if isinstance(aud, str):
         aud_match = (aud == audience)
     elif isinstance(aud, (list, tuple)):
         aud_match = (audience in aud)
-    trusted_origin = (iss == issuer and aud_match)
+    trusted_origin = (iss_match and aud_match)
 
     if claims.get("typ") == "cancel" or header.get("typ") == "cancel":
         err = GrantTokenError("Cancel token cannot be used to run a query")
@@ -243,8 +387,13 @@ def verify_grant_token(
     current_time = time.time() if now is None else float(now)
 
     # iss
-    if iss != issuer:
-        raise GrantTokenError(f"Invalid issuer '{iss}', expected '{issuer}'")
+    if not iss_match:
+        expected_desc = (
+            f"'{expected_issuers[0]}'"
+            if len(expected_issuers) == 1
+            else str(list(expected_issuers))
+        )
+        raise GrantTokenError(f"Invalid issuer '{iss}', expected {expected_desc}")
 
     # aud
     if not aud_match:
@@ -278,9 +427,8 @@ def verify_grant_token(
             if nbf > current_time + leeway_seconds:
                 raise GrantTokenError("Token is not yet valid ('nbf' is in the future)")
 
-        # max_rows
-        if "max_rows" in claims:
-            _parse_numeric_claim(claims["max_rows"], "max_rows")
+        # Structural claim types (max_rows, tables, string identifiers)
+        _validate_grant_payload_types(claims)
     except GrantTokenError as exc:
         raise _attach_verified_identity(exc, claims)
 
@@ -301,12 +449,16 @@ def verify_cancel_token(
     *,
     public_keys: Mapping[str, Any] | None = None,
     audience: str = "seeknal-serving",
-    issuer: str = "atlas-catalog",
+    issuer: str | Collection[str] = "atlas-catalog",
     now: float | None = None,
     leeway_seconds: float = 5,
     max_lifetime_seconds: float = 60,
 ) -> dict[str, Any]:
     """Verify an ES256 compact JWS cancel token and return its claims dictionary."""
+    if not isinstance(audience, str) or not audience.strip():
+        raise GrantTokenError("Expected audience must be a non-empty string")
+    expected_issuers = _normalize_expected_issuers(issuer)
+
     if not isinstance(token, str):
         raise GrantTokenError("Token must be a string")
 
@@ -323,7 +475,7 @@ def verify_cancel_token(
     # 1. Decode and validate header
     header_bytes = _b64url_decode(header_b64)
     try:
-        header = json.loads(header_bytes.decode("utf-8"))
+        header = json.loads(header_bytes.decode("utf-8"), object_pairs_hook=_unique_object)
     except Exception as exc:
         raise GrantTokenError("Invalid token header JSON") from exc
 
@@ -371,7 +523,7 @@ def verify_cancel_token(
     # 3. Decode and validate payload
     payload_bytes = _b64url_decode(payload_b64)
     try:
-        claims = json.loads(payload_bytes.decode("utf-8"))
+        claims = json.loads(payload_bytes.decode("utf-8"), object_pairs_hook=_unique_object)
     except Exception as exc:
         raise GrantTokenError("Invalid token payload JSON") from exc
 
@@ -386,8 +538,13 @@ def verify_cancel_token(
 
     # iss
     iss = claims.get("iss")
-    if iss != issuer:
-        raise GrantTokenError(f"Invalid issuer '{iss}', expected '{issuer}'")
+    if not (isinstance(iss, str) and iss in expected_issuers):
+        expected_desc = (
+            f"'{expected_issuers[0]}'"
+            if len(expected_issuers) == 1
+            else str(list(expected_issuers))
+        )
+        raise GrantTokenError(f"Invalid issuer '{iss}', expected {expected_desc}")
 
     # aud
     aud = claims.get("aud")

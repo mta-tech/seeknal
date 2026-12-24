@@ -258,9 +258,12 @@ def verify_run_grant(
         if time_claim not in claims:
             raise RunGrantError(f"Missing required '{time_claim}' claim")
 
-    iat_val = _parse_numeric_claim(claims["iat"], "iat")
-    nbf_val = _parse_numeric_claim(claims["nbf"], "nbf")
-    exp_val = _parse_numeric_claim(claims["exp"], "exp")
+    try:
+        iat_val = _parse_numeric_claim(claims["iat"], "iat")
+        nbf_val = _parse_numeric_claim(claims["nbf"], "nbf")
+        exp_val = _parse_numeric_claim(claims["exp"], "exp")
+    except GrantTokenError as exc:
+        raise RunGrantError(str(exc)) from exc
 
     if not float(iat_val).is_integer():
         raise RunGrantError("'iat' claim must be integer seconds")
