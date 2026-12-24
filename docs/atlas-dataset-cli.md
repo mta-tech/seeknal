@@ -34,8 +34,8 @@ With none of these set the whole group is inactive (commands exit with a hint) a
 `seeknal run` is ungoverned — full backward compatibility.
 
 Runtime governance enforcement is **opt-in**. Connecting to Atlas enables the
-`seeknal dataset` catalog commands, but `seeknal run`, Ask `execute_sql`/`upload_to_s3`
-and source previews are only access-checked and masked once you opt in:
+`seeknal dataset` catalog commands, but the Atlas rules for `seeknal run`, Ask
+`execute_sql`/`upload_to_s3` and source previews apply only once you opt in:
 
 ```bash
 seeknal auth config set --host atlas-dev --governance   # persist the opt-in
@@ -70,7 +70,7 @@ name: sales
 source: iceberg
 table: atlas.retail_demo.sales
 # catalog_uri + warehouse resolve from profiles.yml (materialization.catalog) or source_defaults.iceberg.
-# `seeknal run` access-checks + masks this table via the Atlas gate.
+# With Atlas rules on, `seeknal run` cannot read Atlas tables yet and leaves this source out.
 ```
 
 Reference it in a transform with `ref('source.sales')` and run:
@@ -79,9 +79,15 @@ Reference it in a transform with `ref('source.sales')` and run:
 seeknal run
 ```
 
-With governance enabled, `seeknal run` enforces access on every source node before it
-runs (`_enforce_pre_run`): a dataset you have no grant for aborts the run with the
-Atlas reason, and the rules live in Atlas, not in editable local files.
+With Atlas rules on, `seeknal run` does not read Atlas tables yet: Atlas decides
+access and masking where the rows come from, which a local run does not use. Each
+source that reads an Atlas table is refused with one sentence and left out with the
+steps after it; the rest of the run goes on and the run ends with exit code 1. Seeknal
+decides which sources are Atlas tables: Iceberg sources whose catalog is on the host of
+the Atlas address, or that have no catalog address. A step that reads a stored copy of
+such a source is left out too. Files, your own databases and other catalogs are not
+sent to Atlas.
+`seeknal env apply` works the same way.
 
 ## Request access · annotate
 

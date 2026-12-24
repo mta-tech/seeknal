@@ -1652,7 +1652,7 @@ classifier:
 
 
 def _source_fqtn(node: Any) -> Optional[str]:
-    """Resolve a source node's fully-qualified table id for governance checks.
+    """Resolve a source node's fully-qualified table id for messages about Atlas tables.
 
     Source nodes carry their config in ``node.config`` (an alias for the parsed
     YAML). The resolution prefers the most-qualified identifier available:
@@ -1665,12 +1665,6 @@ def _source_fqtn(node: Any) -> Optional[str]:
       to ``table`` to make the id as qualified as the engine can determine here.
     * Otherwise the bare ``config.table`` (e.g. ``namespace.table`` or a single name)
       is returned.
-
-    Warehouse-context assumption: when no warehouse/catalog is resolvable from the
-    node config (common for csv/postgresql sources, whose ``table`` is a path or
-    ``schema.table``), we fall back to the most-qualified string available. Atlas-side
-    normalization is expected to canonicalize the remaining qualifier (project/env
-    defaults) when matching the resource against policy.
 
     Args:
         node: A DAG source node exposing ``config`` (parsed YAML) and ``kind``.
@@ -1700,7 +1694,7 @@ def _source_fqtn(node: Any) -> Optional[str]:
         return f"{warehouse.strip()}.{table}"
 
     # No warehouse/catalog context resolvable from node config; emit the most
-    # qualified string we have. Atlas-side normalization covers the remainder.
+    # qualified string we have.
     return table
 
 
@@ -1715,49 +1709,92 @@ def _governance_gate() -> Any:
         raise typer.Exit(1)
 
 
-def _enforce_pre_run(nodes_to_run: set, dag_builder: Any, gate: Any) -> None:
-    """Enforce Atlas read access for every source node about to run.
+def _is_atlas_table(node: Any) -> bool:
+    """Whether a source reads an Atlas table: decided here, never by the project.
 
-    For each node in ``nodes_to_run`` whose type is ``SOURCE``, the fully-qualified
-    table id is resolved via :func:`_source_fqtn` and access-checked against the
-    Atlas gate. A denial aborts the whole run with exit code 1 and a hint pointing
-    the user at ``seeknal gov request-access``.
+    Atlas tables are Iceberg tables in the Atlas catalog. An Iceberg source counts as
+    one when its catalog address (``params.catalog_uri``, which includes the profile's
+    ``source_defaults``, else ``LAKEKEEPER_URI``/``LAKEKEEPER_URL``) has the host name of
+    the Atlas address (``ATLAS_API_URL`` or ``seeknal auth config set``), or when it has
+    no catalog address. Other sources (files, own databases, an own Iceberg catalog on
+    another host) are not Atlas tables.
+    """
+    from urllib.parse import urlsplit
+
+    from seeknal.integrations.atlas_config import atlas_config
+    from seeknal.utils.lakekeeper import lakekeeper_uri_from_env
+
+    config = getattr(node, "config", None) or {}
+    if str(config.get("source", "")).strip().lower() != "iceberg":
+        return False
+    params = config.get("params")
+    catalog = params.get("catalog_uri") if isinstance(params, dict) else None
+    catalog = str(catalog or lakekeeper_uri_from_env() or "").strip()
+    if not catalog:
+        return True
+    atlas = os.getenv("ATLAS_API_URL", "").strip() or atlas_config().api_url
+
+    def host(url: str) -> str:
+        return (urlsplit(url if "//" in url else f"//{url}").hostname or "").lower().rstrip(".")
+
+    return host(catalog) == host(atlas)
+
+
+def _enforce_pre_run(nodes_to_run: set, dag_builder: Any, gate: Any) -> set:
+    """With Atlas rules on, leave out the sources that read Atlas tables.
+
+    A local run cannot read Atlas tables while the rules are on: Atlas decides access
+    and masking where the rows come from, which a local run does not use yet. Each such
+    source in the run or upstream of it (a stored copy counts too) is refused with one
+    sentence, and every step of the run that reads it, directly or later, is left out;
+    the caller runs the rest and ends the run with exit code 1. Other sources are not
+    sent to Atlas.
 
     Args:
         nodes_to_run: Set of node ids selected for execution.
-        dag_builder: The built DAG (``dag_builder.nodes`` maps id -> source node).
-        gate: An active governance gate, or ``None`` to skip enforcement entirely
-            (Atlas not configured -> no behavior change).
+        dag_builder: The built DAG or manifest (``nodes`` maps id -> node).
+        gate: The governance gate, or ``None`` when Atlas rules are off.
 
-    Raises:
-        typer.Exit: With code 1 when Atlas denies read access to a source.
+    Returns:
+        The node ids to leave out; empty when the rules are off, or in a governed
+        Atlas run, where the catalog decides each read.
     """
 
-    if gate is None:
-        return
-
     from seeknal.dag.manifest import NodeType
-    from seeknal.integrations.atlas_client import AtlasPolicyDenied
-    from seeknal.integrations.atlas_governance import user_sub_from_credentials
+    from seeknal.integrations.atlas_governance import governed_mode_active
 
-    actor = user_sub_from_credentials()
+    if gate is None or governed_mode_active():
+        return set()
 
-    for node_id in nodes_to_run:
+    def closure(start: set, step: Any) -> set:
+        found, todo = set(start), list(start)
+        while todo:
+            for other in step(todo.pop()):
+                if other not in found:
+                    found.add(other)
+                    todo.append(other)
+        return found
+
+    parents = getattr(dag_builder, "get_upstream", None) or dag_builder.get_upstream_nodes
+    children = getattr(dag_builder, "get_downstream", None) or dag_builder.get_downstream_nodes
+
+    refused = set()
+    for node_id in sorted(closure(set(nodes_to_run), parents)):
         node = dag_builder.nodes.get(node_id)
-        if node is None:
-            continue
         node_type = getattr(node, "node_type", None) or getattr(node, "kind", None)
-        if node_type is not NodeType.SOURCE:
+        if node is None or node_type is not NodeType.SOURCE or not _is_atlas_table(node):
             continue
-        fqtn = _source_fqtn(node)
-        if not fqtn:
-            continue
-        try:
-            gate.enforce_access(resource=fqtn, action="read", actor=actor)
-        except AtlasPolicyDenied as exc:
-            _echo_error(f"Access denied for source '{fqtn}': {exc}")
-            _echo_info(f'Run: seeknal gov request-access {fqtn} --reason "<why>"')
-            raise typer.Exit(1)
+        refused.add(node_id)
+        _echo_error(
+            f"{node_id} reads the Atlas table {_source_fqtn(node) or '(unknown)'}, which a "
+            f"local run cannot read while Atlas rules are on; it is left out."
+        )
+
+    left_out = closure(refused, children) & nodes_to_run
+    after = sorted(left_out - refused)
+    if after:
+        _echo_warning(f"Left out because they read a refused source: {', '.join(after)}")
+    return left_out
 
 
 @app.command()
@@ -2503,12 +2540,13 @@ def _run_yaml_pipeline(
         _echo_success("No changes detected. Nothing to run.")
         return
 
-    # Atlas pre-run access enforcement. When Atlas is configured (ATLAS_API_URL set)
-    # the gate is non-None and every source node about to run is access-checked; a
-    # denial aborts the run. When Atlas is not configured the gate is None and this
-    # is a no-op (full backward compatibility, no behavior change). The factory is
-    # referenced via the module global so tests can monkeypatch it.
-    _enforce_pre_run(nodes_to_run, dag_builder, _governance_gate())
+    # With Atlas rules on, sources that read Atlas tables and the steps after them are
+    # left out; the rest runs and the run ends with exit code 1. With the rules off this
+    # is a no-op. The factory is referenced via the module global so tests can patch it.
+    left_out = _enforce_pre_run(nodes_to_run, dag_builder, _governance_gate())
+    nodes_to_run = nodes_to_run - left_out
+    if left_out and not nodes_to_run:
+        raise typer.Exit(1)
 
     _echo_info(f"Nodes to run: {len(nodes_to_run)}")
 
@@ -2604,7 +2642,7 @@ def _run_yaml_pipeline(
                 target_path, _manifest.nodes, nodes_to_run, _runner.run_state
             )
 
-        if parallel_summary.failed_nodes > 0:
+        if parallel_summary.failed_nodes > 0 or left_out:
             raise typer.Exit(1)
 
         return
@@ -3025,7 +3063,7 @@ def _run_yaml_pipeline(
             elif _msg:
                 _echo_warning(f"  Data quality warning: {_nid}: {_msg}")
 
-    if failed > 0:
+    if failed > 0 or left_out:
         raise typer.Exit(1)
 
 
@@ -6019,8 +6057,9 @@ def _run_in_environment(
             f"including them in execution."
         )
 
-    # Same access check as a plain `seeknal run`.
-    _enforce_pre_run(nodes_to_execute, manifest, _governance_gate())
+    # Same Atlas rules as a plain `seeknal run`.
+    left_out = _enforce_pre_run(nodes_to_execute, manifest, _governance_gate())
+    nodes_to_execute = nodes_to_execute - left_out
 
     _echo_info(f"Executing {len(nodes_to_execute)} node(s) in environment '{env_name}'...")
 
@@ -6101,6 +6140,9 @@ def _run_in_environment(
 
     if governed_stopped:
         # The governed run was revoked or a step was not authorized: not applied.
+        raise typer.Exit(1)
+    if left_out:
+        # Steps that read Atlas tables were left out: not a complete apply.
         raise typer.Exit(1)
 
     # Create run_state.json marker for promote validation
