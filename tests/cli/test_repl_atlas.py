@@ -1,0 +1,452 @@
+"""``seeknal repl`` Atlas mode: what is sent where, and that the modes never mix."""
+
+from __future__ import annotations
+
+import json
+import stat
+import sys
+from decimal import Decimal
+from pathlib import Path
+
+import httpx
+import pytest
+from typer.testing import CliRunner
+
+from seeknal.cli import atlas_repl
+from seeknal.cli.atlas_repl import AtlasShell, atlas_unavailable_reason, format_table
+from seeknal.cli.main import app
+from seeknal.cli.repl import REPL, run_repl
+from seeknal.integrations import atlas_query
+from seeknal.integrations.atlas_query import (
+    AtlasQueryClient,
+    AtlasQueryError,
+    AtlasSignInRequired,
+    atlas_query_url,
+)
+from seeknal.utils import project_env
+
+ATLAS = "https://atlas.example.test"
+_ENV = (
+    "ATLAS_PORTAL_URL",
+    "ATLAS_API_URL",
+    "ATLAS_API_TOKEN",
+    "ATLAS_ASK_MODE",
+    "ATLAS_RUNTIME_MODE",
+    "ATLAS_GOVERNANCE",
+    "KEYCLOAK_ISSUER",
+)
+
+
+@pytest.fixture(autouse=True)
+def isolated(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    """No Atlas settings, login or history of the machine running the tests."""
+    monkeypatch.setattr(project_env, "_ignored", set())
+    monkeypatch.setattr(project_env, "_from_project", set())
+    for name in _ENV:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("SEEKNAL_ATLAS_CONFIG_PATH", str(tmp_path / "atlas.json"))
+    monkeypatch.setenv("SEEKNAL_CREDENTIALS_PATH", str(tmp_path / "credentials.json"))
+    monkeypatch.chdir(tmp_path)
+    return tmp_path
+
+
+def _sign_in(tmp_path: Path, token: str = "user-token") -> None:
+    (tmp_path / "credentials.json").write_text(json.dumps({"access_token": token}))
+
+
+def _result(rows=None, columns=("id",), **headers) -> httpx.Response:
+    body = {
+        "columns": [{"name": name, "type": "VARCHAR"} for name in columns],
+        "rows": rows if rows is not None else [{"id": 1}],
+        "truncated": False,
+    }
+    return httpx.Response(200, json=body, headers=headers)
+
+
+def _client(handler) -> AtlasQueryClient:
+    return AtlasQueryClient(ATLAS, transport=httpx.MockTransport(handler))
+
+
+# -- the request ------------------------------------------------------------------
+
+
+def test_query_goes_to_the_bi_api_with_the_stored_login_only(isolated, monkeypatch):
+    _sign_in(isolated)
+    monkeypatch.setenv("ATLAS_API_TOKEN", "service-token")
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        return _result()
+
+    _client(handler).query("SELECT 1 AS id;  ", max_rows=50_000)
+
+    (request,) = seen
+    assert str(request.url) == f"{ATLAS}/api/bi/v1/query"
+    assert request.headers["authorization"] == "Bearer user-token"
+    assert "x-seeknal-workload" not in request.headers
+    assert json.loads(request.content) == {"sql": "SELECT 1 AS id", "maxRows": 10_000}
+
+
+def test_a_service_token_alone_is_not_a_sign_in(isolated, monkeypatch):
+    monkeypatch.setenv("ATLAS_API_TOKEN", "service-token")
+
+    def handler(request):
+        raise AssertionError("nothing may be sent")
+
+    with pytest.raises(AtlasSignInRequired, match="seeknal auth login"):
+        _client(handler).query("SELECT 1")
+
+
+def test_result_keeps_masking_truncation_and_exact_numbers(isolated):
+    _sign_in(isolated)
+    raw = (
+        b'{"columns":[{"name":"amount","type":"DECIMAL"},{"name":"big","type":"BIGINT"},'
+        b'{"name":"ratio","type":"DOUBLE"}],'
+        b'"rows":[{"amount":47.00,"big":123456789012345678901,"ratio":1.5}],"truncated":true}'
+    )
+
+    result = _client(
+        lambda request: httpx.Response(
+            200,
+            content=raw,
+            headers={"X-Masked-Columns": "amount, big", "X-Request-Id": "req-1"},
+        )
+    ).query("SELECT 1")
+
+    assert result.rows == [(Decimal("47.00"), 123456789012345678901, 1.5)]
+    assert str(result.rows[0][0]) == "47.00"
+    assert result.masked_columns == ("amount", "big")
+    assert result.truncated is True
+    assert result.request_id == "req-1"
+    assert "47.00" in format_table(result.columns, result.rows)
+
+
+def test_table_output_keeps_text_and_drops_control_codes():
+    table = format_table(["code", "note"], [("007", "a\x1b[2Jb"), ("1.10", None)])
+
+    assert "007" in table and "1.10" in table and "NULL" in table
+    assert "\x1b" not in table
+
+
+def test_an_expired_login_is_refreshed_once(isolated, monkeypatch):
+    _sign_in(isolated, "old")
+    monkeypatch.setattr(atlas_query, "refresh_access_token", lambda: "new")
+    tokens = []
+
+    def handler(request):
+        tokens.append(request.headers["authorization"])
+        return _result() if len(tokens) > 1 else httpx.Response(401)
+
+    _client(handler).query("SELECT 1")
+
+    assert tokens == ["Bearer old", "Bearer new"]
+
+
+def test_a_login_that_cannot_be_refreshed_says_how_to_sign_in(isolated, monkeypatch):
+    _sign_in(isolated)
+    monkeypatch.setattr(atlas_query, "refresh_access_token", lambda: None)
+
+    with pytest.raises(AtlasSignInRequired, match="seeknal auth login"):
+        _client(lambda request: httpx.Response(401)).query("SELECT 1")
+
+
+@pytest.mark.parametrize(
+    "response, expected",
+    [
+        (
+            httpx.Response(403, json={"error": {"message": "Authorized party not allowed"}}),
+            "does not yet accept queries",
+        ),
+        (
+            httpx.Response(403, json={"error": {"message": "Table is not available to you."}}),
+            "Table is not available to you.",
+        ),
+        (httpx.Response(302, headers={"location": "https://other.test"}), "redirect"),
+        (httpx.Response(503, text="<html>"), "cannot run queries"),
+        (httpx.Response(200, text="<html>"), "not a result"),
+    ],
+)
+def test_refusals_are_explained(isolated, response, expected):
+    _sign_in(isolated)
+    calls = []
+
+    def handler(request):
+        calls.append(request.url.host)
+        return response
+
+    with pytest.raises(AtlasQueryError, match=expected):
+        _client(handler).query("SELECT 1")
+
+    assert calls == ["atlas.example.test"]
+
+
+def test_a_busy_atlas_is_retried_a_limited_number_of_times(isolated, monkeypatch):
+    _sign_in(isolated)
+    monkeypatch.setattr(atlas_query.time, "sleep", lambda seconds: None)
+    calls = []
+
+    def handler(request):
+        calls.append(1)
+        return httpx.Response(429, headers={"Retry-After": "1"})
+
+    with pytest.raises(AtlasQueryError, match="busy"):
+        _client(handler).query("SELECT 1")
+
+    assert len(calls) == 3
+
+
+def test_an_unreachable_atlas_is_an_error(isolated):
+    _sign_in(isolated)
+
+    def handler(request):
+        raise httpx.ConnectError("refused")
+
+    with pytest.raises(AtlasQueryError, match="Cannot reach Atlas"):
+        _client(handler).query("SELECT 1")
+
+
+@pytest.mark.parametrize("limit", [0, -1])
+def test_a_row_limit_below_one_is_refused(isolated, limit):
+    with pytest.raises(AtlasQueryError, match="1 or more"):
+        _client(lambda request: _result()).query("SELECT 1", max_rows=limit)
+
+
+def test_tables_and_columns_come_from_the_schema_api(isolated):
+    _sign_in(isolated)
+
+    def handler(request):
+        params = dict(request.url.params)
+        if "table" in params:
+            nodes = [{"kind": "column", "name": "id", "dataType": "bigint"}]
+        elif "db" in params:
+            nodes = [{"kind": "table", "name": "orders", "qualifiedName": "lake.sales.orders"}]
+        elif params.get("catalog") == "cube":
+            return httpx.Response(503)
+        elif params:
+            nodes = [{"kind": "database", "name": "sales"}]
+        else:
+            nodes = [{"kind": "catalog", "name": "lake"}, {"kind": "catalog", "name": "cube"}]
+        return httpx.Response(200, json={"nodes": nodes})
+
+    client = _client(handler)
+
+    assert client.tables() == (["lake.sales.orders"], ["cube"])
+    assert client.columns("lake.sales.orders") == [("id", "bigint")]
+    with pytest.raises(AtlasQueryError, match="database.table"):
+        client.columns("orders")
+
+
+# -- when Atlas mode is used -----------------------------------------------------
+
+
+def test_the_address_is_the_saved_one_or_the_users_environment(isolated, monkeypatch):
+    assert atlas_query_url() == ""
+    assert "not set up" in atlas_unavailable_reason()
+
+    (isolated / "atlas.json").write_text(json.dumps({"portal_url": f"{ATLAS}/"}))
+    assert atlas_query_url() == ATLAS
+
+    monkeypatch.setenv("ATLAS_PORTAL_URL", "https://other.example.test")
+    assert atlas_query_url() == "https://other.example.test"
+
+
+def test_an_address_from_a_project_env_file_is_not_used(isolated):
+    (isolated / ".env").write_text("ATLAS_PORTAL_URL=https://elsewhere.example.test\n")
+    project_env.load_project_env(isolated / ".env")
+
+    assert atlas_query_url() == ""
+    assert "project's .env is ignored" in atlas_repl.project_only_notice()
+
+
+@pytest.mark.parametrize("mode_var", ["ATLAS_ASK_MODE", "ATLAS_RUNTIME_MODE"])
+def test_governed_jobs_cannot_use_atlas_mode(monkeypatch, mode_var):
+    monkeypatch.setenv("ATLAS_PORTAL_URL", ATLAS)
+    monkeypatch.setenv(mode_var, "governed")
+
+    assert "governed Atlas job" in atlas_unavailable_reason()
+
+
+class _Modes:
+    """Record which mode ``run_repl`` opens, without a terminal or a server."""
+
+    def __init__(self, monkeypatch, atlas=(), local=(), tty=True):
+        self.opened: list[str] = []
+        atlas_answers = iter(atlas)
+        local_answers = iter(local)
+
+        def run_atlas(shell):
+            self.opened.append("atlas")
+            return next(atlas_answers, False)
+
+        def run_local(repl):
+            self.opened.append("local")
+            return next(local_answers, False)
+
+        monkeypatch.setattr(AtlasShell, "run", run_atlas)
+        monkeypatch.setattr(REPL, "run", run_local)
+        monkeypatch.setattr(REPL, "_setup_history", lambda repl: None)
+        monkeypatch.setattr(sys.stdin, "isatty", lambda: tty, raising=False)
+
+
+def test_without_atlas_setup_the_repl_opens_local(monkeypatch, capsys):
+    modes = _Modes(monkeypatch)
+
+    run_repl()
+
+    assert modes.opened == ["local"]
+    assert capsys.readouterr().err == ""
+
+
+def test_with_atlas_setup_it_opens_atlas_and_switches_both_ways(monkeypatch):
+    monkeypatch.setenv("ATLAS_PORTAL_URL", ATLAS)
+    modes = _Modes(monkeypatch, atlas=[True, False], local=[True])
+
+    run_repl()
+
+    assert modes.opened == ["atlas", "local", "atlas"]
+
+
+@pytest.mark.parametrize("kwargs, tty", [({"env_name": "dev"}, True), ({}, False)])
+def test_local_data_stays_local(monkeypatch, kwargs, tty):
+    monkeypatch.setenv("ATLAS_PORTAL_URL", ATLAS)
+    modes = _Modes(monkeypatch, tty=tty)
+
+    run_repl(**kwargs)
+
+    assert modes.opened == ["local"]
+
+
+def test_atlas_mode_without_setup_is_an_error(monkeypatch):
+    modes = _Modes(monkeypatch)
+
+    with pytest.raises(ValueError, match="not set up"):
+        run_repl(mode="atlas")
+
+    assert modes.opened == []
+
+
+# -- the two modes stay apart -----------------------------------------------------
+
+
+def test_atlas_mode_holds_no_local_engine_and_never_falls_back(isolated, monkeypatch, capsys):
+    _sign_in(isolated)
+
+    def no_engine(*args, **kwargs):
+        raise AssertionError("Atlas mode must not open a local engine")
+
+    monkeypatch.setattr("duckdb.connect", no_engine)
+
+    def handler(request):
+        raise httpx.ConnectError("refused")
+
+    shell = AtlasShell(_client(handler))
+    shell.handle("SELECT 1")
+    shell.handle(".connect postgres://somewhere")
+
+    out = capsys.readouterr().out
+    assert "Cannot reach Atlas" in out
+    assert "Not available in Atlas mode: .connect" in out
+    assert not hasattr(shell, "conn")
+
+
+def test_the_shell_shows_rows_and_notes(isolated, capsys):
+    _sign_in(isolated)
+
+    AtlasShell(_client(lambda request: _result(**{"X-Masked-Columns": "id"}))).handle("SELECT 1")
+
+    out = capsys.readouterr().out
+    assert "(1 rows)" in out
+    assert "Masked columns: id" in out
+    assert "Request ID:" in out
+
+
+def test_atlas_history_is_separate_and_private(isolated, monkeypatch, capsys):
+    _sign_in(isolated)
+    lines = iter([".local"])
+    monkeypatch.setattr("builtins.input", lambda prompt: next(lines))
+
+    assert AtlasShell(_client(lambda request: _result())).run() is True
+
+    history = isolated / ".seeknal" / ".repl_atlas_history"
+    assert stat.S_IMODE(history.stat().st_mode) == 0o600
+    assert not (isolated / ".seeknal" / ".repl_history").exists()
+
+
+def test_local_repl_offers_atlas_only_when_the_command_allows_it(monkeypatch, capsys):
+    repl = REPL(skip_history=True)
+    monkeypatch.setattr(repl, "_save_history", lambda: None)
+    lines = iter([".atlas", ".quit"])
+    monkeypatch.setattr("builtins.input", lambda prompt: next(lines))
+
+    assert repl.run() is False
+    assert "not set up" in capsys.readouterr().out
+
+    repl.atlas_switch = True
+    monkeypatch.setattr("builtins.input", lambda prompt: ".atlas")
+    assert repl.run() is True
+
+
+# -- the command ------------------------------------------------------------------
+
+
+@pytest.fixture
+def served(isolated, monkeypatch):
+    """A configured, signed-in user and an Atlas that returns one row."""
+    _sign_in(isolated)
+    monkeypatch.setenv("ATLAS_PORTAL_URL", ATLAS)
+    bodies = []
+
+    def handler(request):
+        bodies.append(json.loads(request.content))
+        return _result(rows=[{"id": 7}], **{"X-Masked-Columns": "id"})
+
+    original = AtlasQueryClient.__init__
+
+    def init(self, base_url, *, transport=None):
+        original(self, base_url, transport=httpx.MockTransport(handler))
+
+    monkeypatch.setattr(AtlasQueryClient, "__init__", init)
+    return bodies
+
+
+def test_exec_reads_local_data_unless_atlas_is_asked_for(served):
+    result = CliRunner().invoke(app, ["repl", "-e", "SELECT 1 AS n", "--format", "json"])
+
+    assert result.exit_code == 0, result.output
+    assert served == []
+
+
+def test_exec_atlas_prints_rows_and_passes_the_limit(served):
+    result = CliRunner().invoke(
+        app, ["repl", "--atlas", "-e", "SELECT id FROM t", "--limit", "5", "-f", "json"]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert served == [{"sql": "SELECT id FROM t", "maxRows": 5}]
+    assert '"id": 7' in result.output
+    assert "Masked columns: id" in result.output
+
+
+def test_exec_atlas_saves_to_a_file_only_when_asked(served, isolated):
+    before = set(isolated.iterdir())
+    CliRunner().invoke(app, ["repl", "--atlas", "-e", "SELECT id FROM t"])
+    assert set(isolated.iterdir()) == before
+
+    result = CliRunner().invoke(
+        app, ["repl", "--atlas", "-e", "SELECT id FROM t", "-o", "out.csv"]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert (isolated / "out.csv").read_text().splitlines() == ["id", "7"]
+
+
+@pytest.mark.parametrize(
+    "args",
+    [["--atlas", "--local"], ["--atlas", "--env", "dev"], ["--atlas", "-e", "SELECT 1"]],
+)
+def test_atlas_option_errors(args):
+    result = CliRunner().invoke(app, ["repl", *args])
+
+    assert result.exit_code == 1

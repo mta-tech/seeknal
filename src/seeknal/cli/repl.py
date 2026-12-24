@@ -8,6 +8,7 @@ from __future__ import annotations
 import os
 import re
 import readline
+import sys
 from pathlib import Path
 from typing import Optional
 
@@ -112,6 +113,9 @@ class REPL:
         self.attached: set[str] = set()
         self._starrocks_connections: dict = {}
         self._active_starrocks: Optional[str] = None
+        # Set by ``run_repl`` when Atlas mode can be switched to. The REPL itself
+        # holds no Atlas login; ``.atlas`` only ends the loop.
+        self.atlas_switch = False
         self.project_path = project_path
         self.profile_path = profile_path
         self.env_name = env_name
@@ -674,6 +678,8 @@ class REPL:
             "Example: .connect postgres://user:pass@host/db",
             "         .connect starrocks://user:pass@host:9030/db",
         ]
+        if self.atlas_switch:
+            lines.append("Local data. Type .atlas to query Atlas.")
         if self.project_path:
             header = f"Project: {self.project_path.name}"
             if self.env_name:
@@ -709,8 +715,8 @@ class REPL:
             print(line)
         print()
 
-    def run(self) -> None:
-        """Main REPL loop."""
+    def run(self) -> bool:
+        """Main REPL loop. True means the user asked for Atlas mode."""
         try:
             from seeknal.ui.console import get_console
             from seeknal.ui.panels import info_panel
@@ -736,6 +742,7 @@ class REPL:
         except Exception:
             self._print_plain_banner()
 
+        to_atlas = False
         try:
             while True:
                 try:
@@ -743,6 +750,8 @@ class REPL:
                         prompt = f"seeknal[{self._active_starrocks}]> "
                     elif self.env_name:
                         prompt = f"seeknal[{self.env_name}]> "
+                    elif self.atlas_switch:
+                        prompt = "seeknal[local]> "
                     else:
                         prompt = "seeknal> "
                     line = input(prompt).strip()
@@ -751,6 +760,13 @@ class REPL:
 
                     if line == ".quit" or line == ".exit":
                         break
+                    elif line == ".atlas":
+                        if self.atlas_switch:
+                            to_atlas = True
+                            break
+                        from seeknal.cli.atlas_repl import atlas_unavailable_reason
+
+                        print(atlas_unavailable_reason())
                     elif line == ".help":
                         self._show_help()
                     elif line == ".sources":
@@ -777,7 +793,9 @@ class REPL:
             pass
         finally:
             self._save_history()
-            print("Goodbye!")
+            if not to_atlas:
+                print("Goodbye!")
+        return to_atlas
 
     def _show_help(self) -> None:
         """Show available commands."""
@@ -790,6 +808,7 @@ Commands:
   .tables           List tables in connected databases
   .schema <table>   Show table schema
   .duckdb           Switch back to DuckDB query mode
+  .atlas            Query Atlas as yourself (when Atlas is set up)
   .quit             Exit the REPL
 
 Query Security:
@@ -1217,12 +1236,52 @@ def run_repl(
     project_path: Optional[Path] = None,
     profile_path: Optional[Path] = None,
     env_name: Optional[str] = None,
+    mode: str = "auto",
 ) -> None:
-    """Entry point for REPL."""
-    repl = REPL(
-        project_path=project_path,
-        profile_path=profile_path,
-        env_name=env_name,
-        attach_atlas_catalog=True,
+    """Entry point for the interactive REPL.
+
+    ``mode`` is ``"atlas"``, ``"local"`` or ``"auto"``. Auto opens Atlas mode when
+    the user has set up Atlas, is at a terminal and did not ask for local data
+    with ``--env`` or ``--profile``.
+    """
+    from seeknal.cli.atlas_repl import (
+        AtlasShell,
+        atlas_unavailable_reason,
+        project_only_notice,
     )
-    repl.run()
+    from seeknal.integrations.atlas_query import AtlasQueryClient, atlas_query_url
+
+    reason = atlas_unavailable_reason()
+    available = not reason
+    if mode == "atlas" and not available:
+        raise ValueError(reason)
+    if mode == "auto":
+        wants_local = bool(env_name or profile_path) or not sys.stdin.isatty()
+        mode = "atlas" if available and not wants_local else "local"
+
+    notice = project_only_notice()
+    if notice:
+        print(notice, file=sys.stderr)
+
+    local: Optional[REPL] = None
+    while True:
+        if mode == "atlas":
+            if not AtlasShell(AtlasQueryClient(atlas_query_url())).run():
+                print("Goodbye!")
+                return
+            mode = "local"
+        else:
+            if local is None:
+                local = REPL(
+                    project_path=project_path,
+                    profile_path=profile_path,
+                    env_name=env_name,
+                    attach_atlas_catalog=True,
+                )
+                local.atlas_switch = available
+            else:
+                local._setup_history()
+            if local.run() is not True:
+                return
+            readline.clear_history()
+            mode = "atlas"

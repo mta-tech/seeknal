@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - Atlas Runtime client (`seeknal.runtime`): run plans and `plan_sha256`, run-grant verification, the run-controller `nodes/start` client, governed catalog I/O, OpenLineage events, metering (`python -m seeknal.runtime meter`), release manifests and project pins. Active only with `ATLAS_RUNTIME_MODE=governed`.
+- `seeknal repl` Atlas mode (`--atlas`, `.atlas`, `.local`): query Atlas tables as the signed-in user through the BI query API, with access rules and masking applied by Atlas. It is the default for the interactive REPL once a portal address is set; `--local` keeps local data.
 - Governed Ask (`ATLAS_ASK_MODE=governed`): Ask reads only through the Atlas Catalog, always runs in analysis mode without web, storage or engine access, and supports egress tiers E0-E3.
 - Python steps take `run_timeout=<seconds>` on `@transform`, `@feature_group` and `@second_order_aggregation`, and `SEEKNAL_PYTHON_TIMEOUT` sets the default for all Python steps. Without either, a step may still run for 30 minutes. The time-out error names both settings.
 

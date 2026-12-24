@@ -54,6 +54,8 @@ last pipeline run date.
 | `--format`, `-f` | TEXT | `table` | Output format for `--exec`: `table`, `json`, `csv` |
 | `--output`, `-o` | PATH | None | Export `--exec` results to file (.csv, .json, .parquet) |
 | `--limit` | INT | None | Limit number of result rows for `--exec` |
+| `--atlas` | FLAG | off | Query Atlas as the signed-in user ([Atlas mode](#atlas-mode)) |
+| `--local`, `--lokal` | FLAG | off | Query local data even when Atlas is set up |
 
 ## Examples
 
@@ -155,6 +157,43 @@ project root or the default location (`~/.seeknal/profiles.yml`):
 ```bash
 seeknal repl --profile ./profiles-dev.yml
 ```
+
+## Atlas mode
+
+In Atlas mode each statement runs in Atlas as you: Atlas checks your access,
+masks and filters rows on the server, limits how many it returns and records the
+query. It uses the login from `seeknal auth login`, through the same API that BI
+tools use. Your Atlas administrator must allow the `seeknal-cli` client for that API.
+
+```bash
+seeknal auth config set --host <atlas-host>   # once
+seeknal auth login
+seeknal repl                                  # opens in Atlas mode
+seeknal repl --atlas -e "SELECT * FROM sales.orders" --format json
+```
+
+| Situation | What `seeknal repl` does |
+|-----------|--------------------------|
+| Atlas not set up | Local data, as without Atlas |
+| Set up and signed in | Atlas mode. `.local` (or `.lokal`) switches to local data, `.atlas` back |
+| Set up, not signed in or login expired | Says to run `seeknal auth login`; `.local` still works |
+| Atlas unreachable or refuses | The query fails. It is not run on local data |
+| `--env`, `--profile` or input from a pipe | Local data, unless `--atlas` is given |
+| `--exec` | Local data, unless `--atlas` is given |
+
+"Set up" means a portal address in your own settings: `portal_url` saved by
+`seeknal auth config set`, or `ATLAS_PORTAL_URL` in your shell. An address in a
+project's `.env` is ignored. Without a portal, set `--portal-url` to the service
+that offers the BI query API.
+
+- Read-only, in the SQL dialect of the Atlas query engine, which can differ from DuckDB.
+- 1,000 rows unless `--limit` asks for more; at most 10,000. The output says when
+  Atlas cut a result off and which columns it masked.
+- `.tables` and `.schema <table>` show only what you may read.
+- Nothing is saved to disk unless you pass `--output`. History is kept apart from
+  local history and only you can read it.
+- Press Ctrl+C to cancel a running query.
+- Seeknal Ask cannot use Atlas mode, and one query cannot join Atlas and local data.
 
 ## Atlas Catalog
 
