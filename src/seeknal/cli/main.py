@@ -1773,7 +1773,16 @@ def run(
         help="Run all nodes regardless of state (ignore incremental run cache)",
     ),
     nodes: Optional[List[str]] = typer.Option(
-        None, "--nodes", "-n", help="Run specific nodes only (e.g., --nodes transform.clean_data)"
+        None,
+        "--nodes",
+        "-n",
+        help="Run specific nodes only (e.g., --nodes transform.clean_data), plus any "
+        "upstream node that has no stored result yet",
+    ),
+    with_downstream: bool = typer.Option(
+        False,
+        "--with-downstream",
+        help="With --nodes, also run every node downstream of the named nodes",
     ),
     types: Optional[List[str]] = typer.Option(
         None, "--types", "-t", help="Filter by node types (e.g., --types transform,feature_group)"
@@ -1949,6 +1958,12 @@ def run(
             f"to run everything."
         )
         raise typer.Exit(1)
+    if with_downstream and not nodes:
+        _echo_error("--with-downstream needs --nodes: it adds the nodes after the named ones.")
+        raise typer.Exit(1)
+    if with_downstream and env is not None:
+        _echo_error("--with-downstream cannot be used with --env: an environment run uses its plan.")
+        raise typer.Exit(1)
 
     # Environment mode: delegate to shared helper
     if env is not None:
@@ -2004,6 +2019,7 @@ def run(
         dry_run=dry_run,
         full=full,
         nodes=nodes,
+        with_downstream=with_downstream,
         types=types,
         tags=tags,
         exclude_tags=exclude_tags,
@@ -2118,6 +2134,7 @@ def _run_yaml_pipeline(
     dry_run: bool = False,
     full: bool = False,
     nodes: Optional[List[str]] = None,
+    with_downstream: bool = False,
     types: Optional[List[str]] = None,
     tags: Optional[List[str]] = None,
     exclude_tags: Optional[List[str]] = None,
@@ -2164,6 +2181,7 @@ def _run_yaml_pipeline(
         get_nodes_to_run,
         update_node_state,
         NodeStatus,
+        include_missing_upstream,
         include_upstream_sources,
     )
     from seeknal.workflow.executors import get_executor, ExecutionContext
@@ -2300,8 +2318,45 @@ def _run_yaml_pipeline(
             iceberg_to_run = find_downstream_nodes(dag_adjacency, iceberg_changed)
             nodes_to_run |= iceberg_to_run
 
+    def _select_named(
+        names: List[str], reported: frozenset[str] | set[str] = frozenset()
+    ) -> tuple[set[str], set[str]]:
+        """Return the named nodes (with their downstream for --with-downstream),
+        and those plus the upstream nodes that have no stored result yet.
+
+        Upstream nodes in ``reported`` were already announced by --tags.
+        """
+        from seeknal.workflow.executors.base import has_stored_result
+
+        def built(nid: str) -> bool:
+            node = dag_builder.nodes.get(nid)
+            # An input that names no step was already reported when the DAG was built.
+            return node is None or has_stored_result(target_path, node.kind.value, node.name)
+
+        selected: set[str] = set()
+        for node_name in names:
+            for node_id, node in dag_builder.nodes.items():
+                if node.name == node_name or node_id == node_name:
+                    selected.add(node_id)
+                    if with_downstream:
+                        selected.update(dag_builder.get_all_downstream(node_id))
+                    break
+        with_missing = include_missing_upstream(selected, dag_upstream, built)
+        nodes_upstream_added.update(with_missing - selected - reported)
+        # The data-quality rules that check a node of this run, when all their inputs are there
+        for node_id, node in dag_builder.nodes.items():
+            inputs = dag_upstream.get(node_id, set())
+            if (
+                node.kind.value == "rule"
+                and inputs & with_missing
+                and all(i in with_missing or built(i) for i in inputs)
+            ):
+                with_missing.add(node_id)
+        return selected, with_missing
+
     # Apply filters
     tag_upstream_added: set[str] = set()
+    nodes_upstream_added: set[str] = set()
     if full:
         nodes_to_run = set(dag_builder.nodes.keys())
     elif tags and nodes:
@@ -2319,15 +2374,8 @@ def _run_yaml_pipeline(
         for node_id in tag_matched:
             with_upstream |= dag_builder.get_all_upstream(node_id)
         tag_upstream_added = with_upstream - tag_matched
-        # Add downstream for explicitly named nodes
-        specified = set()
-        for node_name in nodes:
-            for node_id, node in dag_builder.nodes.items():
-                if node.name == node_name or node_id == node_name:
-                    specified.add(node_id)
-                    specified.update(dag_builder.get_all_downstream(node_id))
-                    break
-        nodes_to_run = with_upstream | specified
+        specified, with_missing = _select_named(nodes, reported=with_upstream)
+        nodes_to_run = with_upstream | with_missing
         tag_upstream_added -= specified
     elif tags:
         # Run only tag-matched nodes + their upstream dependencies
@@ -2347,17 +2395,7 @@ def _run_yaml_pipeline(
         tag_upstream_added = with_upstream - tag_matched
         nodes_to_run = with_upstream
     elif nodes:
-        # Run specific nodes and their downstream
-        specified = set()
-        for node_name in nodes:
-            # Find matching node
-            for node_id, node in dag_builder.nodes.items():
-                if node.name == node_name or node_id == node_name:
-                    specified.add(node_id)
-                    # Add downstream
-                    specified.update(dag_builder.get_all_downstream(node_id))
-                    break
-        nodes_to_run = specified
+        _, nodes_to_run = _select_named(nodes)
     elif types:
         # Filter by type
         type_set = set(types)
@@ -2410,6 +2448,15 @@ def _run_yaml_pipeline(
 
     # Report upstream nodes --tags pulled in, as they will actually run
     _echo_upstream_included(tag_upstream_added & nodes_to_run)
+    missing = sorted(nodes_upstream_added & nodes_to_run)
+    if missing:
+        shown = ", ".join(missing[:10]) + (
+            f", ... (+{len(missing) - 10} more)" if len(missing) > 10 else ""
+        )
+        _echo_info(
+            f"--nodes also runs {len(missing)} upstream node(s) that have no stored "
+            f"result yet: {shown}"
+        )
 
     # Include upstream source dependencies for transforms
     # This ensures DuckDB views/tables are available for transform SQL

@@ -26,7 +26,7 @@ from seeknal.workflow.state import (  # ty: ignore[unresolved-import]
     RunState, NodeStatus, NodeFingerprint,
     load_state, save_state, update_node_state,
     compute_node_fingerprint, compute_dag_fingerprints,
-    calculate_node_hash, find_downstream_nodes,
+    calculate_node_hash, find_downstream_nodes, include_missing_upstream,
 )
 
 # TYPE_CHECKING import to avoid circular deps at runtime
@@ -260,6 +260,7 @@ class DAGRunner:
         nodes: Optional[List[str]] = None,
         tags: Optional[List[str]] = None,
         exclude_tags: Optional[List[str]] = None,
+        with_downstream: bool = False,
     ) -> tuple[Set[str], Dict[str, str]]:
         """
         Determine which nodes need to run.
@@ -267,9 +268,10 @@ class DAGRunner:
         Args:
             full: Run all nodes regardless of state
             node_types: Filter by node types
-            nodes: Run specific nodes only
+            nodes: Run specific nodes only, plus upstream nodes with no stored result yet
             tags: Run only nodes with these tags (plus upstream deps)
             exclude_tags: Skip nodes with these tags
+            with_downstream: With ``nodes``, also run everything downstream of them
 
         Returns:
             Tuple of (set of node IDs to execute, dict of node_id -> skip reason)
@@ -311,18 +313,8 @@ class DAGRunner:
                 skip_reasons[nid] = f"tag match ({', '.join(tags)})"
             for nid in with_upstream - tag_matched:
                 skip_reasons[nid] = "upstream of tag-matched node"
-            # Also add explicitly named nodes + downstream
-            for node_name in nodes:
-                for node_id, node in self.manifest.nodes.items():
-                    if node.name == node_name or node_id == node_name:
-                        with_upstream.add(node_id)
-                        skip_reasons[node_id] = "explicitly selected"
-                        downstream = self._get_all_downstream(node_id)
-                        with_upstream.update(downstream)
-                        for d in downstream:
-                            skip_reasons[d] = f"downstream of {node_name}"
-                        break
-            to_run = with_upstream
+            # Also add the explicitly named nodes
+            to_run = with_upstream | self._select_named(nodes, with_downstream, skip_reasons)
         elif tags:
             # Run tag-matched nodes + all transitive upstream deps
             tag_set = set(tags)
@@ -339,17 +331,7 @@ class DAGRunner:
             for nid in to_run - tag_matched:
                 skip_reasons[nid] = "upstream of tag-matched node"
         elif nodes:
-            # Run specific nodes
-            for node_name in nodes:
-                for node_id, node in self.manifest.nodes.items():
-                    if node.name == node_name or node_id == node_name:
-                        to_run.add(node_id)
-                        skip_reasons[node_id] = "explicitly selected"
-                        downstream = self._get_all_downstream(node_id)
-                        to_run.update(downstream)
-                        for d in downstream:
-                            skip_reasons[d] = f"downstream of {node_name}"
-                        break
+            to_run = self._select_named(nodes, with_downstream, skip_reasons)
         elif self.diff:
             # Run changed nodes and downstream
             rebuild_map = self.diff.get_nodes_to_rebuild(self.manifest)
@@ -359,8 +341,9 @@ class DAGRunner:
             to_run, skip_reasons = self._fingerprint_based_detection()
 
         # Always include RULE nodes — data quality checks should run every time
-        # (unless filtering by tags, where only tagged rules should run)
-        if not tags:
+        # (unless filtering by tags, where only tagged rules should run, or by
+        # nodes, where the rules on the nodes of the run are added above)
+        if not tags and not nodes:
             for node_id, node in self.manifest.nodes.items():
                 if node.node_type == NodeType.RULE and node_id not in to_run:
                     to_run.add(node_id)
@@ -384,6 +367,46 @@ class DAGRunner:
             }
 
         return to_run, skip_reasons
+
+    def _select_named(
+        self, nodes: List[str], with_downstream: bool, skip_reasons: Dict[str, str]
+    ) -> Set[str]:
+        """The named nodes, their downstream if asked, and the upstream nodes
+        that have no stored result yet."""
+        from seeknal.workflow.executors.base import has_stored_result
+
+        def built(nid: str) -> bool:
+            node = self.manifest.nodes.get(nid)
+            return node is None or has_stored_result(
+                self.target_path, node.node_type.value, node.name
+            )
+
+        selected: Set[str] = set()
+        for node_name in nodes:
+            for node_id, node in self.manifest.nodes.items():
+                if node.name == node_name or node_id == node_name:
+                    selected.add(node_id)
+                    skip_reasons[node_id] = "explicitly selected"
+                    if with_downstream:
+                        for d in self._get_all_downstream(node_id):
+                            selected.add(d)
+                            skip_reasons[d] = f"downstream of {node_name}"
+                    break
+        upstream_map = {nid: self.manifest.get_upstream_nodes(nid) for nid in self.manifest.nodes}
+        with_missing = include_missing_upstream(selected, upstream_map, built)
+        for nid in with_missing - selected:
+            skip_reasons.setdefault(nid, "upstream with no stored result yet")
+        # The data-quality rules that check a node of this run, when all their inputs are there
+        for nid, node in self.manifest.nodes.items():
+            inputs = upstream_map.get(nid, set())
+            if (
+                node.node_type == NodeType.RULE
+                and inputs & with_missing
+                and all(i in with_missing or built(i) for i in inputs)
+            ):
+                with_missing.add(nid)
+                skip_reasons.setdefault(nid, "checks a node of this run")
+        return with_missing
 
     def _fingerprint_based_detection(self) -> tuple[Set[str], Dict[str, str]]:
         """Use fingerprint comparison to detect changed nodes."""
@@ -781,6 +804,7 @@ class DAGRunner:
         exclude_tags: Optional[List[str]] = None,
         continue_on_error: bool = False,
         retry: int = 0,
+        with_downstream: bool = False,
     ) -> ExecutionSummary:
         """
         Execute the DAG.
@@ -789,11 +813,12 @@ class DAGRunner:
             full: Run all nodes regardless of state
             dry_run: Show plan without executing
             node_types: Filter by node types
-            nodes: Run specific nodes only
+            nodes: Run specific nodes only, plus upstream nodes with no stored result yet
             tags: Run only nodes with these tags (plus upstream deps)
             exclude_tags: Skip nodes with these tags
             continue_on_error: Continue execution after failures
             retry: Number of retries for failed nodes
+            with_downstream: With ``nodes``, also run everything downstream of them
 
         Returns:
             ExecutionSummary with results
@@ -808,6 +833,7 @@ class DAGRunner:
                 exclude_tags=exclude_tags,
                 continue_on_error=continue_on_error,
                 retry=retry,
+                with_downstream=with_downstream,
             )
         finally:
             self._flush_lineage()
@@ -826,6 +852,7 @@ class DAGRunner:
         exclude_tags: Optional[List[str]] = None,
         continue_on_error: bool = False,
         retry: int = 0,
+        with_downstream: bool = False,
     ) -> ExecutionSummary:
         start_time = time.time()
         self._full_refresh = full
@@ -837,6 +864,7 @@ class DAGRunner:
             nodes=nodes,
             tags=tags,
             exclude_tags=exclude_tags,
+            with_downstream=with_downstream,
         )
 
         if not to_run and not full:
@@ -1158,15 +1186,17 @@ class DAGRunner:
         nodes: Optional[List[str]] = None,
         tags: Optional[List[str]] = None,
         exclude_tags: Optional[List[str]] = None,
+        with_downstream: bool = False,
     ) -> None:
         """Print execution plan without running.
 
         Args:
             full: Show all nodes
             node_types: Filter by node types
-            nodes: Show specific nodes only
+            nodes: Show specific nodes only, plus upstream nodes with no stored result yet
             tags: Run only nodes with these tags (plus upstream deps)
             exclude_tags: Exclude nodes with these tags
+            with_downstream: With ``nodes``, also show everything downstream of them
         """
         to_run, skip_reasons = self._get_nodes_to_run(
             full=full,
@@ -1174,6 +1204,7 @@ class DAGRunner:
             nodes=nodes,
             tags=tags,
             exclude_tags=exclude_tags,
+            with_downstream=with_downstream,
         )
 
         execution_order = self._get_topological_order()

@@ -284,7 +284,8 @@ seeknal run [OPTIONS]
 | `--start-date` / `--end-date` | TEXT | None | Template values for `{{ start_date }}` / `{{ end_date }}`; separate from interval `--start` / `--end` |
 | `--dry-run` | FLAG | False | Show what would be executed without running |
 | `--full`, `-f` | FLAG | False | Run all nodes regardless of state (ignore incremental run cache). Cannot be combined with `--tags`, `--nodes` or `--types` |
-| `--nodes`, `-n` | TEXT (multiple) | None | Run specific nodes only (e.g., --nodes transform.clean_data) |
+| `--nodes`, `-n` | TEXT (multiple) | None | Run only the named nodes (e.g., --nodes transform.clean_data), plus any upstream node that has no stored result yet and the rules that check them |
+| `--with-downstream` | FLAG | False | With `--nodes`, also run every node downstream of the named nodes |
 | `--types`, `-t` | TEXT (multiple) | None | Filter by node types (e.g., --types transform,feature_group,second_order_aggregation) |
 | `--tags` | TEXT (multiple) | None | Run nodes with any of these tags plus all their upstream dependencies (the added upstream nodes are listed when the run starts) |
 | `--exclude-tags` | TEXT (multiple) | None | Skip nodes with these tags |

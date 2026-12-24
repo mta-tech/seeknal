@@ -2088,7 +2088,7 @@ Congratulations! You've learned:
 | `seeknal run` | Execute pipeline (incremental) |
 | `seeknal run --full` | Run all nodes (ignore state) |
 | `seeknal run --dry-run` | Preview without executing |
-| `seeknal run --nodes <name>` | Run specific node + downstream |
+| `seeknal run --nodes <name>` | Run specific node (add `--with-downstream` for the nodes after it) |
 | `seeknal run --types <type>` | Filter by node type |
 | `seeknal run --materialize` | Force enable Iceberg materialization |
 | `seeknal run --no-materialize` | Force disable Iceberg materialization |

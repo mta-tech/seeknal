@@ -131,8 +131,18 @@ def test_a_changed_feature_group_reads_the_stored_result_of_its_input(feature_pr
     assert totals(feature_project) == [("C1", 1000), ("C2", 2000)]
 
 
-def test_a_feature_group_without_the_result_of_its_input_fails(feature_project):
+def test_a_feature_group_named_alone_builds_its_missing_input_first(feature_project):
     result = invoke("run", "--nodes", "feature_group.spend")
+
+    assert result.exit_code == 0, result.output
+    assert (feature_project / "target" / "intermediate" / "transform_clean.parquet").exists()
+
+
+def test_a_feature_group_without_the_result_of_its_input_fails(feature_project):
+    step = feature_project / "seeknal" / "transforms" / "clean.yml"
+    step.write_text(step.read_text() + "tags: [later]\n")
+
+    result = invoke("run", "--nodes", "feature_group.spend", "--exclude-tags", "later")
 
     assert result.exit_code == 1
     assert "transform.clean" in result.output

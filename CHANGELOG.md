@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - With `auto_summarization` on, the agent no longer has a tool to search the summarized part of the conversation.
 - Ask skips `SEEKNAL_ASK.md`, context files, SQL pairs, source context and Ask tests that are links to files outside the project, and does not write memory or plans through such links.
 - Ask's tools for context files, SQL pairs, Ask tests, preferences and file imports also refuse `.env` and `profiles.yml` when they are reached through a link or under another name.
+- **Breaking:** `seeknal run --nodes` runs only the named nodes, as its help says, plus any upstream node that has no stored result yet, so a named node also works in a new project. The rules that check a node of the run still run when all their inputs are in the run or built; the other nodes after the named ones no longer do. Add `--with-downstream` to run them, for example in scripts that use `--nodes source.x` to refresh everything after it. `DAGRunner.run(nodes=...)` and `print_plan` work the same way and take `with_downstream`; they no longer add the project's other rules.
 
 ### Fixed
 - `seeknal ask chat` now shows the tokens and cost so far in the chat when cost tracking is on, or "unknown" for a model with no known price.

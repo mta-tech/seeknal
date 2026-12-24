@@ -28,8 +28,8 @@ async def run_pipeline(
     if nodes and full:
         return (
             "run_pipeline: full=True runs every node and cannot be combined with "
-            "nodes. Call run_pipeline(nodes=...) to run the selected nodes (and "
-            "their downstream), or run_pipeline(full=True) to re-run everything."
+            "nodes. Call run_pipeline(nodes=...) to run the selected nodes (plus "
+            "inputs that were never built), or run_pipeline(full=True) to re-run everything."
         )
 
     ctx = get_tool_context()
