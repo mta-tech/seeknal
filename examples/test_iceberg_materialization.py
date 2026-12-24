@@ -2,9 +2,7 @@
 """
 Test Seeknal Iceberg Materialization with Real Lakekeeper and MinIO
 
-This script tests the Seeknal materialization functionality against:
-- Lakekeeper: http://172.19.0.9:80/iceberg-catalog (via API Gateway)
-- MinIO: http://172.19.0.9:9000
+Set LAKEKEEPER_URI, AWS_ENDPOINT_URL, KEYCLOAK_TOKEN_URL and KEYCLOAK_CLIENT_SECRET in the environment.
 
 Usage:
     python examples/test_iceberg_materialization.py
@@ -23,14 +21,14 @@ import requests
 
 def get_oauth_token() -> str:
     """Get OAuth2 token from Keycloak for Lakekeeper authentication."""
-    keycloak_url = "http://172.19.0.9:8080/realms/atlas/protocol/openid-connect/token"
+    keycloak_url = os.environ["KEYCLOAK_TOKEN_URL"]
 
     response = requests.post(
         keycloak_url,
         data={
             "grant_type": "client_credentials",
             "client_id": "duckdb",
-            "client_secret": "duckdb-secret-change-in-production",
+            "client_secret": os.environ["KEYCLOAK_CLIENT_SECRET"],
         },
         timeout=30,
     )
@@ -66,7 +64,7 @@ def test_lakekeeper_connection():
 
         # Test catalog endpoint (gateway rewrites /iceberg-catalog to /catalog)
         # The /v1/config endpoint tests connectivity
-        lakekeeper_url = "http://172.19.0.9:80/iceberg-catalog"
+        lakekeeper_url = os.environ["LAKEKEEPER_URI"]
         catalog_url = get_catalog_url(lakekeeper_url)
         headers = {"Authorization": f"Bearer {token}"}
 
@@ -99,7 +97,7 @@ def test_duckdb_iceberg_attachment():
 
     try:
         token = get_oauth_token()
-        lakekeeper_url = "http://172.19.0.9:80/iceberg-catalog"
+        lakekeeper_url = os.environ["LAKEKEEPER_URI"]
         catalog_url = get_catalog_url(lakekeeper_url)
 
         # Create DuckDB connection
@@ -112,7 +110,7 @@ def test_duckdb_iceberg_attachment():
         print("✓ DuckDB extensions loaded")
 
         # Configure S3 (MinIO) - credentials come from Lakekeeper via STS when using OAuth
-        minio_endpoint = "172.19.0.9:9000"
+        minio_endpoint = os.environ["AWS_ENDPOINT_URL"].removeprefix("http://").removeprefix("https://")
         con.execute(f"""
             SET s3_region = 'us-east-1';
             SET s3_endpoint = '{minio_endpoint}';
@@ -166,14 +164,14 @@ def test_snapshot_operations():
 
     try:
         token = get_oauth_token()
-        lakekeeper_url = "http://172.19.0.9:80/iceberg-catalog"
+        lakekeeper_url = os.environ["LAKEKEEPER_URI"]
         catalog_url = get_catalog_url(lakekeeper_url)
 
         con = duckdb.connect(":memory:")
         con.execute("INSTALL iceberg; LOAD iceberg;")
         con.execute("INSTALL httpfs; LOAD httpfs;")
 
-        minio_endpoint = "172.19.0.9:9000"
+        minio_endpoint = os.environ["AWS_ENDPOINT_URL"].removeprefix("http://").removeprefix("https://")
         con.execute(f"""
             SET s3_region = 'us-east-1';
             SET s3_endpoint = '{minio_endpoint}';
@@ -241,7 +239,7 @@ def test_materialization_config():
             enabled=True,
             catalog=CatalogConfig(
                 type=CatalogType.REST,
-                uri="http://172.19.0.9:80/iceberg-catalog",
+                uri=os.environ["LAKEKEEPER_URI"],
                 warehouse="s3://warehouse",
             ),
             default_mode=MaterializationMode.APPEND,
@@ -284,14 +282,14 @@ def test_write_operations():
 
     try:
         token = get_oauth_token()
-        lakekeeper_url = "http://172.19.0.9:80/iceberg-catalog"
+        lakekeeper_url = os.environ["LAKEKEEPER_URI"]
         catalog_url = get_catalog_url(lakekeeper_url)
 
         con = duckdb.connect(":memory:")
         con.execute("INSTALL iceberg; LOAD iceberg;")
         con.execute("INSTALL httpfs; LOAD httpfs;")
 
-        minio_endpoint = "172.19.0.9:9000"
+        minio_endpoint = os.environ["AWS_ENDPOINT_URL"].removeprefix("http://").removeprefix("https://")
         con.execute(f"""
             SET s3_region = 'us-east-1';
             SET s3_endpoint = '{minio_endpoint}';
@@ -369,10 +367,6 @@ def main():
     print("\n" + "=" * 60)
     print("Seeknal Iceberg Materialization Test Suite")
     print("=" * 60)
-    print("\nInfrastructure:")
-    print("  Lakekeeper: http://172.19.0.9:80/iceberg-catalog (via API Gateway)")
-    print("  MinIO:      http://172.19.0.9:9000")
-    print("  Keycloak:   http://172.19.0.9:8080")
 
     results = {}
 

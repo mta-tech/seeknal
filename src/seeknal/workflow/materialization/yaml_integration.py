@@ -117,9 +117,6 @@ class IcebergMaterializationHelper:
     after they have successfully executed their node logic.
     """
 
-    # Default catalog configuration (can be overridden by .env or profiles.yml)
-    # Use direct Lakekeeper access (port 8181) instead of API Gateway (port 80)
-    DEFAULT_CATALOG_URI = lakekeeper_uri_from_env("http://172.19.0.9:8181")
     DEFAULT_WAREHOUSE = os.getenv(
         "LAKEKEEPER_WAREHOUSE",
         "s3://warehouse"
@@ -131,21 +128,28 @@ class IcebergMaterializationHelper:
     )
 
     # Keycloak OAuth configuration
-    KEYCLOAK_TOKEN_URL = os.getenv(
-        "KEYCLOAK_TOKEN_URL",
-        "http://172.19.0.9:8080/realms/atlas/protocol/openid-connect/token"
-    )
     KEYCLOAK_CLIENT_ID = os.getenv("KEYCLOAK_CLIENT_ID", "duckdb")
-    KEYCLOAK_CLIENT_SECRET = os.getenv(
-        "KEYCLOAK_CLIENT_SECRET",
-        "duckdb-secret-change-in-production"
-    )
 
     # MinIO S3 configuration
-    MINIO_ENDPOINT = os.getenv("AWS_ENDPOINT_URL", "http://172.19.0.9:9000")
     S3_REGION = os.getenv("AWS_REGION", "us-east-1")
     S3_ACCESS_KEY = os.getenv("AWS_ACCESS_KEY_ID", "minioadmin")
     S3_SECRET_KEY = os.getenv("AWS_SECRET_ACCESS_KEY", "")
+
+    @staticmethod
+    def _required_setting(name: str) -> str:
+        value = os.getenv(name)
+        if not value or not value.strip():
+            raise IcebergMaterializationError(f"Set {name} for Iceberg materialization")
+        return value
+
+    @classmethod
+    def _connection_settings(cls, catalog_uri: Optional[str]) -> tuple[str, str, str]:
+        uri = (catalog_uri or "").strip() or lakekeeper_uri_from_env()
+        if not uri:
+            raise IcebergMaterializationError("Set LAKEKEEPER_URI or LAKEKEEPER_URL for Iceberg materialization")
+        endpoint = cls._required_setting("AWS_ENDPOINT_URL").strip()
+        host = endpoint.removeprefix("http://").removeprefix("https://")
+        return cls.get_catalog_url(uri), host, cls.get_oauth_token()
 
     @classmethod
     def get_catalog_url(cls, lakekeeper_url: str, warehouse_id: Optional[str] = None) -> str:
@@ -185,13 +189,15 @@ class IcebergMaterializationHelper:
         Raises:
             IcebergMaterializationError: If token request fails
         """
+        token_url = cls._required_setting("KEYCLOAK_TOKEN_URL")
+        client_secret = cls._required_setting("KEYCLOAK_CLIENT_SECRET")
         try:
             response = requests.post(
-                cls.KEYCLOAK_TOKEN_URL,
+                token_url,
                 data={
                     "grant_type": "client_credentials",
                     "client_id": cls.KEYCLOAK_CLIENT_ID,
-                    "client_secret": cls.KEYCLOAK_CLIENT_SECRET,
+                    "client_secret": client_secret,
                 },
                 timeout=30,
             )
@@ -217,7 +223,7 @@ class IcebergMaterializationHelper:
         6. Closes the connection on exit
 
         Args:
-            catalog_uri: Optional catalog URI (uses default if not provided)
+            catalog_uri: Optional catalog URI (defaults to LAKEKEEPER_URI or LAKEKEEPER_URL)
 
         Yields:
             DuckDB connection configured for Iceberg
@@ -225,8 +231,7 @@ class IcebergMaterializationHelper:
         Raises:
             IcebergMaterializationError: If connection setup fails
         """
-        if catalog_uri is None:
-            catalog_uri = cls.DEFAULT_CATALOG_URI
+        catalog_url, minio_endpoint, token = cls._connection_settings(catalog_uri)
 
         con = duckdb.connect(":memory:")
 
@@ -237,7 +242,6 @@ class IcebergMaterializationHelper:
             logger.debug("DuckDB extensions loaded")
 
             # Configure S3 (MinIO) with credentials
-            minio_endpoint = cls.MINIO_ENDPOINT.replace("http://", "").replace("https://", "")
             con.execute(f"""
                 SET s3_region = '{cls.S3_REGION}';
                 SET s3_endpoint = '{minio_endpoint}';
@@ -248,11 +252,6 @@ class IcebergMaterializationHelper:
             """)
             logger.debug(f"S3 configured for MinIO: {minio_endpoint}")
 
-            # Get OAuth token and attach to Lakekeeper
-            token = cls.get_oauth_token()
-            logger.debug("OAuth2 token obtained from Keycloak")
-
-            catalog_url = cls.get_catalog_url(catalog_uri)
             # The warehouse name in ATTACH becomes the ?warehouse= query param
             con.execute(f"""
                 ATTACH 'seeknal-warehouse' AS atlas (
@@ -426,7 +425,7 @@ class IcebergMaterializationHelper:
             view_name: DuckDB view name (e.g., "source.customers")
             table_name: Target Iceberg table (e.g., "warehouse.prod.customers")
             mode: Write mode (append or overwrite)
-            catalog_uri: Optional catalog URI (uses default if not provided)
+            catalog_uri: Optional catalog URI (defaults to LAKEKEEPER_URI or LAKEKEEPER_URL)
             source_con: Optional existing DuckDB connection with the view
 
         Returns:
@@ -494,7 +493,7 @@ class IcebergMaterializationHelper:
 
         # Use provided connection or create a new one
         if source_con is not None:
-            # Use existing connection - need to set up Iceberg in it
+            catalog_url, minio_endpoint, token = cls._connection_settings(catalog_uri)
             con = source_con
             should_close = False
             
@@ -505,7 +504,6 @@ class IcebergMaterializationHelper:
                 con.execute("INSTALL iceberg; LOAD iceberg;")
             
             # Configure S3 (MinIO) with credentials
-            minio_endpoint = cls.MINIO_ENDPOINT.replace("http://", "").replace("https://", "")
             con.execute(f"""
                 SET s3_region = '{cls.S3_REGION}';
                 SET s3_endpoint = '{minio_endpoint}';
@@ -515,10 +513,6 @@ class IcebergMaterializationHelper:
                 SET s3_secret_access_key = '{cls.S3_SECRET_KEY}';
             """)
             
-            # Get OAuth token and attach to Lakekeeper
-            token = cls.get_oauth_token()
-            catalog_url = cls.get_catalog_url(catalog_uri if catalog_uri else cls.DEFAULT_CATALOG_URI)
-
             # Attach to Lakekeeper catalog (check if already attached)
             # The warehouse name in ATTACH becomes the ?warehouse= query param
             try:
@@ -664,7 +658,7 @@ class IcebergMaterializationHelper:
 
         Args:
             node: The workflow node to materialize
-            catalog_uri: Optional catalog URI (uses default if not provided)
+            catalog_uri: Optional catalog URI (defaults to LAKEKEEPER_URI or LAKEKEEPER_URL)
             source_con: Optional existing DuckDB connection with the view
             enabled_override: Override for materialization (None=use node config, True=force enable, False=force disable)
 
@@ -775,7 +769,7 @@ def materialize_node_if_enabled(
 
     Args:
         node: The workflow node to materialize
-        catalog_uri: Optional catalog URI (uses default if not provided)
+        catalog_uri: Optional catalog URI (defaults to LAKEKEEPER_URI or LAKEKEEPER_URL)
         source_con: Optional existing DuckDB connection with the view
         enabled_override: Override for materialization (None=use node config, True=force enable, False=force disable)
 
