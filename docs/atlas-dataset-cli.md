@@ -101,7 +101,8 @@ An entry matches the catalog's host name, and its port when the entry gives one.
 Without `--host`/`--api-url`, `config set` changes only this list.
 `--clear-own-iceberg-catalogs` removes the list, and `seeknal auth config show` shows it.
 Do not list the Atlas catalog: listing a catalog exempts every warehouse on it.
-`seeknal env apply` works the same way.
+`seeknal env apply` works the same way. `seeknal dry-run` shows no preview of such a
+source, and other runs of a source (heartbeat, Prefect flows) fail on it.
 
 ## Request access · annotate
 

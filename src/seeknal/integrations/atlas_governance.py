@@ -42,7 +42,7 @@ from seeknal.integrations.atlas_client import (
     AtlasPolicyDenied,
     SESSION_EXPIRED_HINT,
 )
-from seeknal.integrations.atlas_config import atlas_config
+from seeknal.integrations.atlas_config import atlas_config, is_own_iceberg_catalog
 
 __all__ = [
     "AccessDecision",
@@ -416,6 +416,24 @@ def create_governance_gate_from_env(*, require_enabled: bool = True) -> "Governa
         timeout_seconds=timeout,
     )
     return GovernanceGate(config)
+
+
+def local_read_refused(catalog_uri: str) -> bool:
+    """Whether a local run may not read the Iceberg catalog at ``catalog_uri``.
+
+    The rule of ``seeknal run``, for the code that reads a source without going through
+    it: with Atlas rules on, only a catalog the user listed as their own may be read.
+    A governed Atlas run is left to the catalog, which decides each read.
+    """
+
+    if governed_mode_active():
+        return False
+    try:
+        if create_governance_gate_from_env() is None:
+            return False
+    except AtlasContractError:
+        pass  # rules on without a usable address: refuse, as `seeknal run` stops
+    return not is_own_iceberg_catalog(catalog_uri)
 
 
 def mask_value(value: Any, *, keep: int = 0) -> Any:

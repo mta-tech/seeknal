@@ -578,6 +578,19 @@ def _load_iceberg_source(table: str, params: dict):
         _echo_info("Set LAKEKEEPER_URI env var or add catalog_uri to params")
         return None
 
+    from seeknal.integrations.atlas_governance import local_read_refused
+
+    if local_read_refused(str(catalog_uri)):
+        _echo_warning(
+            "Iceberg: this may be an Atlas table, which a local run cannot read while "
+            "Atlas rules are on — skipping preview"
+        )
+        _echo_info(
+            "If its catalog is your own, list it with "
+            "`seeknal auth config set --own-iceberg-catalog <address>`"
+        )
+        return None
+
     con = duckdb.connect()
     try:
         con.execute("INSTALL httpfs; LOAD httpfs;")

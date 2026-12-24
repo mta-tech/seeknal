@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import urllib.request
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import duckdb
 import httpx
@@ -13,6 +16,10 @@ from seeknal.cli import main as main_module
 from seeknal.cli.main import app
 from seeknal.dag.manifest import NodeType
 from seeknal.integrations import atlas_governance
+from seeknal.integrations.atlas_governance import local_read_refused
+from seeknal.workflow.dry_run import _load_iceberg_source
+from seeknal.workflow.executors.base import ExecutorExecutionError
+from seeknal.workflow.executors.source_executor import SourceExecutor
 
 ATLAS = "https://atlas.example.test"
 
@@ -225,3 +232,67 @@ def test_a_governed_run_leaves_the_decision_to_the_catalog(atlas, monkeypatch):
     dag.nodes = nodes
 
     assert main_module._enforce_pre_run({"source.events"}, dag, object()) == set()
+
+
+# -- readers of a source that do not go through `seeknal run` ----------------
+
+CATALOG = "http://lake.other.test:8181"
+
+
+def _no_read(*_args, **_kwargs):
+    raise AssertionError("no credential or connection may be used")
+
+
+@pytest.fixture
+def credentials(monkeypatch):
+    monkeypatch.setenv("KEYCLOAK_TOKEN_URL", "https://sso.example.test/token")
+    monkeypatch.setenv("KEYCLOAK_CLIENT_ID", "svc")
+    monkeypatch.setenv("KEYCLOAK_CLIENT_SECRET", "not-a-real-secret")
+    monkeypatch.setattr(urllib.request, "urlopen", _no_read)
+
+
+def _load(con) -> None:
+    executor = SourceExecutor.__new__(SourceExecutor)
+    executor.node = SimpleNamespace(id="source.events")
+    executor._load_iceberg(con, "atlas.sales.events", {"catalog_uri": CATALOG})
+
+
+def test_the_source_executor_does_not_read_an_atlas_table(atlas, credentials):
+    con = MagicMock()
+
+    with pytest.raises(ExecutorExecutionError, match="may be an Atlas table"):
+        _load(con)
+
+    con.execute.assert_not_called()
+
+
+def test_the_preview_does_not_read_an_atlas_table(atlas, credentials, monkeypatch):
+    monkeypatch.setattr(duckdb, "connect", _no_read)
+
+    assert _load_iceberg_source("atlas.sales.events", {"catalog_uri": CATALOG}) is None
+
+
+@pytest.mark.parametrize(
+    "env, refused",
+    [
+        ({}, True),
+        ({"SEEKNAL_OWN_ICEBERG_CATALOGS": CATALOG}, False),
+        ({"ATLAS_GOVERNANCE": "off"}, False),
+        ({"ATLAS_RUNTIME_MODE": "governed"}, False),
+        ({"ATLAS_API_URL": ""}, False),  # no address: no rules, as for `seeknal run`
+    ],
+)
+def test_the_rule_of_seeknal_run_decides(atlas, monkeypatch, env, refused):
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+
+    assert local_read_refused(CATALOG) is refused
+
+
+def test_rules_on_with_only_a_project_address_refuse(atlas, monkeypatch):
+    monkeypatch.delenv("ATLAS_API_URL")
+    monkeypatch.setattr(
+        "seeknal.utils.project_env.ignored_names", lambda: ("ATLAS_API_URL",)
+    )
+
+    assert local_read_refused(CATALOG) is True
