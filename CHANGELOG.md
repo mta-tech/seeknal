@@ -5,7 +5,9 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [2.16.0]
+
+See the [2.16.0 release notes](docs/releases/2.16.0.md).
 
 ### Added
 - Atlas Runtime client (`seeknal.runtime`): run plans and `plan_sha256`, run-grant verification, the run-controller `nodes/start` client, governed catalog I/O, OpenLineage events, metering (`python -m seeknal.runtime meter`), release manifests and project pins. Active only with `ATLAS_RUNTIME_MODE=governed`.
@@ -14,6 +16,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Experimental: `seeknal run --remote` and `seeknal runs`, behind `SEEKNAL_EXPERIMENTAL_REMOTE_RUN=1`; needs an Atlas with the remote-run API, which released Atlas versions do not have yet.
 
 ### Changed
+- **Breaking:** `seeknal run` now checks each step's `audits:` after the step, on the result this run wrote and before anything is written to PostgreSQL or Iceberg. A failing `severity: error` audit fails the step and the run; `severity: warn` prints a warning. An audit that cannot run fails the step. A rule on an input with no rows passes and is listed as a data quality warning. Before, only `seeknal audit` checked them.
+- **Breaking:** A Python file that cannot be read stops `parse`, `plan`, `env plan` and `run` with an error that names it, also with `--continue-on-error`; before, its steps were dropped. A transform, feature group or second-order aggregation that returns `None` or an object that is not a DataFrame fails. Every Python step reruns once after the upgrade, and when its code or script header changes (not comments or formatting).
+- While Seeknal reads Python files, the project root is on `sys.path`, so a step can import a package from the project.
 - Seeknal Ask runs on pydantic-deep 0.5.1 and pydantic-ai 2. Seeknal now needs Python 3.11.5 or newer, pydantic 2.12.5 or newer, pydantic-deep 0.5.x and pydantic-ai-slim 2.80 to 2.82. Chats saved with 2.15 resume as before.
 - pydantic-ai's startup banner and daily update check are turned off.
 - Ask no longer runs scripts that come with a skill. Skills and their files still load.
@@ -28,6 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - In Ask `execute_python`, `conn.query()`, `conn.table()`/`conn.view()`, relation builders such as `.filter()`, `.project()` and DuckDB 2's `.group_by().agg()`, and a relation's `.query(name, sql)` now use the same read-only SQL check as `conn.sql()`; `conn.execute()` and `conn.register()` return the checked `conn`. A relation's `.query()` needs a name that is not already a project table or view; a name an earlier `.query()` made may be used again. Connection and relation methods that read files or write (`conn.read_csv`, `rel.to_parquet`, `rel.create_view`, ...) are not available there, nor is `conn.values`, and `conn.close()` does nothing.
+- `seeknal run --parallel` gives each node of a layer its own DuckDB database, run settings and spill folder, so parallel runs no longer hang or crash, and it builds the entity feature store like a normal run.
 - With DuckDB 1.4.x, `seeknal repl`, Ask and a run could read the old rows of a Parquet file that was rewritten within the same second at the same size. Seeknal now turns DuckDB's external file cache off on 1.4.x; DuckDB 2 does not have the problem and keeps it on.
 - With DuckDB 2, a feature group `transform:` and Ask Python code that calls `conn.sql()` or `conn.register()` no longer stop with "connection has an unfinished result" when an earlier query left a result unread.
 - `seeknal env apply` (and `seeknal run --env`) exits with an error when a step failed. `seeknal env promote` refuses an environment until its current plan has an apply that succeeded: after a new plan, or an apply that failed or stopped. Before, apply exited 0 and a promote copied the results of an earlier apply.
