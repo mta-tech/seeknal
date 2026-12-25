@@ -225,6 +225,7 @@ def build_ontology_access(
 ) -> OntologyAccess:
     """Build caller-scoped access without adopting ambient service identity."""
     _ = agent_config
+    from seeknal.ask.governed import is_governed
     from seeknal.integrations.atlas_config import atlas_config
     from seeknal.utils.project_env import ignored_names
 
@@ -252,7 +253,7 @@ def build_ontology_access(
         access_token=token,
         catalogs={str(key): str(value) for key, value in catalogs.items()},
         governed=bool(
-            os.getenv("ATLAS_ASK_MODE") == "governed"
+            is_governed()
             or atlas_backend_url or atlas_portal_url or token or catalogs
             # An ignored project address must not open the unfiltered ontology.
             or {"ATLAS_API_URL", "ATLAS_PORTAL_URL"} & ignored_names()

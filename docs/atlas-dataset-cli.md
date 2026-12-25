@@ -34,8 +34,8 @@ With none of these set the whole group is inactive (commands exit with a hint) a
 `seeknal run` is ungoverned — full backward compatibility.
 
 Runtime governance enforcement is **opt-in**. Connecting to Atlas enables the
-`seeknal dataset` catalog commands, but `seeknal run`, Ask `execute_sql`/`upload_to_s3`
-and source previews are only access-checked and masked once you opt in:
+`seeknal dataset` catalog commands, but the Atlas rules for `seeknal run`, Ask
+`execute_sql`/`upload_to_s3` and source previews apply only once you opt in:
 
 ```bash
 seeknal auth config set --host atlas-dev --governance   # persist the opt-in
@@ -70,7 +70,7 @@ name: sales
 source: iceberg
 table: atlas.retail_demo.sales
 # catalog_uri + warehouse resolve from profiles.yml (materialization.catalog) or source_defaults.iceberg.
-# `seeknal run` access-checks + masks this table via the Atlas gate.
+# With Atlas rules on, `seeknal run` cannot read Atlas tables yet and leaves this source out.
 ```
 
 Reference it in a transform with `ref('source.sales')` and run:
@@ -79,9 +79,29 @@ Reference it in a transform with `ref('source.sales')` and run:
 seeknal run
 ```
 
-With governance enabled, `seeknal run` enforces access on every source node before it
-runs (`_enforce_pre_run`): a dataset you have no grant for aborts the run with the
-Atlas reason, and the rules live in Atlas, not in editable local files.
+With Atlas rules on, `seeknal run` does not read Atlas tables yet: Atlas decides
+access and masking where the rows come from, which a local run does not use. Each
+source that reads an Atlas table is refused with one sentence and left out with the
+steps after it; the rest of the run goes on and the run ends with exit code 1. Seeknal
+decides which sources are Atlas tables: every Iceberg source counts as one, because the
+Atlas catalog is often reached by an IP or an internal name, unless its catalog is one
+you listed as your own. A step that reads a stored copy of such a source is left out
+too. Files and your own databases are not sent to Atlas.
+
+To run an Iceberg catalog of your own with the rules on, list it in your saved config
+or your shell (a project's `.env` cannot set this):
+
+```bash
+seeknal auth config set --own-iceberg-catalog http://lake.mycompany.example:8181
+# or, for this shell only (comma-separated)
+export SEEKNAL_OWN_ICEBERG_CATALOGS=http://lake.mycompany.example:8181
+```
+
+An entry matches the catalog's host name, and its port when the entry gives one.
+Without `--host`/`--api-url`, `config set` changes only this list.
+`--clear-own-iceberg-catalogs` removes the list, and `seeknal auth config show` shows it.
+Do not list the Atlas catalog: listing a catalog exempts every warehouse on it.
+`seeknal env apply` works the same way.
 
 ## Request access · annotate
 
@@ -90,5 +110,5 @@ seeknal dataset request-access retail_demo.sales --reason "need it for the churn
 seeknal dataset annotate retail_demo.sales --tag pii --owner data-team
 ```
 
-`request-access` files an Atlas access request (auto-refreshing an expired session
-once before giving up); annotations are written back to the unified catalog.
+`request-access` files an Atlas access request in your name, so it needs
+`seeknal auth login` first (an expired session is renewed once before giving up); annotations are written back to the unified catalog.

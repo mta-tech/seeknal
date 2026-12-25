@@ -4,13 +4,13 @@ build-backend = "hatchling.build"
 
 [project]
 name = "seeknal"
-version = "2.15.5"
+version = "2.16.0"
 description = "All-in-one platform for data and AI/ML engineering"
 authors = [
     {name = "Fitra Kacamarga"}
 ]
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.11.5"
 scripts = { seeknal = "seeknal.cli.main:main" }
 dependencies = [
     "sqlglot~=25.0.0",
@@ -25,7 +25,7 @@ dependencies = [
     "psycopg2-binary>=2.9.0",
     "cryptography>=46.0.7",
     "pyarrow>=18.1.0",
-    "pydantic>=2.0.0",
+    "pydantic>=2.12.5",
     "pyiceberg>=0.8.1",
     "python-box>=7.3.0",
     "python-decouple>=3.8",
@@ -50,8 +50,8 @@ dependencies = [
     "multidict>=6.9.1",
     "Mako>=1.4.2",
     # Core AI features shipped by default
-    "pydantic-deep>=0.3.17,<0.4.0",
-    "pydantic-ai-slim[google,openai]>=1.107.4,<2.0.0",
+    "pydantic-deep>=0.5.1,<0.6.0",
+    "pydantic-ai-slim[google,openai]>=2.80.0,<2.83",
     "ruamel.yaml>=0.18.0",
     "ddgs>=9.0",
     "starlette>=0.40.0",
@@ -84,8 +84,8 @@ spark = [
 # Seeknal Ask — NL-to-Analysis Agent (pydantic-ai based)
 # Kept as an extra for backwards-compatible `seeknal[ask]` installs.
 ask = [
-    "pydantic-deep>=0.3.17,<0.4.0",
-    "pydantic-ai-slim[google,openai]>=1.107.4,<2.0.0",
+    "pydantic-deep>=0.5.1,<0.6.0",
+    "pydantic-ai-slim[google,openai]>=2.80.0,<2.83",
     "ruamel.yaml>=0.18.0",
     "ddgs>=9.0",
     "starlette>=0.40.0",

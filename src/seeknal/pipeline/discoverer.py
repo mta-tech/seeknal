@@ -7,10 +7,25 @@ analyze dependencies via AST parsing.
 """
 
 import ast
+import hashlib
 import importlib.util
+import os
+import re
 import sys
 from pathlib import Path
 from typing import Generator
+
+
+def hash_python_source(raw: bytes) -> str:
+    """Hash what decides how a file's steps run: its code and PEP 723 header.
+
+    Comments and formatting are left out, so editing them does not rerun
+    the file's steps. Docstrings are code and count.
+    """
+    text = raw.decode("utf-8-sig", errors="replace")
+    header = re.search(r"^# /// script$.*?^# ///$", text, re.MULTILINE | re.DOTALL)
+    content = (header.group(0) if header else "") + "\n" + ast.dump(ast.parse(raw))
+    return hashlib.sha256(content.encode("utf-8")).hexdigest()
 
 
 class PythonPipelineDiscoverer:
@@ -79,6 +94,14 @@ class PythonPipelineDiscoverer:
         module = importlib.util.module_from_spec(spec)
         sys.modules[module_name] = module
 
+        # Import with the project root on sys.path, as `seeknal run` does, so a
+        # file can import a package that sits next to seeknal/.
+        root = str(self.project_path)
+        added_root = root not in sys.path
+        if added_root:
+            sys.path.insert(0, root)
+        modules_before = set(sys.modules)
+
         try:
             spec.loader.exec_module(module)
         except SyntaxError as e:
@@ -88,6 +111,19 @@ class PythonPipelineDiscoverer:
         finally:
             # Clean up module from sys.modules
             sys.modules.pop(module_name, None)
+            if added_root:
+                sys.path.remove(root)
+            # Forget the project's own modules, so the next read sees their
+            # edits. Only packages and modules at the project root count: a
+            # virtualenv inside the project holds third-party packages, and
+            # some of those cannot be imported twice in one process.
+            for name in set(sys.modules) - modules_before:
+                top = name.partition(".")[0]
+                module_file = getattr(sys.modules.get(name), "__file__", None) or ""
+                if module_file == os.path.join(root, f"{top}.py") or module_file.startswith(
+                    os.path.join(root, top) + os.sep
+                ):
+                    sys.modules.pop(name, None)
 
         # Collect registered nodes
         nodes = []
@@ -104,6 +140,15 @@ class PythonPipelineDiscoverer:
         clear_registry()
 
         return nodes
+
+    def code_hash(self, file_path: Path) -> str:
+        """Hash what decides how a file's steps run: its code and PEP 723 header.
+
+        Comments and formatting are left out, so editing them does not rerun
+        the file's steps. Docstrings are code and count.
+        """
+        raw = file_path.read_bytes()  # ast reads a BOM or coding line as Python does
+        return hash_python_source(raw)
 
     def extract_dependencies_ast(self, file_path: Path) -> dict[str, list[str]]:
         """Extract ctx.ref() dependencies using AST analysis.

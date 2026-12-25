@@ -237,8 +237,9 @@ class TestSecondOrderAggregationDraftValidation:
 class TestSecondOrderAggregationDraftHelp:
     """Test help documentation for second-order aggregation draft."""
 
-    def test_draft_help_includes_second_order_aggregation(self):
+    def test_draft_help_includes_second_order_aggregation(self, temp_project_dir, monkeypatch):
         """Test draft help includes second-order-aggregation option."""
+        monkeypatch.chdir(temp_project_dir)
         result = runner.invoke(app, ["draft", "--help"])
 
         assert result.exit_code == 0

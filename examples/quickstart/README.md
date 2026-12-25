@@ -13,7 +13,7 @@ This directory contains quickstart examples to help you get started with Seeknal
 
 Before running these examples, ensure you have:
 
-1. **Python 3.11+** installed
+1. **Python 3.11.5+** installed
 2. **Seeknal** installed:
    ```bash
    pip install seeknal

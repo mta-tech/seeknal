@@ -10,7 +10,6 @@ from pydantic_ai.models.test import TestModel
 
 from seeknal.ask.agents.agent import (
     _configure_unpriced_model_warning,
-    _hide_subagents_usage_deprecation,
 )
 
 SHIELDS_LOGGER = "pydantic_ai_shields.guardrails"
@@ -44,16 +43,21 @@ def test_reading_run_usage_as_streaming_does_gives_tokens_without_a_warning():
         assert asyncio.run(turn()) > 0
 
 
-def test_the_subagents_usage_deprecation_is_hidden():
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter("always")
-        _hide_subagents_usage_deprecation()
-        warnings.warn(
-            "`AgentRunResult.usage` is no longer a method; access it as a property",
-            UserWarning,
-        )
-        warnings.warn("an unrelated warning", UserWarning)
-    assert [str(w.message) for w in caught] == ["an unrelated warning"]
+def test_ask_disables_banner_and_version_check():
+    import importlib
+    import os
+
+    from pydantic_ai import _display
+
+    assert "PYDANTIC_AI_NO_BANNER" in os.environ
+    assert "PYDANTIC_AI_NO_VERSION_CHECK" in os.environ
+    assert not _display.banner_available(is_terminal=True)
+    try:
+        # The daily update check only exists in newer pydantic-ai releases.
+        _version_check = importlib.import_module("pydantic_ai._version_check")
+    except ImportError:
+        return
+    assert not _version_check.version_check_enabled()
 
 
 def test_an_unpriced_model_is_quiet_without_a_budget(shields_logger, caplog):

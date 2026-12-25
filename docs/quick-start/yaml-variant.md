@@ -26,7 +26,7 @@ Before starting, ensure you have:
 
 | Requirement | Version | Check |
 |-------------|---------|-------|
-| Python | 3.11+ | `python --version` |
+| Python | 3.11.5+ | `python --version` |
 | pip | Latest | `pip --version` |
 
 !!! warning "Python Version Check"
@@ -35,7 +35,7 @@ Before starting, ensure you have:
     python --version
     ```
 
-    Seeknal requires Python 3.11 or higher.
+    Seeknal requires Python 3.11.5 or higher.
 
 ---
 

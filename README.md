@@ -14,13 +14,17 @@
     </p>
 </div>
 
-Seeknal is an all-in-one platform for data and AI/ML engineering. Define pipelines in YAML or Python, run them through a safe `draft → dry-run → apply` workflow, and materialize outputs to PostgreSQL and Apache Iceberg simultaneously. Python 3.11+ required.
+Seeknal is an all-in-one platform for data and AI/ML engineering. Define pipelines in YAML or Python, run them through a safe `draft → dry-run → apply` workflow, and materialize outputs to PostgreSQL and Apache Iceberg simultaneously. Python 3.11.5+ required.
 
-**Seeknal 2.15.5** fixes the subagents of `seeknal ask chat`, which stopped with an
-error on a new install; see the [2.15.5 release notes](docs/releases/2.15.5.md).
+**Seeknal 2.16.0** runs Seeknal Ask on pydantic-deep 0.5.1 and pydantic-ai 2,
+checks step audits in `seeknal run`, runs `--nodes` and `--parallel` as documented
+and keeps feature groups in the project. It needs Python 3.11.5 or newer, and some
+changes can make an existing project behave differently; read the
+[2.16.0 release notes](docs/releases/2.16.0.md) before you upgrade.
 
-It includes the fix of 2.15.4 for `seeknal run` with DuckDB 2 ([2.15.4 release
-notes](docs/releases/2.15.4.md)), the fixes of 2.15.3 for runs where only some
+It includes the subagent fix of 2.15.5 ([2.15.5 release
+notes](docs/releases/2.15.5.md)), the fix of 2.15.4 for `seeknal run` with DuckDB 2
+([2.15.4 release notes](docs/releases/2.15.4.md)), the fixes of 2.15.3 for runs where only some
 steps changed, which could leave old data in feature groups and environments
 ([2.15.3 release notes](docs/releases/2.15.3.md)), and the security fixes of
 2.15.2, which protect your Atlas login and AI provider keys when you open a
@@ -172,11 +176,22 @@ Supports Google Gemini (default), OpenAI-compatible providers, Anthropic-compati
 | **[CLI Docs Search](docs/cli/docs.md)** | Search documentation from the terminal (`seeknal docs`) |
 | **Tutorials** | [YAML Pipelines](docs/tutorials/yaml-pipeline-tutorial.md) · [Python Pipelines](docs/tutorials/python-pipelines-tutorial.md) · [Mixed](docs/tutorials/mixed-yaml-python-pipelines.md) · [Seeknal Ask Agent](docs/tutorials/seeknal-ask-agent.md) · [Report Exposures](docs/tutorials/report-exposures.md) |
 | **Guides** | [Python Pipelines](docs/guides/python-pipelines.md) · [Testing & Audits](docs/guides/testing-and-audits.md) · [Iceberg Materialization](docs/iceberg-materialization.md) · [Training to Serving](docs/guides/training-to-serving.md) |
-| **Releases** | [2.15.5 release notes](docs/releases/2.15.5.md) · [2.15.4 release notes](docs/releases/2.15.4.md) · [2.15.3 release notes](docs/releases/2.15.3.md) · [2.15.2 release notes](docs/releases/2.15.2.md) · [2.15.1 release notes](docs/releases/2.15.1.md) · [2.15.0 release notes](docs/releases/2.15.0.md) · [2.14.0 release notes](docs/releases/2.14.0.md) · [2.13.0 release notes](docs/releases/2.13.0.md) · [Upgrade guidance](docs/cli/upgrade.md) · [Conditional Iceberg upsert](docs/cli/iceberg-upsert.md) |
+| **Releases** | [2.16.0 release notes](docs/releases/2.16.0.md) · [2.15.5 release notes](docs/releases/2.15.5.md) · [2.15.4 release notes](docs/releases/2.15.4.md) · [2.15.3 release notes](docs/releases/2.15.3.md) · [2.15.2 release notes](docs/releases/2.15.2.md) · [2.15.1 release notes](docs/releases/2.15.1.md) · [2.15.0 release notes](docs/releases/2.15.0.md) · [2.14.0 release notes](docs/releases/2.14.0.md) · [2.13.0 release notes](docs/releases/2.13.0.md) · [Upgrade guidance](docs/cli/upgrade.md) · [Conditional Iceberg upsert](docs/cli/iceberg-upsert.md) |
 | **Servers** | [Gateway Server](docs/cli/gateway.md) · [Report Server](docs/cli/report-server.md) |
 | **Concepts** | [Point-in-Time Joins](docs/concepts/point-in-time-joins.md) · [Virtual Environments](docs/concepts/virtual-environments.md) · [Exposures](docs/concepts/exposures.md) · [Glossary](docs/concepts/glossary.md) |
 
 ## Changelog
+
+### 2.16.0 (December 2026)
+
+- Seeknal Ask runs on pydantic-deep 0.5.1 and pydantic-ai 2. Seeknal now needs
+  Python 3.11.5 or newer. Chats saved with 2.15 resume.
+- `seeknal run` checks step audits, `--nodes` runs only the named nodes (add
+  `--with-downstream` for the ones after them), `--parallel` no longer hangs, and
+  feature groups are stored in the project's `target/offline_store/`.
+- Python steps take `run_timeout=`; Atlas rules in `seeknal run` refuse only Atlas
+  tables; experimental remote runs behind `SEEKNAL_EXPERIMENTAL_REMOTE_RUN=1`. See
+  the [2.16.0 release notes](docs/releases/2.16.0.md).
 
 ### 2.15.5 (December 2026)
 

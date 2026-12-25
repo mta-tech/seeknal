@@ -7,12 +7,16 @@ parallelism for DuckDB operations.
 
 Design:
 - Topological layer grouping: nodes in the same layer have no dependencies on each other
-- Per-thread DuckDB connections: each worker gets its own in-memory DuckDB
+- Per-node DuckDB databases: each node gets its own in-memory DuckDB and reads
+  its inputs from their stored results
 - Batch state updates: state file written once per layer (no concurrent writes)
 - Error handling: failed nodes cause downstream to be skipped
 """
 
+import copy
 import os
+import shutil
+import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -21,7 +25,9 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Set
 
 from seeknal.ui.output import echo_success as _echo_success, echo_error as _echo_error, echo_info as _echo_info, echo_warning as _echo_warning
-from seeknal.workflow.runner import DAGRunner, ExecutionStatus, NodeResult
+from seeknal.workflow.runner import (
+    DAGRunner, ExecutionStatus, NodeResult, flush_governed_lineage, is_governed_stop,
+)
 from seeknal.workflow.state import (
     NodeStatus, update_node_state, save_state, find_downstream_nodes,
 )
@@ -70,6 +76,16 @@ class ParallelDAGRunner:
         Returns:
             ParallelExecutionSummary with results
         """
+        try:
+            return self._run_internal(nodes_to_run, dry_run=dry_run)
+        finally:
+            self._flush_lineage()
+
+    def _flush_lineage(self) -> None:
+        """Flush buffered lineage events and log statistics at end of governed run."""
+        flush_governed_lineage()
+
+    def _run_internal(self, nodes_to_run: Set[str], dry_run: bool = False) -> ParallelExecutionSummary:
         start_time = time.time()
         layers = self.runner._get_topological_layers()
 
@@ -153,6 +169,10 @@ class ParallelDAGRunner:
                     downstream = find_downstream_nodes(downstream_adj, {r.node_id})
                     self._failed_nodes.update(downstream)
 
+                if any(is_governed_stop(r) for r in layer_failures):
+                    _echo_error("Stopping execution due to revoked or unauthorized node start")
+                    break
+
                 if not self.continue_on_error:
                     _echo_error(
                         f"Stopping: {len(layer_failures)} node(s) failed in layer {layer_idx + 1}"
@@ -174,7 +194,7 @@ class ParallelDAGRunner:
 
         with ThreadPoolExecutor(max_workers=effective_workers) as pool:
             future_to_node = {
-                pool.submit(self._execute_single, nid): nid
+                pool.submit(self._execute_single, nid, effective_workers): nid
                 for nid in node_ids
             }
             for future in as_completed(future_to_node):
@@ -199,9 +219,33 @@ class ParallelDAGRunner:
 
         return results
 
-    def _execute_single(self, node_id: str) -> NodeResult:
-        """Execute a single node in its own thread."""
-        return self.runner._execute_node(node_id)
+    def _execute_single(self, node_id: str, workers: int = 1) -> NodeResult:
+        """Execute a single node in its own thread.
+
+        Nodes of a layer run at the same time, so each gets its own copy of
+        the execution context: its own in-memory DuckDB database and its own
+        config, which ``_execute_node`` changes per node. One connection used
+        from several threads hangs or crashes, and cursors of one database
+        still share views, attached databases and schemas under fixed names.
+        A node reads its inputs from their stored results instead.
+        """
+        ctx = self.runner.exec_context
+        if ctx is None:
+            return self.runner._execute_node(node_id)
+        tmp_root = Path(ctx.target_path) / ".duckdb_tmp"
+        tmp_root.mkdir(parents=True, exist_ok=True)
+        temp_dir = tempfile.mkdtemp(dir=tmp_root)
+        conn = _connect_node_database(temp_dir, workers)
+        node_ctx = copy.copy(ctx)
+        node_ctx.duckdb_connection = conn
+        node_ctx.config = dict(ctx.config)
+        worker = copy.copy(self.runner)
+        worker.exec_context = node_ctx
+        try:
+            return worker._execute_node(node_id)
+        finally:
+            conn.close()
+            shutil.rmtree(temp_dir, ignore_errors=True)
 
     def _batch_update_state(self, results: List[NodeResult]) -> None:
         """Update state file once per layer (no concurrent writes)."""
@@ -227,6 +271,37 @@ class ParallelDAGRunner:
                     self.runner.run_state.nodes[result.node_id].fingerprint = (
                         self.runner._current_fingerprints[result.node_id]
                     )
+
+
+def _connect_node_database(temp_dir: str, workers: int) -> Any:
+    """Open the in-memory DuckDB database of one node run in parallel."""
+    import duckdb
+
+    from seeknal.utils.duckdb_compat import avoid_stale_file_reads
+
+    conn = duckdb.connect(":memory:", config=_node_database_config(temp_dir, workers))
+    avoid_stale_file_reads(conn)
+    return conn
+
+
+def _node_database_config(temp_dir: str, workers: int) -> Dict[str, Any]:
+    """DuckDB settings for one of ``workers`` node databases running at once.
+
+    Each database gets its own spill folder (DuckDB crashes when two databases
+    spill to the same one) and a share of the threads and memory, which DuckDB
+    would otherwise give in full to every database.
+    """
+    config: Dict[str, Any] = {
+        "temp_directory": temp_dir,
+        "threads": max(1, (os.cpu_count() or 1) // workers),
+    }
+    try:
+        ram = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+    except (AttributeError, ValueError, OSError):
+        return config  # e.g. Windows: keep DuckDB's own memory limit
+    # DuckDB's default is 80% of RAM for one database.
+    config["memory_limit"] = f"{max(256, ram * 8 // 10 // workers // 2**20)}MiB"
+    return config
 
 
 def print_parallel_summary(summary: ParallelExecutionSummary) -> None:

@@ -13,7 +13,7 @@ import re
 from pathlib import Path
 from urllib.parse import urlparse
 
-from seeknal.ask.agents.tools._security import is_ontology_path
+from seeknal.ask.agents.tools._security import is_restricted_project_path
 
 _SUPPORTED_SUFFIXES = {".md", ".yml", ".yaml", ".txt"}
 _MAX_CONTENT_BYTES = 100 * 1024  # 100 KB per file
@@ -108,8 +108,8 @@ def write_project_file(path: str, content: str) -> str:
         return f"Error: cannot create context/ directory: {exc}"
 
     target = (context_root / normalised).resolve()
-    if is_ontology_path(target, project_root):
-        return "Error: ontology documents are read-only Ask context."
+    if is_restricted_project_path(target, project_root):
+        return "Error: restricted project path."
     # Defense in depth: confirm the resolved path is still under context/.
     try:
         target.relative_to(context_root.resolve())

@@ -7,7 +7,7 @@
 ## Prerequisites
 
 - Seeknal installed with the new workflow commands
-- Python 3.11+
+- Python 3.11.5+
 - Dataset location: `~/project/self/dbt_get_started/data_seeds/`
 
 ---

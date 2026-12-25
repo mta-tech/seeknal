@@ -77,7 +77,7 @@ An e-commerce ETL pipeline with:
 Before starting, ensure you have:
 
 - Seeknal installed: `pip install seeknal`
-- Python 3.11 or higher
+- Python 3.11.5 or higher
 - Basic understanding of YAML pipelines (see [YAML Pipeline Tutorial](yaml-pipeline-tutorial.md))
 
 Verify installation:

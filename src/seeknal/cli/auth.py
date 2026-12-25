@@ -31,13 +31,14 @@ import urllib.parse
 import webbrowser
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, List, Optional
 
 import httpx
 import typer
 
 from seeknal.integrations.atlas_config import (
     atlas_config,
+    catalog_address,
     config_path,
     derive_config,
     save_atlas_config,
@@ -352,9 +353,11 @@ def login(
     """
 
     if host or api_url:
+        current = atlas_config()
         cfg = replace(
             derive_config(host=host or "", api_url=api_url or ""),
-            governance=atlas_config().governance,
+            governance=current.governance,
+            own_iceberg_catalogs=current.own_iceberg_catalogs,
         )
         path = save_atlas_config(cfg)
         echo_info(
@@ -500,6 +503,19 @@ def config_set(
         "--governance/--no-governance",
         help="Opt in/out of runtime Atlas governance enforcement (default: keep current, off).",
     ),
+    own_iceberg_catalog: Optional[List[str]] = typer.Option(
+        None,
+        "--own-iceberg-catalog",
+        help="An Iceberg catalog you run yourself (URL or host[:port]); repeat for more. "
+        "With Atlas rules on, every other Iceberg catalog counts as Atlas. "
+        "Replaces the saved list; default: keep it. Without --host/--api-url only the "
+        "list changes.",
+    ),
+    clear_own_iceberg_catalogs: bool = typer.Option(
+        False,
+        "--clear-own-iceberg-catalogs",
+        help="Remove the saved own Iceberg catalogs (works without --host/--api-url).",
+    ),
 ) -> None:
     """Persist the Atlas connection so commands don't need env vars.
 
@@ -509,7 +525,30 @@ def config_set(
     unless ``--governance`` is given (or ``ATLAS_GOVERNANCE=enforce`` is set).
     """
 
+    current = atlas_config()
+    if own_iceberg_catalog and clear_own_iceberg_catalogs:
+        echo_error("Give --own-iceberg-catalog or --clear-own-iceberg-catalogs, not both.")
+        raise typer.Exit(1)
+    own = current.own_iceberg_catalogs
+    if clear_own_iceberg_catalogs:
+        own = ()
+    elif own_iceberg_catalog:
+        own = tuple(c.strip() for c in own_iceberg_catalog if c.strip())
+        if not own:
+            echo_error("--own-iceberg-catalog needs an address; use --clear-own-iceberg-catalogs to empty the list.")
+            raise typer.Exit(1)
+        for entry in own:
+            if not catalog_address(entry, scheme_port=False)[0]:
+                echo_error(f"'{entry}' is not a catalog address: give a URL or host[:port].")
+                raise typer.Exit(1)
     if not host and not api_url:
+        others = governance is not None or portal_url or keycloak_issuer or client_id
+        if (own_iceberg_catalog or clear_own_iceberg_catalogs) and not others and realm == "atlas":
+            # Only the list changes; the saved connection stays as it is.
+            path = save_atlas_config(replace(current, own_iceberg_catalogs=own))
+            echo_success(f"Wrote Atlas config to {path}")
+            typer.echo(f"  own_iceberg_catalogs: {', '.join(own) or '(none)'}")
+            return
         echo_error("Provide --host (derives all URLs) or --api-url.")
         raise typer.Exit(1)
     cfg = derive_config(
@@ -521,7 +560,9 @@ def config_set(
         oidc_client_id=client_id or "",
     )
     cfg = replace(
-        cfg, governance=atlas_config().governance if governance is None else governance
+        cfg,
+        governance=current.governance if governance is None else governance,
+        own_iceberg_catalogs=own,
     )
     path = save_atlas_config(cfg)
     echo_success(f"Wrote Atlas config to {path}")
@@ -530,6 +571,7 @@ def config_set(
     typer.echo(f"  keycloak_issuer: {cfg.keycloak_issuer}")
     typer.echo(f"  oidc_client_id : {cfg.oidc_client_id}")
     typer.echo(f"  governance     : {'enforce' if cfg.governance else 'off'}")
+    typer.echo(f"  own_iceberg_catalogs: {', '.join(cfg.own_iceberg_catalogs) or '(none)'}")
     echo_info("Run `seeknal auth login` to sign in.")
 
 
@@ -560,3 +602,11 @@ def config_show() -> None:
         gov_value = "enforce" if cfg.governance else "off"
         gov_source = "config" if cfg.governance else "default"
     typer.echo(f"  {'governance':16}: {gov_value}  [{gov_source}]")
+    env_own = os.getenv("SEEKNAL_OWN_ICEBERG_CATALOGS", "").strip()
+    if env_own:
+        own_value, own_source = env_own, "env"
+    elif cfg.own_iceberg_catalogs:
+        own_value, own_source = ", ".join(cfg.own_iceberg_catalogs), "config"
+    else:
+        own_value, own_source = "(none)", "default"
+    typer.echo(f"  own_iceberg_catalogs: {own_value}  [{own_source}]")

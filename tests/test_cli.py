@@ -374,7 +374,7 @@ class TestHelpCommand:
         """List command help should display resource types."""
         result = runner.invoke(app, ["list", "--help"])
         assert result.exit_code == 0
-        assert "RESOURCE_TYPE" in result.stdout
+        assert "resource_type" in result.stdout.lower()
 
 class TestValidateFeaturesCommand:
     """Tests for the validate-features command."""
@@ -385,7 +385,7 @@ class TestValidateFeaturesCommand:
         assert result.exit_code == 0
         _assert_help_option(result.stdout, "--mode")
         _assert_help_option(result.stdout, "--verbose")
-        assert "FEATURE_GROUP" in result.stdout
+        assert "feature_group" in result.stdout.lower()
 
     def test_validate_features_requires_feature_group(self):
         """validate-features command should require feature group argument."""

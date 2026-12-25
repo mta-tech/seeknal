@@ -724,6 +724,8 @@ def dry_run_python(file_path: Path, file_path_str: str, limit: int, timeout: int
 
             # Import PipelineContext
             sys.path.insert(0, str(PathLib(__file__).parent.parent.parent))
+            # As in `seeknal run`, the file may import packages from the project root
+            sys.path.insert(0, str(project_path))
             from seeknal.pipeline.context import PipelineContext
 
             # Create execution context

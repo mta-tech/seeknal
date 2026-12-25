@@ -26,7 +26,7 @@ from seeknal.workflow.state import (  # ty: ignore[unresolved-import]
     RunState, NodeStatus, NodeFingerprint,
     load_state, save_state, update_node_state,
     compute_node_fingerprint, compute_dag_fingerprints,
-    calculate_node_hash, find_downstream_nodes,
+    calculate_node_hash, find_downstream_nodes, include_missing_upstream,
 )
 
 # TYPE_CHECKING import to avoid circular deps at runtime
@@ -93,6 +93,31 @@ class ExecutionSummary:
         }
 
 
+
+def is_governed_stop(result: Any) -> bool:
+    """True when a governed run refused to start a step (revoked or not authorized)."""
+    metadata = getattr(result, "metadata", None)
+    return isinstance(metadata, dict) and metadata.get("governed_stop") is True
+
+
+def flush_governed_lineage() -> None:
+    """Flush buffered lineage events and log statistics at end of governed run."""
+    from seeknal.runtime.catalog_io import get_catalog_io
+
+    catalog_io = get_catalog_io()
+    if catalog_io is not None:
+        try:
+            catalog_io.lineage_emitter.flush()
+            stats = catalog_io.lineage_emitter.stats()
+            logger.info("Lineage delivery stats: %s", stats)
+            buffered = stats.get("buffered", 0) if isinstance(stats, dict) else 0
+            if buffered > 0:
+                logger.warning("Lineage events remain buffered after flush: %d", buffered)
+                _echo_warning(f"Lineage events remain buffered after flush: {buffered}")
+        except Exception as exc:
+            logger.warning("Failed to flush lineage emitter: %s", exc)
+
+
 class DAGRunner:
     """
     Main orchestrator for DAG execution.
@@ -137,6 +162,17 @@ class DAGRunner:
             self.diff = ManifestDiff.compare(old_manifest, manifest)
         else:
             self.diff = None
+
+        # Governed runtime initialization
+        from seeknal.runtime.catalog_io import get_catalog_io
+
+        catalog_io = get_catalog_io(
+            project_path=getattr(self.exec_context, "workspace_path", None) or Path.cwd()
+        )
+        if catalog_io is not None and not getattr(catalog_io, "project", None):
+            # SEEKNAL_PROJECT_NAME / ATLAS_PROJECT from the environment comes first
+            if hasattr(self, "manifest") and self.manifest and getattr(self.manifest, "project", None):
+                catalog_io.project = self.manifest.project
 
     def _get_topological_order(self) -> List[str]:
         """
@@ -224,6 +260,7 @@ class DAGRunner:
         nodes: Optional[List[str]] = None,
         tags: Optional[List[str]] = None,
         exclude_tags: Optional[List[str]] = None,
+        with_downstream: bool = False,
     ) -> tuple[Set[str], Dict[str, str]]:
         """
         Determine which nodes need to run.
@@ -231,9 +268,10 @@ class DAGRunner:
         Args:
             full: Run all nodes regardless of state
             node_types: Filter by node types
-            nodes: Run specific nodes only
+            nodes: Run specific nodes only, plus upstream nodes with no stored result yet
             tags: Run only nodes with these tags (plus upstream deps)
             exclude_tags: Skip nodes with these tags
+            with_downstream: With ``nodes``, also run everything downstream of them
 
         Returns:
             Tuple of (set of node IDs to execute, dict of node_id -> skip reason)
@@ -275,18 +313,8 @@ class DAGRunner:
                 skip_reasons[nid] = f"tag match ({', '.join(tags)})"
             for nid in with_upstream - tag_matched:
                 skip_reasons[nid] = "upstream of tag-matched node"
-            # Also add explicitly named nodes + downstream
-            for node_name in nodes:
-                for node_id, node in self.manifest.nodes.items():
-                    if node.name == node_name or node_id == node_name:
-                        with_upstream.add(node_id)
-                        skip_reasons[node_id] = "explicitly selected"
-                        downstream = self._get_all_downstream(node_id)
-                        with_upstream.update(downstream)
-                        for d in downstream:
-                            skip_reasons[d] = f"downstream of {node_name}"
-                        break
-            to_run = with_upstream
+            # Also add the explicitly named nodes
+            to_run = with_upstream | self._select_named(nodes, with_downstream, skip_reasons)
         elif tags:
             # Run tag-matched nodes + all transitive upstream deps
             tag_set = set(tags)
@@ -303,17 +331,7 @@ class DAGRunner:
             for nid in to_run - tag_matched:
                 skip_reasons[nid] = "upstream of tag-matched node"
         elif nodes:
-            # Run specific nodes
-            for node_name in nodes:
-                for node_id, node in self.manifest.nodes.items():
-                    if node.name == node_name or node_id == node_name:
-                        to_run.add(node_id)
-                        skip_reasons[node_id] = "explicitly selected"
-                        downstream = self._get_all_downstream(node_id)
-                        to_run.update(downstream)
-                        for d in downstream:
-                            skip_reasons[d] = f"downstream of {node_name}"
-                        break
+            to_run = self._select_named(nodes, with_downstream, skip_reasons)
         elif self.diff:
             # Run changed nodes and downstream
             rebuild_map = self.diff.get_nodes_to_rebuild(self.manifest)
@@ -323,8 +341,9 @@ class DAGRunner:
             to_run, skip_reasons = self._fingerprint_based_detection()
 
         # Always include RULE nodes — data quality checks should run every time
-        # (unless filtering by tags, where only tagged rules should run)
-        if not tags:
+        # (unless filtering by tags, where only tagged rules should run, or by
+        # nodes, where the rules on the nodes of the run are added above)
+        if not tags and not nodes:
             for node_id, node in self.manifest.nodes.items():
                 if node.node_type == NodeType.RULE and node_id not in to_run:
                     to_run.add(node_id)
@@ -348,6 +367,46 @@ class DAGRunner:
             }
 
         return to_run, skip_reasons
+
+    def _select_named(
+        self, nodes: List[str], with_downstream: bool, skip_reasons: Dict[str, str]
+    ) -> Set[str]:
+        """The named nodes, their downstream if asked, and the upstream nodes
+        that have no stored result yet."""
+        from seeknal.workflow.executors.base import has_stored_result
+
+        def built(nid: str) -> bool:
+            node = self.manifest.nodes.get(nid)
+            return node is None or has_stored_result(
+                self.target_path, node.node_type.value, node.name
+            )
+
+        selected: Set[str] = set()
+        for node_name in nodes:
+            for node_id, node in self.manifest.nodes.items():
+                if node.name == node_name or node_id == node_name:
+                    selected.add(node_id)
+                    skip_reasons[node_id] = "explicitly selected"
+                    if with_downstream:
+                        for d in self._get_all_downstream(node_id):
+                            selected.add(d)
+                            skip_reasons[d] = f"downstream of {node_name}"
+                    break
+        upstream_map = {nid: self.manifest.get_upstream_nodes(nid) for nid in self.manifest.nodes}
+        with_missing = include_missing_upstream(selected, upstream_map, built)
+        for nid in with_missing - selected:
+            skip_reasons.setdefault(nid, "upstream with no stored result yet")
+        # The data-quality rules that check a node of this run, when all their inputs are there
+        for nid, node in self.manifest.nodes.items():
+            inputs = upstream_map.get(nid, set())
+            if (
+                node.node_type == NodeType.RULE
+                and inputs & with_missing
+                and all(i in with_missing or built(i) for i in inputs)
+            ):
+                with_missing.add(nid)
+                skip_reasons.setdefault(nid, "checks a node of this run")
+        return with_missing
 
     def _fingerprint_based_detection(self) -> tuple[Set[str], Dict[str, str]]:
         """Use fingerprint comparison to detect changed nodes."""
@@ -745,6 +804,7 @@ class DAGRunner:
         exclude_tags: Optional[List[str]] = None,
         continue_on_error: bool = False,
         retry: int = 0,
+        with_downstream: bool = False,
     ) -> ExecutionSummary:
         """
         Execute the DAG.
@@ -753,15 +813,94 @@ class DAGRunner:
             full: Run all nodes regardless of state
             dry_run: Show plan without executing
             node_types: Filter by node types
-            nodes: Run specific nodes only
+            nodes: Run specific nodes only, plus upstream nodes with no stored result yet
             tags: Run only nodes with these tags (plus upstream deps)
             exclude_tags: Skip nodes with these tags
             continue_on_error: Continue execution after failures
             retry: Number of retries for failed nodes
+            with_downstream: With ``nodes``, also run everything downstream of them
 
         Returns:
             ExecutionSummary with results
         """
+        try:
+            return self._run_internal(
+                full=full,
+                dry_run=dry_run,
+                node_types=node_types,
+                nodes=nodes,
+                tags=tags,
+                exclude_tags=exclude_tags,
+                continue_on_error=continue_on_error,
+                retry=retry,
+                with_downstream=with_downstream,
+            )
+        finally:
+            self._flush_lineage()
+
+    def _flush_lineage(self) -> None:
+        """Flush buffered lineage events and log statistics at end of governed run."""
+        flush_governed_lineage()
+
+    def _record_node_success(self, node_id: str, result: NodeResult) -> None:
+        """Persist successful node state, fingerprint, and source watermarks."""
+        meta = result.metadata if isinstance(result.metadata, dict) else None
+        update_node_state(
+            self.run_state,
+            node_id,
+            status=NodeStatus.SUCCESS.value,
+            duration_ms=int(result.duration * 1000),
+            row_count=result.row_count,
+            metadata=meta,
+        )
+        node_state = self.run_state.nodes.get(node_id)
+        if node_state is not None and meta is not None:
+            # Replace metadata so stale error fields from an earlier retry do not persist
+            node_state.metadata = dict(meta)
+
+        # Store fingerprint if computed
+        if hasattr(self, '_current_fingerprints') and node_id in self._current_fingerprints:
+            self.run_state.nodes[node_id].fingerprint = self._current_fingerprints[node_id]
+
+        # Store Iceberg metadata for source nodes
+        node = self.manifest.get_node(node_id)
+        if (
+            node
+            and node.node_type == NodeType.SOURCE
+            and node.config.get("source") == "iceberg"
+        ):
+            iceberg_meta = meta or {}
+            if node_state:
+                if iceberg_meta.get("iceberg_snapshot_id"):
+                    node_state.iceberg_snapshot_id = iceberg_meta["iceberg_snapshot_id"]
+                if iceberg_meta.get("iceberg_snapshot_timestamp"):
+                    node_state.iceberg_snapshot_timestamp = iceberg_meta["iceberg_snapshot_timestamp"]
+                if iceberg_meta.get("iceberg_table_ref"):
+                    node_state.iceberg_table_ref = iceberg_meta["iceberg_table_ref"]
+                if iceberg_meta.get("last_watermark"):
+                    node_state.last_watermark = iceberg_meta["last_watermark"]
+
+        # Persist PostgreSQL watermark metadata to node state
+        pg_meta = meta or {}
+        if any(k.startswith("pg_") for k in pg_meta):
+            if node_state:
+                if pg_meta.get("pg_last_watermark"):
+                    node_state.pg_last_watermark = pg_meta["pg_last_watermark"]
+                if pg_meta.get("pg_time_column"):
+                    node_state.pg_time_column = pg_meta["pg_time_column"]
+
+    def _run_internal(
+        self,
+        full: bool = False,
+        dry_run: bool = False,
+        node_types: Optional[List[str]] = None,
+        nodes: Optional[List[str]] = None,
+        tags: Optional[List[str]] = None,
+        exclude_tags: Optional[List[str]] = None,
+        continue_on_error: bool = False,
+        retry: int = 0,
+        with_downstream: bool = False,
+    ) -> ExecutionSummary:
         start_time = time.time()
         self._full_refresh = full
 
@@ -772,6 +911,7 @@ class DAGRunner:
             nodes=nodes,
             tags=tags,
             exclude_tags=exclude_tags,
+            with_downstream=with_downstream,
         )
 
         if not to_run and not full:
@@ -826,47 +966,8 @@ class DAGRunner:
                 _echo_success(f"{node.name} completed in {result.duration:.2f}s")
                 summary.successful_nodes += 1
 
-                # Update state on success
                 if not dry_run:
-                    update_node_state(
-                        self.run_state,
-                        node_id,
-                        status=NodeStatus.SUCCESS.value,
-                        duration_ms=int(result.duration * 1000),
-                        row_count=result.row_count,
-                    )
-                    # Store fingerprint if computed
-                    if hasattr(self, '_current_fingerprints') and node_id in self._current_fingerprints:
-                        self.run_state.nodes[node_id].fingerprint = self._current_fingerprints[node_id]
-
-                    # Store Iceberg metadata for source nodes
-                    node = self.manifest.get_node(node_id)
-                    if (
-                        node
-                        and node.node_type == NodeType.SOURCE
-                        and node.config.get("source") == "iceberg"
-                    ):
-                        iceberg_meta = result.metadata or {}
-                        node_state = self.run_state.nodes.get(node_id)
-                        if node_state:
-                            if iceberg_meta.get("iceberg_snapshot_id"):
-                                node_state.iceberg_snapshot_id = iceberg_meta["iceberg_snapshot_id"]
-                            if iceberg_meta.get("iceberg_snapshot_timestamp"):
-                                node_state.iceberg_snapshot_timestamp = iceberg_meta["iceberg_snapshot_timestamp"]
-                            if iceberg_meta.get("iceberg_table_ref"):
-                                node_state.iceberg_table_ref = iceberg_meta["iceberg_table_ref"]
-                            if iceberg_meta.get("last_watermark"):
-                                node_state.last_watermark = iceberg_meta["last_watermark"]
-
-                    # Persist PostgreSQL watermark metadata to node state
-                    pg_meta = result.metadata or {}
-                    if any(k.startswith("pg_") for k in pg_meta):
-                        pg_node_state = self.run_state.nodes.get(node_id)
-                        if pg_node_state:
-                            if pg_meta.get("pg_last_watermark"):
-                                pg_node_state.pg_last_watermark = pg_meta["pg_last_watermark"]
-                            if pg_meta.get("pg_time_column"):
-                                pg_node_state.pg_time_column = pg_meta["pg_time_column"]
+                    self._record_node_success(node_id, result)
 
             elif result.status == ExecutionStatus.FAILED:
                 _echo_error(f"{node.name} failed: {result.error_message}")
@@ -878,8 +979,8 @@ class DAGRunner:
                         metadata={**result.metadata, "error": result.error_message},
                     )
 
-                if not continue_on_error:
-                    _echo_error("Stopping execution due to failure")
+                if is_governed_stop(result):
+                    _echo_error("Stopping execution due to revoked or unauthorized node start")
                     summary.results.append(result)
                     break
 
@@ -893,6 +994,13 @@ class DAGRunner:
                             break
                         _echo_warning(f"Retry {attempt}/{retry} for {node.name}")
                         result = self._execute_node(node_id, dry_run=dry_run)
+                        if result.status == ExecutionStatus.SUCCESS:
+                            if not dry_run:
+                                self._record_node_success(node_id, result)
+                            _echo_success(f"{node.name} succeeded on retry {attempt}")
+                            summary.failed_nodes -= 1
+                            summary.successful_nodes += 1
+                            break
                         if not dry_run:
                             update_node_state(
                                 self.run_state, node_id, status=result.status.value,
@@ -900,13 +1008,20 @@ class DAGRunner:
                                 row_count=result.row_count,
                                 metadata={**result.metadata, "error": result.error_message},
                             )
-                        if result.status == ExecutionStatus.SUCCESS:
-                            _echo_success(f"{node.name} succeeded on retry {attempt}")
-                            summary.failed_nodes -= 1
-                            summary.successful_nodes += 1
+                        if is_governed_stop(result):
                             break
                     else:
                         _echo_error(f"{node.name} failed after {retry} retries")
+
+                if is_governed_stop(result):
+                    _echo_error("Stopping execution due to revoked or unauthorized node start")
+                    summary.results.append(result)
+                    break
+
+                if result.status == ExecutionStatus.FAILED and not continue_on_error:
+                    _echo_error("Stopping execution due to failure")
+                    summary.results.append(result)
+                    break
 
             summary.results.append(result)
 
@@ -1088,15 +1203,17 @@ class DAGRunner:
         nodes: Optional[List[str]] = None,
         tags: Optional[List[str]] = None,
         exclude_tags: Optional[List[str]] = None,
+        with_downstream: bool = False,
     ) -> None:
         """Print execution plan without running.
 
         Args:
             full: Show all nodes
             node_types: Filter by node types
-            nodes: Show specific nodes only
+            nodes: Show specific nodes only, plus upstream nodes with no stored result yet
             tags: Run only nodes with these tags (plus upstream deps)
             exclude_tags: Exclude nodes with these tags
+            with_downstream: With ``nodes``, also show everything downstream of them
         """
         to_run, skip_reasons = self._get_nodes_to_run(
             full=full,
@@ -1104,6 +1221,7 @@ class DAGRunner:
             nodes=nodes,
             tags=tags,
             exclude_tags=exclude_tags,
+            with_downstream=with_downstream,
         )
 
         execution_order = self._get_topological_order()

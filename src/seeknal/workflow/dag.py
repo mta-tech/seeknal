@@ -198,6 +198,7 @@ class DAGBuilder:
     cli_overrides: dict[str, Any] | None = None,
     run_id: str | None = None,
     profile_path: Optional[Path] = None,
+    python_discoverer: Any | None = None,
 ) -> None:
         """
         Initialize the DAG builder.
@@ -224,6 +225,8 @@ class DAGBuilder:
         )
 
         self.seeknal_dir = self.project_path / "seeknal"
+        self._python_discoverer = python_discoverer
+        self.python_bindings: dict[str, dict[str, str]] = {}
 
         # Node storage: qualified_name -> DAGNode
         self.nodes: dict[str, DAGNode] = {}
@@ -237,6 +240,8 @@ class DAGBuilder:
 
         # Errors collected during parsing
         self._parse_errors: list[str] = []
+        # Python files that could not be read; build() stops on these
+        self._python_file_errors: list[str] = []
 
         # Profile config (for default materialization settings)
         self.profile: dict[str, Any] = {}
@@ -537,6 +542,18 @@ class DAGBuilder:
         for py_file in python_files:
             self._parse_python_file(py_file)
 
+        # A file that cannot be read has no steps, so carrying on would
+        # silently drop them from the run.
+        if self._python_file_errors:
+            problems = self._python_file_errors + self._parse_errors
+            details = "\n".join(f"  - {problem}" for problem in problems)
+            raise ValueError(
+                f"Could not read {len(self._python_file_errors)} Python file(s):\n{details}\n"
+                "Seeknal imports each Python file to find its steps. Fix the file, or "
+                "import a package that only the step's script dependencies provide "
+                "inside the step's function."
+            )
+
         # Extract dependencies and build edges
         for node in self.nodes.values():
             self._extract_dependencies(node)
@@ -685,7 +702,7 @@ class DAGBuilder:
         """
         from seeknal.pipeline.discoverer import PythonPipelineDiscoverer  # ty: ignore[unresolved-import]
 
-        discoverer = PythonPipelineDiscoverer(self.project_path)
+        discoverer = self._python_discoverer or PythonPipelineDiscoverer(self.project_path)
 
         try:
             # Parse the file to extract decorated nodes
@@ -693,10 +710,12 @@ class DAGBuilder:
 
             # Extract dependencies via AST
             deps_map = discoverer.extract_dependencies_ast(file_path)
+            code_hash = discoverer.code_hash(file_path)
 
             for node_meta in nodes:
                 kind_str = node_meta["kind"]
                 name = node_meta["name"]
+                dependency_name = node_meta.get("_remote_function_name", name)
 
                 # Map kind string to NodeType enum
                 if kind_str not in self.KIND_MAP:
@@ -726,6 +745,10 @@ class DAGBuilder:
                     "description": node_meta.get("description"),
                     "tags": node_meta.get("tags", []),
                 }
+                # The file's code decides what the step computes, so an edit to
+                # it reruns the step. A Python source's function does not run.
+                if kind_str != "source":
+                    yaml_data["code_hash"] = code_hash
 
                 # Add kind-specific fields
                 if kind_str == "source":
@@ -745,16 +768,16 @@ class DAGBuilder:
                     if "inputs" in node_meta:
                         yaml_data["inputs"] = node_meta["inputs"]
                     # Also include AST-extracted dependencies
-                    if name in deps_map:
+                    if dependency_name in deps_map:
                         # Merge inputs from decorator and AST
                         existing_inputs = yaml_data.get("inputs", [])
-                        ast_deps = [{"ref": d} for d in deps_map[name]]
+                        ast_deps = [{"ref": d} for d in deps_map[dependency_name]]
                         # Combine, avoiding duplicates
                         all_refs = {inp["ref"]: inp for inp in existing_inputs + ast_deps}
                         yaml_data["inputs"] = list(all_refs.values())
-                    elif name in deps_map:
+                    elif dependency_name in deps_map:
                         # Only AST dependencies found
-                        yaml_data["inputs"] = [{"ref": d} for d in deps_map[name]]
+                        yaml_data["inputs"] = [{"ref": d} for d in deps_map[dependency_name]]
 
                 elif kind_str == "second_order_aggregation":
                     # Copy SOA-specific fields from decorator metadata
@@ -763,9 +786,9 @@ class DAGBuilder:
                     yaml_data["application_date_col"] = node_meta.get("application_date_col")
                     yaml_data["features"] = node_meta.get("features", {})
                     # Synthesize source and inputs from ctx.ref() AST deps
-                    if name in deps_map and deps_map[name]:
-                        yaml_data["source"] = deps_map[name][0]
-                        yaml_data["inputs"] = [{"ref": d} for d in deps_map[name]]
+                    if dependency_name in deps_map and deps_map[dependency_name]:
+                        yaml_data["source"] = deps_map[dependency_name][0]
+                        yaml_data["inputs"] = [{"ref": d} for d in deps_map[dependency_name]]
 
                 if kind_str == "feature_group":
                     entity_raw = node_meta.get("entity")
@@ -779,6 +802,10 @@ class DAGBuilder:
                     else:
                         yaml_data["entity"] = entity_raw
                     yaml_data["features"] = node_meta.get("features", {})
+
+                # Seconds a Python step may run (PythonExecutor)
+                if node_meta.get("run_timeout") is not None:
+                    yaml_data["run_timeout"] = node_meta["run_timeout"]
 
                 # Decorator keyword params (e.g. run_day="{{ today }}") reach
                 # ctx.params; a CLI override replaces a declared key.
@@ -832,13 +859,22 @@ class DAGBuilder:
                 )
 
                 self.nodes[qualified_name] = node
+                if self._python_discoverer is not None:
+                    self.python_bindings[qualified_name] = {
+                        "node_id": qualified_name,
+                        "kind": kind_str,
+                        "script": file_path.relative_to(self.project_path).as_posix(),
+                        "function": dependency_name,
+                        "decorator_name": name,
+                        "script_sha256": node_meta["_remote_source_sha256"],
+                    }
 
         except SyntaxError as e:
-            self._parse_errors.append(f"Syntax error in {file_path}: {e}")
+            self._python_file_errors.append(f"Syntax error in {file_path}: {e}")
         except ImportError as e:
-            self._parse_errors.append(f"Import error in {file_path}: {e}")
+            self._python_file_errors.append(f"Import error in {file_path}: {e}")
         except Exception as e:
-            self._parse_errors.append(f"Error processing {file_path}: {e}")
+            self._python_file_errors.append(f"Error processing {file_path}: {e}")
 
     def _extract_dependencies(self, node: DAGNode) -> None:
         """

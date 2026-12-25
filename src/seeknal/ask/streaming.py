@@ -200,6 +200,16 @@ def _extract_tool_result_text(result: Any) -> str:
     return str(content)
 
 
+def _cost_totals(cost_info: Any) -> tuple[int, float | None]:
+    """Return cumulative tokens and USD from pydantic-ai-shields CostInfo."""
+    tokens = int(getattr(cost_info, "total_request_tokens", 0)) + int(
+        getattr(cost_info, "total_response_tokens", 0)
+    )
+    # total_cost_usd is None when the model has no known price.
+    usd = getattr(cost_info, "total_cost_usd", None)
+    return tokens, None if usd is None else float(usd)
+
+
 # ---------------------------------------------------------------------------
 # Rendering helpers -- thin wrappers around Rich Console
 # ---------------------------------------------------------------------------
@@ -843,10 +853,10 @@ async def _stream_one_pass(
                             if tool_spinner is not None:
                                 tool_spinner.stop()
                                 tool_spinner = None
-                            tool_name = event.result.tool_name
-                            output = _extract_tool_result_text(event.result)
+                            tool_name = event.part.tool_name
+                            output = _extract_tool_result_text(event.part)
                             result_call_id = (
-                                str(getattr(event.result, "tool_call_id", "")) or ""
+                                str(getattr(event.part, "tool_call_id", "")) or ""
                             )
                             recorded_args: dict[str, Any] = {}
                             if result_call_id in active_tool_args:
@@ -1435,11 +1445,11 @@ async def chat_session(
             # Show cost info if available
             if cost_info and "latest" in cost_info:
                 ci = cost_info["latest"]
-                tokens = getattr(ci, "cumulative_tokens", 0)
-                usd = getattr(ci, "cumulative_usd", 0.0)
+                tokens, usd = _cost_totals(ci)
                 if tokens > 0:
                     tok_str = f"{tokens / 1000:.1f}K" if tokens >= 1000 else str(tokens)
-                    console.print(f"[text.dim]Tokens: {tok_str} | Cost: ${usd:.4f}[/]")
+                    cost_str = "unknown" if usd is None else f"${usd:.4f}"
+                    console.print(f"[text.dim]Tokens: {tok_str} | Cost: {cost_str}[/]")
 
             console.print()
         except KeyboardInterrupt:

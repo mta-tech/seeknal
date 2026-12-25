@@ -36,6 +36,7 @@ from seeknal.integrations.atlas_client import (
     AtlasAuthError,
     AtlasContractError,
     AtlasPolicyDenied,
+    NOT_LOGGED_IN_HINT,
     SESSION_EXPIRED_HINT,
 )
 from seeknal.integrations.atlas_config import atlas_config
@@ -363,6 +364,11 @@ def request_access(
 ) -> None:
     """Request access to a dataset via the Atlas governance backend."""
 
+    # Atlas takes the requester from the login; without one, send nothing
+    token = user_token_from_credentials()
+    if not token:
+        echo_error(NOT_LOGGED_IN_HINT)
+        raise typer.Exit(1)
     client = _require_catalog()
     resolved = _resolve_dataset(client, dataset)
 
@@ -382,10 +388,8 @@ def request_access(
         "priority": priority,
         "type": "dataset",
     }
-    def _post_access_request(bearer: str | None) -> httpx.Response:
-        headers = {"Content-Type": "application/json"}
-        if bearer:
-            headers["Authorization"] = f"Bearer {bearer}"
+    def _post_access_request(bearer: str) -> httpx.Response:
+        headers = {"Content-Type": "application/json", "Authorization": f"Bearer {bearer}"}
         return httpx.post(
             f"{base}/governance/access-requests",
             json=body,
@@ -394,7 +398,7 @@ def request_access(
         )
 
     try:
-        response = _post_access_request(user_token_from_credentials())
+        response = _post_access_request(token)
         # On an expired session, refresh the access token once and retry.
         if response.status_code == 401:
             new_token = refresh_access_token()
@@ -554,7 +558,7 @@ def _render_iceberg_source(name: str, namespace: str, table: str) -> str:
                 f"table: atlas.{namespace}.{table}",
                 "# catalog_uri + warehouse resolve from profiles.yml "
                 "(materialization.catalog) or source_defaults.iceberg.",
-                "# `seeknal run` access-checks + masks this table via the Atlas gate.",
+                "# With Atlas rules on, `seeknal run` cannot read Atlas tables yet and leaves this source out.",
             ]
         )
         + "\n"
@@ -574,8 +578,8 @@ def use_dataset(
     """Scaffold a governed seeknal source for a dataset, ready to use in a pipeline.
 
     Emits a ``kind: source`` (iceberg) node referencing the governed Lakekeeper
-    table. Drop it into your project (or use ``--write``) and ``seeknal run`` will
-    access-check + mask it via the Atlas gate — bridging discover → use.
+    table. Drop it into your project (or use ``--write``). With Atlas rules on,
+    ``seeknal run`` cannot read Atlas tables yet and leaves such a source out.
     """
 
     client = _require_catalog()
@@ -614,7 +618,7 @@ def use_dataset(
     typer.echo(snippet)
     echo_info(
         f"Save as seeknal/sources/{node_name}.yml (or re-run with --write); "
-        "`seeknal run` will govern it."
+        "with Atlas rules on, `seeknal run` cannot read it yet and leaves it out."
     )
 
 

@@ -31,6 +31,8 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Type, Union
 
+import typer
+
 from seeknal.dag.manifest import Node, NodeType
 
 logger = logging.getLogger(__name__)
@@ -194,7 +196,11 @@ class ExecutionContext:
         """Get or create DuckDB connection."""
         if self.duckdb_connection is None:
             import duckdb
+
+            from seeknal.utils.duckdb_compat import avoid_stale_file_reads
+
             self.duckdb_connection = duckdb.connect(":memory:")
+            avoid_stale_file_reads(self.duckdb_connection)
         return self.duckdb_connection
 
     def get_spark_session(self):
@@ -252,6 +258,30 @@ class ExecutorValidationError(ExecutorError):
     def __init__(self, node_id: str, message: str):
         self.node_id = node_id
         super().__init__(f"Validation failed for {node_id}: {message}")
+
+
+def stored_result_candidates(target_path: Path, kind: str, name: str) -> List[Path]:
+    """Return where the step ``kind.name`` stores its result, in order of preference."""
+    if kind == "aggregation":  # the only place where aggregations store their result
+        return [target_path / kind / name / "result.parquet"]
+    return [
+        target_path / "intermediate" / f"{kind}_{name}.parquet",
+        target_path / "cache" / kind / f"{name}.parquet",
+    ]
+
+
+def has_stored_result(target_path: Path, kind: str, name: str) -> bool:
+    """Return whether the step ``kind.name`` has a stored result from an earlier run."""
+    if kind == "model":  # a trained model is saved as models/<name>_<algorithm>_<time>.pkl
+        import re
+
+        from seeknal.workflow.executors.model_executor import ALGORITHM_REGISTRY
+
+        algorithms = "|".join(re.escape(a) for a in ALGORITHM_REGISTRY)
+        saved = re.compile(rf"{re.escape(name)}_(?:{algorithms})_\d+\.pkl")
+        folder = target_path / "models"
+        return folder.is_dir() and any(saved.fullmatch(p.name) for p in folder.iterdir())
+    return any(p.exists() for p in stored_result_candidates(target_path, kind, name))
 
 
 class BaseExecutor(ABC):
@@ -386,14 +416,7 @@ class BaseExecutor(ABC):
                 parts = ref.split(".")
                 if len(parts) == 2:
                     kind, name = parts
-                    target = self.context.target_path
-                    candidates = [
-                        target / "intermediate" / f"{kind}_{name}.parquet",
-                        target / "cache" / kind / f"{name}.parquet",
-                    ]
-                    if kind == "aggregation":  # the only place where aggregations store their result
-                        candidates = [target / kind / name / "result.parquet"]
-                    cache_path = next((path for path in candidates if path.exists()), None)
+                    cache_path = self._stored_result_path(kind, name)
                     if cache_path is not None:
                         escaped_path = str(cache_path).replace("'", "''")
                         try:
@@ -461,11 +484,9 @@ class BaseExecutor(ABC):
 
     def post_execute(self, result: ExecutorResult) -> ExecutorResult:
         """
-        Perform cleanup after node execution, including audit execution.
+        Perform cleanup after node execution.
 
-        Runs any audits defined in the node's config `audits:` section.
-        On error-severity failure: sets result.status = FAILED.
-        On warn-severity failure: adds warning to result.metadata.
+        The step's ``audits:`` are checked before this, by ``run()``.
 
         Args:
             result: The result from execute()
@@ -473,36 +494,77 @@ class BaseExecutor(ABC):
         Returns:
             Possibly modified ExecutorResult
         """
-        # Run audits if defined
-        audit_configs = self.node.config.get("audits", [])
-        if audit_configs and result.is_success():
+        return result
+
+    def _stored_result_candidates(self, kind: str, name: str) -> List[Path]:
+        """Return where the step ``kind.name`` stores its result, in order of preference."""
+        return stored_result_candidates(self.context.target_path, kind, name)
+
+    def _stored_result_path(self, kind: str, name: str) -> Optional[Path]:
+        """Return the stored result file of the step ``kind.name``, if there is one."""
+        return next((p for p in self._stored_result_candidates(kind, name) if p.exists()), None)
+
+    def _stored_result_files(self) -> Dict[Path, tuple]:
+        """Return this step's stored result files with what identifies each version."""
+        files = {}
+        for path in self._stored_result_candidates(self.node.node_type.value, self.node.name):
             try:
-                from seeknal.workflow.audits import parse_audits, AuditRunner
-                audits = parse_audits(self.node.config)
-                if audits:
-                    conn = self.context.get_duckdb_connection()
-                    table_name = f"{self.node.node_type.value}.{self.node.name}"
-                    runner = AuditRunner(conn)
-                    audit_results = runner.run_audits(audits, table_name)
+                st = path.stat()
+            except OSError:
+                continue
+            files[path] = (st.st_mtime_ns, st.st_size, st.st_ino)
+        return files
 
-                    # Store results in metadata
-                    result.metadata["audits"] = [r.to_dict() for r in audit_results]
+    def _run_audits(self, result: ExecutorResult, before: Dict[Path, tuple]) -> ExecutorResult:
+        """Check the step's ``audits:`` against the result of this run.
 
-                    # Check for failures
-                    for ar in audit_results:
-                        if not ar.passed:
-                            if ar.severity == "error":
-                                result.status = ExecutionStatus.FAILED
-                                result.error_message = f"Audit failed: {ar.audit_type} - {ar.message}"
-                                break
-                            elif ar.severity == "warn":
-                                warnings = result.metadata.setdefault("warnings", [])
-                                warnings.append(f"Audit warning: {ar.audit_type} - {ar.message}")
-            except Exception as e:
-                if self.context.verbose:
-                    import warnings
-                    warnings.warn(f"Audit execution failed: {e}")
+        A failing ``severity: error`` audit, or an audit that cannot run,
+        fails the step. A failing ``severity: warn`` audit prints a warning.
+        """
+        if not self.node.config.get("audits") or not result.is_success() or result.is_dry_run:
+            return result
+        from seeknal.utils.sql_names import quote_identifier, quote_literal
+        from seeknal.workflow.audits import AuditRunner, parse_audits
 
+        # A cursor keeps the audit view apart from other steps on the same database.
+        cursor = None
+        try:
+            audits = parse_audits(self.node.config)
+            kind, name = self.node.node_type.value, self.node.name
+            cursor = self.context.get_duckdb_connection().cursor()
+            # Prefer the file this run wrote (one that is new or changed since
+            # before the step): a source's view may read live data, and a file
+            # from an earlier run is not this result.
+            written = [p for p, key in self._stored_result_files().items() if before.get(p) != key]
+            if written:
+                relation = f"read_parquet({quote_literal(written[0])})"
+            else:
+                relation = f"{quote_identifier(kind)}.{quote_identifier(name)}"
+                try:
+                    cursor.execute(f"SELECT 1 FROM {relation} LIMIT 0")
+                except Exception:
+                    raise ValueError("the step has no result to audit") from None
+            cursor.execute(f"CREATE OR REPLACE TEMP VIEW __audit_target AS SELECT * FROM {relation}")
+            audit_results = AuditRunner(cursor).run_audits(audits, "__audit_target")
+        except Exception as e:
+            result.status = ExecutionStatus.FAILED
+            result.error_message = f"Audits could not run: {e}"
+            return result
+        finally:
+            if cursor is not None:
+                cursor.close()
+
+        result.metadata["audits"] = [r.to_dict() for r in audit_results]
+        for ar in audit_results:
+            if ar.passed:
+                continue
+            if ar.errored or ar.severity == "error":
+                result.status = ExecutionStatus.FAILED
+                result.error_message = f"Audit failed: {ar.audit_type} - {ar.message}"
+                break
+            message = f"Audit warning: {self.node.id}: {ar.audit_type} - {ar.message}"
+            result.metadata.setdefault("warnings", []).append(message)
+            typer.secho(f"  {message}", fg=typer.colors.YELLOW)
         return result
 
     def run(self) -> ExecutorResult:
@@ -536,10 +598,36 @@ class BaseExecutor(ABC):
                 f"Validation error: {str(e)}"
             ) from e
 
+        # Governed node start check
+        from seeknal.runtime.catalog_io import get_catalog_io
+        from seeknal.runtime.controller_client import NodeNotAuthorized, RunRevoked
+
+        catalog_io = get_catalog_io()
+        node_name = getattr(self.node, "qualified_name", None) or getattr(self.node, "id", str(self.node))
+        if catalog_io is not None:
+            try:
+                catalog_io.node_start(node_name)
+            except (RunRevoked, NodeNotAuthorized) as exc:
+                return ExecutorResult(
+                    node_id=self.node.id,
+                    status=ExecutionStatus.FAILED,
+                    error_message=str(exc),
+                    metadata={"error": str(exc), "governed_stop": True},
+                )
+            try:
+                catalog_io.emit_node_event("START", node_name)
+            except Exception:
+                pass
+
         # Pre-execution setup
         try:
             self.pre_execute()
         except Exception as e:
+            if catalog_io is not None:
+                try:
+                    catalog_io.emit_node_event("FAIL", node_name, error=e)
+                except Exception:
+                    pass
             raise ExecutorExecutionError(
                 self.node.id,
                 f"Pre-execution setup failed: {str(e)}",
@@ -547,6 +635,7 @@ class BaseExecutor(ABC):
             ) from e
 
         # Main execution
+        audit_files_before = self._stored_result_files() if self.node.config.get("audits") else {}
         start_time = time.time()
         try:
             result = self.execute()
@@ -559,14 +648,28 @@ class BaseExecutor(ABC):
             if not result.is_dry_run:
                 result.is_dry_run = self.context.dry_run
 
-        except ExecutorExecutionError:
+        except ExecutorExecutionError as e:
+            if catalog_io is not None:
+                try:
+                    catalog_io.emit_node_event("FAIL", node_name, error=e)
+                except Exception:
+                    pass
             raise
         except Exception as e:
+            if catalog_io is not None:
+                try:
+                    catalog_io.emit_node_event("FAIL", node_name, error=e)
+                except Exception:
+                    pass
             raise ExecutorExecutionError(
                 self.node.id,
                 f"Execution failed: {str(e)}",
                 e
             ) from e
+
+        # Audits come before post_execute, which writes to external targets
+        # such as PostgreSQL or Iceberg only when the step succeeded.
+        result = self._run_audits(result, audit_files_before)
 
         # Post-execution cleanup
         try:
@@ -578,6 +681,33 @@ class BaseExecutor(ABC):
                 warnings.warn(f"Post-execution cleanup failed: {str(e)}")
 
         self._apply_materialization_status(result)
+
+        if catalog_io is not None:
+            if result.status == ExecutionStatus.FAILED or result.is_failed():
+                try:
+                    catalog_io.emit_node_event(
+                        "FAIL",
+                        node_name,
+                        error=result.error_message or "Node execution failed",
+                    )
+                except Exception:
+                    pass
+            else:
+                schema = self._extract_lineage_schema(result)
+                snapshot_ids = self._extract_lineage_snapshot_ids(result, catalog_io, node_name)
+                sql = self._extract_lineage_sql()
+                input_refs = getattr(self.node, "config", {}).get("inputs") if hasattr(self.node, "config") else None
+                try:
+                    catalog_io.emit_node_event(
+                        "COMPLETE",
+                        node_name,
+                        schema=schema,
+                        snapshot_ids=snapshot_ids,
+                        sql=sql,
+                        input_refs=input_refs,
+                    )
+                except Exception:
+                    pass
 
         return result
 
@@ -655,6 +785,115 @@ class BaseExecutor(ABC):
                     "inspect materialization results"
                 )
         return result
+
+    def _extract_lineage_schema(self, result: ExecutorResult) -> Any:
+        """Extract output schema from executor result or node."""
+        raw_cols = None
+        if isinstance(result.metadata, dict):
+            raw_cols = result.metadata.get("columns") or result.metadata.get("schema")
+        if raw_cols is None and hasattr(result, "columns"):
+            raw_cols = getattr(result, "columns")
+        if raw_cols is None and getattr(self.node, "columns", None):
+            raw_cols = self.node.columns
+        if raw_cols is None:
+            return None
+        if isinstance(raw_cols, dict):
+            return raw_cols
+        if isinstance(raw_cols, (list, tuple)):
+            normalized = []
+            for item in raw_cols:
+                if isinstance(item, str):
+                    entry = {"name": item}
+                    if getattr(self.node, "columns", None) and item in self.node.columns:
+                        entry["type"] = self.node.columns[item]
+                    normalized.append(entry)
+                else:
+                    normalized.append(item)
+            return normalized
+        return raw_cols
+
+    def _extract_lineage_snapshot_ids(
+        self,
+        result: ExecutorResult,
+        catalog_io: Any,
+        node_name: str,
+    ) -> dict[str, Any] | None:
+        """Extract Iceberg snapshot IDs from executor result and materializations."""
+        from seeknal.workflow.materialization.dispatcher import iceberg_commit_requires_reconciliation
+
+        meta = result.metadata or {}
+        snapshot_ids: dict[str, Any] = {}
+
+        # 1. Direct snapshot_ids in metadata
+        if isinstance(meta.get("snapshot_ids"), dict):
+            snapshot_ids.update(meta["snapshot_ids"])
+
+        # 2. Source node iceberg_snapshot_id
+        if meta.get("iceberg_snapshot_id") and meta["iceberg_snapshot_id"] != "unknown":
+            snap_val = meta["iceberg_snapshot_id"]
+            tbl = meta.get("iceberg_table_ref") or (
+                getattr(self.node, "config", {}).get("table") if hasattr(self.node, "config") else None
+            )
+            if not tbl and hasattr(catalog_io, "ctx") and getattr(catalog_io.ctx, "plan", None):
+                for pn in catalog_io.ctx.plan.nodes:
+                    if pn.id == node_name:
+                        tbl = pn.reads[0] if pn.reads else (pn.writes[0] if pn.writes else None)
+                        break
+            if tbl:
+                snapshot_ids[tbl] = snap_val
+
+        # 3. Materialization result
+        if not iceberg_commit_requires_reconciliation(meta):
+            mat = meta.get("materialization")
+            if mat:
+                res_list = getattr(mat, "results", None) or (mat.get("results") if isinstance(mat, dict) else None)
+                if isinstance(res_list, list):
+                    for idx, item in enumerate(res_list):
+                        if isinstance(item, dict) and item.get("success"):
+                            wr = item.get("write_result")
+                            snap = getattr(wr, "snapshot_id", None) or (
+                                wr.get("snapshot_id") if isinstance(wr, dict) else None
+                            ) or item.get("snapshot_id")
+                            if snap and snap != "unknown":
+                                tbl = item.get("table") or (
+                                    wr.get("table") if isinstance(wr, dict) else getattr(wr, "table", None)
+                                )
+                                if not tbl:
+                                    mat_targets = getattr(self.node, "config", {}).get("materializations", [])
+                                    if idx < len(mat_targets):
+                                        tbl = mat_targets[idx].get("table")
+                                if not tbl:
+                                    tbl = getattr(self.node, "config", {}).get("materialization", {}).get("table")
+                                if not tbl and hasattr(catalog_io, "ctx") and getattr(catalog_io.ctx, "plan", None):
+                                    for pn in catalog_io.ctx.plan.nodes:
+                                        if pn.id == node_name and pn.writes and idx < len(pn.writes):
+                                            tbl = pn.writes[idx]
+                                            break
+                                if tbl:
+                                    snapshot_ids[tbl] = snap
+                elif isinstance(mat, dict) and mat.get("success"):
+                    tbl = mat.get("table") or mat.get("iceberg_table")
+                    wr = mat.get("write_result")
+                    snap = mat.get("snapshot_id") or (
+                        wr.get("snapshot_id") if isinstance(wr, dict) else getattr(wr, "snapshot_id", None)
+                    )
+                    if tbl and snap and snap != "unknown":
+                        snapshot_ids[tbl] = snap
+
+        return snapshot_ids if snapshot_ids else None
+
+    def _extract_lineage_sql(self) -> str | None:
+        """Extract transform SQL for column lineage if available."""
+        is_transform = (
+            getattr(self.node, "node_type", None) == NodeType.TRANSFORM
+            or getattr(getattr(self.node, "node_type", None), "value", None) == "transform"
+            or str(getattr(self.node, "id", "")).startswith("transform.")
+        )
+        if is_transform and hasattr(self.node, "config") and isinstance(self.node.config, dict):
+            sql = self.node.config.get("sql") or self.node.config.get("transform")
+            if isinstance(sql, str) and sql.strip():
+                return sql
+        return None
 
 
 class ExecutorRegistry:

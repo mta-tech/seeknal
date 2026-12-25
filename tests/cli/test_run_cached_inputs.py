@@ -111,9 +111,7 @@ def feature_project(project):
     (project / "seeknal" / "transforms" / "totals.yml").write_text(
         TOTALS.format(table="feature_group.spend").replace("ref: transform.clean", "ref: feature_group.spend")
     )
-    yield project
-    for name in (project.name, f"dev_{project.name}"):
-        shutil.rmtree(f"/tmp/feature_store/{name}", ignore_errors=True)
+    return project
 
 
 @pytest.mark.parametrize("table", ["source", "transform.clean"])
@@ -131,8 +129,18 @@ def test_a_changed_feature_group_reads_the_stored_result_of_its_input(feature_pr
     assert totals(feature_project) == [("C1", 1000), ("C2", 2000)]
 
 
-def test_a_feature_group_without_the_result_of_its_input_fails(feature_project):
+def test_a_feature_group_named_alone_builds_its_missing_input_first(feature_project):
     result = invoke("run", "--nodes", "feature_group.spend")
+
+    assert result.exit_code == 0, result.output
+    assert (feature_project / "target" / "intermediate" / "transform_clean.parquet").exists()
+
+
+def test_a_feature_group_without_the_result_of_its_input_fails(feature_project):
+    step = feature_project / "seeknal" / "transforms" / "clean.yml"
+    step.write_text(step.read_text() + "tags: [later]\n")
+
+    result = invoke("run", "--nodes", "feature_group.spend", "--exclude-tags", "later")
 
     assert result.exit_code == 1
     assert "transform.clean" in result.output
@@ -193,12 +201,13 @@ def test_an_environment_skips_the_steps_after_a_failed_step(project):
     assert "Skipping totals (upstream failed)" in result.output
 
 
-def production_file(project_name):
-    return Path(f"/tmp/feature_store/{project_name}/customer/spend/data.parquet")
+def production_file(project, project_name=None):
+    store = project / "target" / "offline_store" / (project_name or project.name)
+    return store / "customer" / "spend" / "data.parquet"
 
 
 def feature_store(project):
-    return read(f"SELECT amount FROM '{production_file(project.name)}' ORDER BY 1")
+    return read(f"SELECT amount FROM '{production_file(project)}' ORDER BY 1")
 
 
 def environment_store(project, environment):
@@ -226,7 +235,7 @@ def test_an_environment_does_not_change_the_production_features(feature_project,
 
 
 def test_an_environment_does_not_touch_a_project_with_a_similar_name(feature_project):
-    other = production_file(f"dev_{feature_project.name}")
+    other = production_file(feature_project, f"dev_{feature_project.name}")
     other.parent.mkdir(parents=True)
     duckdb.sql("SELECT 'C9' AS customer_id, 7 AS amount, DATE '2026-01-01' AS event_time").write_parquet(str(other))
     before = other.read_bytes()
@@ -259,6 +268,54 @@ def test_environments_with_similar_names_stay_apart(feature_project, monkeypatch
     assert environment_store(second, "a_b") == [(30,), (60,)]
 
 
+@pytest.fixture
+def old_store(feature_project, monkeypatch, tmp_path_factory):
+    """Features a run before 2.16 kept in /tmp/feature_store/<project>"""
+    from seeknal.workflow.executors import feature_group_executor
+
+    store = tmp_path_factory.mktemp("old_store")
+    monkeypatch.setattr(feature_group_executor, "OLD_OFFLINE_STORE", store)
+    kept = store / feature_project.name / "customer" / "visits" / "data.parquet"
+    kept.parent.mkdir(parents=True)
+    duckdb.sql("SELECT 'C1' AS customer_id, 3 AS visits").write_parquet(str(kept))
+    return kept
+
+
+def test_a_new_project_does_not_take_old_features_of_the_same_name(feature_project, old_store):
+    assert invoke("run").exit_code == 0
+
+    assert not (feature_project / "target" / "offline_store" / feature_project.name / "customer" / "visits").exists()
+
+
+def test_a_run_copies_the_features_of_the_old_store_once(feature_project, old_store):
+    kept = old_store
+    # A project that 2.15 ran: its run state lists the feature group, its features are in /tmp
+    assert invoke("run").exit_code == 0
+    shutil.rmtree(feature_project / "target" / "offline_store")
+
+    assert invoke("run", "--full").exit_code == 0
+
+    assert feature_store(feature_project) == [(10,), (20,)]
+    copied = feature_project / "target" / "offline_store" / feature_project.name / "customer" / "visits"
+    assert read(f"SELECT visits FROM '{copied / 'data.parquet'}'") == [(3,)]
+    assert kept.exists()  # the old folder is left in place
+
+    duckdb.sql("SELECT 'C1' AS customer_id, 99 AS visits").write_parquet(str(kept))
+    assert invoke("run", "--full").exit_code == 0
+    assert read(f"SELECT visits FROM '{copied / 'data.parquet'}'") == [(3,)]  # copied once
+
+
+def test_a_deleted_target_folder_does_not_bring_old_features_back(feature_project, old_store):
+    assert invoke("run").exit_code == 0
+    shutil.rmtree(feature_project / "target" / "offline_store")
+    assert invoke("run", "--full").exit_code == 0  # copies
+    shutil.rmtree(feature_project / "target")
+
+    assert invoke("run").exit_code == 0
+
+    assert not (feature_project / "target" / "offline_store" / feature_project.name / "customer" / "visits").exists()
+
+
 def test_rematerialize_is_refused_for_another_environment(feature_project):
     assert invoke("run").exit_code == 0
     step = feature_project / "seeknal" / "feature_groups" / "spend.yml"
@@ -269,8 +326,8 @@ def test_rematerialize_is_refused_for_another_environment(feature_project):
             assert invoke("env", command, environment).exit_code == 0
 
     def files():
-        folders = (production_file(feature_project.name).parent, feature_project / "target")
-        return {f: f.read_bytes() for folder in folders for f in folder.rglob("*") if f.is_file()}
+        # The production features are in target/offline_store
+        return {f: f.read_bytes() for f in (feature_project / "target").rglob("*") if f.is_file()}
 
     before = files()
     for extra in ([], ["--dry-run"]):
@@ -459,3 +516,84 @@ def test_a_changed_feature_group_on_an_aggregation_runs_in_an_environment(aggreg
     assert "applied successfully" in result.output
     assert feature_store(aggregation_project) == [(10,), (20,)]
     assert environment_store(aggregation_project, "dev") == [(1000,), (2000,)]
+
+
+def promote(*args):
+    return CliRunner().invoke(app, ["env", "promote", *args], input="y\n")
+
+
+@pytest.mark.parametrize("flags", [[], ["--parallel"], ["--continue-on-error"]])
+def test_a_failed_apply_exits_with_an_error_and_cannot_be_promoted(project, flags):
+    assert invoke("run").exit_code == 0
+    step = project / "seeknal" / "transforms" / "totals.yml"
+    original = step.read_text()
+    step.write_text(original.replace("SUM(amount)", "SUM(amount) * 2"))
+    for command in ("plan", "apply"):
+        assert invoke("env", command, "dev").exit_code == 0
+    # A later apply of the same environment fails: the results of the earlier one must not be promoted
+    step.write_text(original.replace("SUM(amount)", "SUM(no_such_column)"))
+    assert invoke("env", "plan", "dev").exit_code == 0
+
+    applied = invoke("env", "apply", "dev", *flags)
+    dry_run = invoke("env", "apply", "dev", "--dry-run")
+    promoted = promote("dev")
+
+    assert applied.exit_code == 1, applied.output
+    assert "1 failure(s)" in applied.output
+    assert dry_run.exit_code == 0, dry_run.output
+    assert promoted.exit_code != 0, promoted.output
+    assert "no finished apply" in " ".join(promoted.output.split())
+    assert totals(project) == [("C1", 15)]
+
+    step.write_text(original.replace("SUM(amount)", "SUM(amount) * 3"))
+    for command in ("plan", "apply"):
+        assert invoke("env", command, "dev").exit_code == 0
+    assert promote("dev").exit_code == 0
+    assert totals(project) == [("C1", 45)]
+
+
+def test_a_new_plan_must_be_applied_before_it_is_promoted(project):
+    assert invoke("run").exit_code == 0
+    step = project / "seeknal" / "transforms" / "totals.yml"
+    original = step.read_text()
+    step.write_text(original.replace("SUM(amount)", "SUM(amount) * 2"))
+    for command in ("plan", "apply"):
+        assert invoke("env", command, "dev").exit_code == 0
+    step.write_text(original.replace("SUM(amount)", "SUM(amount) * 3"))
+    assert invoke("env", "plan", "dev").exit_code == 0
+
+    promoted = promote("dev")
+
+    assert promoted.exit_code != 0, promoted.output
+    assert totals(project) == [("C1", 15)]
+
+
+def test_a_changed_aggregation_is_promoted(aggregation_project):
+    assert invoke("run").exit_code == 0
+    step = aggregation_project / "seeknal" / "aggregations" / "daily.yml"
+    step.write_text(step.read_text().replace("basic: [sum]", "basic: [sum, max]"))
+    for command in ("plan", "apply"):
+        result = invoke("env", command, "dev")
+        assert result.exit_code == 0, result.output
+
+    result = promote("dev")
+
+    assert result.exit_code == 0, result.output
+    stored = aggregation_project / "target" / "aggregation" / "daily" / "result.parquet"
+    assert "amount_max" in [name for name, *_ in read(f"DESCRIBE SELECT * FROM '{stored}'")]
+
+
+def test_promoting_through_another_environment_reaches_production(project):
+    assert invoke("run").exit_code == 0
+    step = project / "seeknal" / "transforms" / "totals.yml"
+    step.write_text(step.read_text().replace("SUM(amount)", "SUM(amount) * 2"))
+    for command in ("plan", "apply"):
+        assert invoke("env", command, "dev").exit_code == 0
+
+    to_staging = promote("dev", "staging")
+    to_production = promote("staging")
+
+    assert to_staging.exit_code == 0, to_staging.output
+    assert to_production.exit_code == 0, to_production.output
+    assert "(0 file(s) updated)" not in to_production.output
+    assert totals(project) == [("C1", 30)]

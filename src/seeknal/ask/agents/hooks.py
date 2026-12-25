@@ -11,7 +11,7 @@ import json
 import logging
 import re
 
-from pydantic_deep.capabilities.hooks import Hook, HookEvent, HookInput, HookResult
+from pydantic_deep import Hook, HookEvent, HookInput, HookResult
 
 logger = logging.getLogger(__name__)
 
@@ -185,11 +185,10 @@ def _enrich_syntax_hint(message: str, existing_hint: str) -> str:
 # Known tradeoff: this makes CSV export dependent on the agent following its
 # own workflow instruction rather than a hook that fires unconditionally.
 # An end-of-turn safety net (catch the case where the agent forgot) was
-# considered, but the mechanism it would need — a hook that runs once after
-# the whole turn finishes — isn't actually wired into the agent's execution
-# loop in this codebase (verified directly in the installed hook framework:
-# the method exists but nothing ever calls it), so it was not implemented
-# rather than shipping something that silently does nothing.
+# considered, but it would make export behavior depend on the end-of-run hook
+# path rather than the explicit answer workflow. Pydantic Deep 0.5.1 does wire
+# AFTER_RUN hooks, but no safety net is added as part of this compatibility
+# upgrade.
 
 
 # ---------------------------------------------------------------------------

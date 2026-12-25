@@ -13,6 +13,8 @@ class TestMemorySystemPromptGuidance:
 
     def test_has_save_to_memory_guidance(self):
         assert "read_memory" in SYSTEM_PROMPT
+        assert "write_memory" in SYSTEM_PROMPT and "old_text" in SYSTEM_PROMPT
+        assert "update_memory" not in SYSTEM_PROMPT
 
 
 class TestMemoryAgentConfiguration:
@@ -50,6 +52,9 @@ class TestMemoryAgentConfiguration:
             # Verify create_deep_agent was called with memory enabled
             call_kwargs = mock_create.call_args[1]
             assert call_kwargs["include_memory"] is True
+            assert call_kwargs["workspace"] is not None
+            assert call_kwargs["include_monitoring"] is False
+            assert "backend" not in mock_deps.call_args.kwargs
             assert call_kwargs["memory_dir"] == ".seeknal/ask_memory"
 
     def test_create_agent_passes_history_processors(self):

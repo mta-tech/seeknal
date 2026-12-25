@@ -23,7 +23,13 @@ YAML Configuration Fields:
 
 from __future__ import annotations
 
+import glob
+import json
 import logging
+import os
+import shutil
+import tempfile
+import threading
 import time
 from datetime import datetime
 from pathlib import Path
@@ -57,6 +63,68 @@ from ...context import context as seeknal_context
 from ...workflow.materialization.yaml_integration import materialize_node_if_enabled
 
 logger = logging.getLogger(__name__)
+
+# Where `seeknal run` kept feature groups before 2.16, for every project.
+OLD_OFFLINE_STORE = Path("/tmp/feature_store")
+_copy_lock = threading.Lock()  # feature groups of one --parallel run share a process
+
+
+def _owned_by_someone_else(path: Path, allow_root: bool = False) -> bool:
+    if not hasattr(os, "getuid"):  # Windows
+        return False
+    owner = path.stat().st_uid
+    return owner != os.getuid() and not (allow_root and owner == 0)
+
+
+def _built_before(target_path: Path, node_id: str) -> bool:
+    """True when the project's run state, saved by an earlier run, lists this step."""
+    try:
+        nodes = json.loads((target_path / "run_state.json").read_text()).get("nodes", {})
+    except (OSError, ValueError, AttributeError):
+        return False
+    return isinstance(nodes, dict) and node_id in nodes
+
+
+def copy_old_features_once(project: str, offline_path: Path) -> None:
+    """Copy a project's features from the old /tmp store, if they are not here yet.
+
+    The old folder is left in place. Folders another user owns and links are not copied.
+    """
+    if project in ("", ".", "..") or os.sep in project or (os.altsep and os.altsep in project):
+        return
+    with _copy_lock:
+        old = OLD_OFFLINE_STORE / project
+        new = offline_path / project
+        if new.exists() or old.is_symlink() or not old.is_dir() or OLD_OFFLINE_STORE.is_symlink():
+            return
+        if _owned_by_someone_else(OLD_OFFLINE_STORE, allow_root=True):
+            logger.warning(f"{OLD_OFFLINE_STORE} belongs to another user; features in {old} were not copied.")
+            return
+        if _owned_by_someone_else(old):
+            logger.warning(f"Features in {old} belong to another user and were not copied.")
+            return
+        offline_path.mkdir(parents=True, exist_ok=True)
+        for leftover in offline_path.glob(f".{glob.escape(project)}.copying-*"):
+            shutil.rmtree(leftover, ignore_errors=True)  # from a copy that was killed
+        staging = Path(tempfile.mkdtemp(prefix=f".{project}.copying-", dir=offline_path))
+        try:
+            shutil.copytree(old, staging, symlinks=True, dirs_exist_ok=True)
+            staging.rename(new)
+        except BaseException as e:
+            shutil.rmtree(staging, ignore_errors=True)
+            if not isinstance(e, OSError):
+                raise
+            logger.warning(f"Could not copy features from {old} to {new}: {e}")
+            return
+    try:
+        groups = sorted(f"{e.name}/{g.name}" for e in new.iterdir() if e.is_dir() for g in e.iterdir() if g.is_dir())
+    except OSError:
+        groups = []
+    logger.warning(
+        f"Feature groups are now stored in {offline_path}. Copied this project's features "
+        f"from {old} ({', '.join(groups) or 'see the folder'}); that folder was left in "
+        f"place and can be deleted."
+    )
 
 
 def _keep_text_columns(df: pd.DataFrame) -> pd.DataFrame:
@@ -383,14 +451,16 @@ class FeatureGroupExecutor(BaseExecutor):
         # Get or create entity
         entity.get_or_create()
 
-        # `env apply` keeps its features in the folder of the environment. All projects
-        # share the normal store, so a name there could belong to another project.
+        # Features are kept in the target folder: target/offline_store for runs, the
+        # environment's folder for `env apply`. Runs before 2.16 used /tmp/feature_store.
         # SEEKNAL_ENV also sets env_name, but for runs in the normal target folder.
-        offline_store = OfflineStoreDuckDB()
-        if self.context.env_name and self.context.target_path != self.context.workspace_path / "target":
-            offline_store = OfflineStoreDuckDB(
-                value=FeatureStoreFileOutput(path=str(self.context.target_path / "offline_store"))
-            )
+        offline_path = self.context.target_path / "offline_store"
+        # Only for a step an earlier run built: a new project or a deleted target/ does not
+        # take features of another project that had the same folder name.
+        if not (self.context.env_name and self.context.target_path != self.context.workspace_path / "target") \
+                and _built_before(self.context.target_path, self.node.id):
+            copy_old_features_once(self.context.project_name, offline_path)
+        offline_store = OfflineStoreDuckDB(value=FeatureStoreFileOutput(path=str(offline_path)))
 
         # Parse materialization config
         mat_config = config["materialization"]
@@ -628,7 +698,10 @@ class FeatureGroupExecutor(BaseExecutor):
         """
         import duckdb
 
+        from seeknal.utils.duckdb_compat import finish_pending_result
+
         con = self.context.get_duckdb_connection()
+        finish_pending_result(con)  # an earlier step may have left a result open
         con.register("source", df)
 
         # Execute transform

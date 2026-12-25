@@ -11,7 +11,7 @@ production-scale feature engineering. Spark is ideal for:
 - Integration with data lakes and warehouses
 
 Prerequisites:
-- Python 3.11+
+- Python 3.11.5+
 - Seeknal installed: pip install seeknal
 - Apache Spark installed (spark-submit available)
 - PySpark installed: pip install pyspark

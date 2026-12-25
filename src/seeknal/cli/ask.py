@@ -9,7 +9,6 @@ Usage:
     seeknal ask report "customer analysis"   Generate interactive HTML report
 """
 
-import click
 import platform
 import subprocess
 import sys

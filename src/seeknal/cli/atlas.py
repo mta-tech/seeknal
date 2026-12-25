@@ -67,6 +67,73 @@ from seeknal.ui.output import (
 )
 
 
+def _governance_get(path: str, params: dict, host: Optional[str], port: Optional[int]) -> dict:
+    """GET a governance route of Atlas with the user's sign-in, or exit with a clear message.
+
+    The address is the configured one (``ATLAS_API_URL`` or ``seeknal auth config set``) and the
+    token is ``ATLAS_API_TOKEN`` or the stored login, renewed once after a 401. An address given
+    only with ``--host``/``--port`` (a local test server) never receives a token.
+    """
+    import httpx
+
+    from seeknal.integrations import atlas_governance
+    from seeknal.integrations.atlas_client import NOT_LOGGED_IN_HINT, SESSION_EXPIRED_HINT
+    from seeknal.integrations.atlas_config import atlas_config
+
+    stored_login = False
+    if host is not None or port is not None:
+        base, token = f"http://{host or 'localhost'}:{port or 8000}", None
+    else:
+        base = (os.getenv("ATLAS_API_URL", "").strip() or atlas_config().api_url or "").rstrip("/")
+        if not base:
+            _echo_error(
+                "No Atlas address is set. Run `seeknal auth config set --api-url <url>` "
+                "or set ATLAS_API_URL in your shell."
+            )
+            raise typer.Exit(1)
+        token = os.getenv("ATLAS_API_TOKEN")
+        if not token:
+            token = atlas_governance.user_token_from_credentials()
+            stored_login = bool(token)
+
+    def get(bearer: Optional[str]) -> "httpx.Response":
+        headers = {"Authorization": f"Bearer {bearer}"} if bearer else {}
+        return httpx.get(f"{base}{path}", params=params, headers=headers, timeout=10.0)
+
+    try:
+        response = get(token)
+        if response.status_code == 401 and stored_login:
+            renewed = atlas_governance.refresh_access_token()
+            if renewed:
+                response = get(renewed)
+    except httpx.HTTPError as exc:
+        _echo_error(f"Cannot reach Atlas at {base}: {exc}")
+        raise typer.Exit(1)
+
+    status = response.status_code
+    if status == 401 and (host is not None or port is not None):
+        _echo_error(
+            "Atlas asks for a sign-in, and Seeknal sends none to an address given with "
+            "--host/--port. Leave them out to use the configured Atlas with your login."
+        )
+    elif status == 401 and token and not stored_login:
+        _echo_error("Atlas rejected ATLAS_API_TOKEN. Set a valid token, or unset it to use your login.")
+    elif status == 401:
+        _echo_error(SESSION_EXPIRED_HINT if token else NOT_LOGGED_IN_HINT)
+    elif status == 403:
+        _echo_error("Atlas refused this: it needs an Atlas administrator.")
+    elif status == 503:
+        _echo_error("Atlas cannot answer this right now. Please try again later.")
+    elif not 200 <= status < 300:
+        _echo_error(f"Atlas answered with an error: HTTP {status}")
+    else:
+        try:
+            return response.json()
+        except ValueError:
+            _echo_error("Atlas sent an answer that is not JSON.")
+    raise typer.Exit(1)
+
+
 # =============================================================================
 # Governance Commands
 # =============================================================================
@@ -74,13 +141,13 @@ from seeknal.ui.output import (
 
 @governance_app.command("stats")
 def governance_stats(
-    host: str = typer.Option(
-        "localhost", "--host", "-h",
-        help="API server host"
+    host: Optional[str] = typer.Option(
+        None, "--host", "-h",
+        help="Host of a local test server (default: the configured Atlas). No sign-in is sent to it."
     ),
-    port: int = typer.Option(
-        8000, "--port", "-p",
-        help="API server port"
+    port: Optional[int] = typer.Option(
+        None, "--port", "-p",
+        help="Port of a local test server (default 8000). No sign-in is sent to it."
     ),
     format: str = typer.Option(
         "table", "--format", "-f",
@@ -95,16 +162,10 @@ def governance_stats(
     Example:
         seeknal atlas governance stats
     """
-    import httpx
     import json
 
-    url = f"http://{host}:{port}/governance/stats"
-
+    data = _governance_get("/governance/stats", {}, host, port)
     try:
-        response = httpx.get(url, timeout=10.0)
-        response.raise_for_status()
-        data = response.json()
-
         if format == "json":
             typer.echo(json.dumps(data, indent=2))
         else:
@@ -117,12 +178,6 @@ def governance_stats(
             typer.echo(f"  Audit Events:         {data.get('audit_events', 0)}")
             typer.echo("")
 
-    except httpx.ConnectError:
-        _echo_error(f"Cannot connect to API server at http://{host}:{port}")
-        raise typer.Exit(1)
-    except httpx.HTTPStatusError as e:
-        _echo_error(f"API error: {e.response.status_code}")
-        raise typer.Exit(1)
     except Exception as e:
         _echo_error(f"Error: {e}")
         raise typer.Exit(1)
@@ -138,13 +193,13 @@ def governance_policies(
         None, "--type", "-t",
         help="Filter by type (access_control, retention, privacy)"
     ),
-    host: str = typer.Option(
-        "localhost", "--host", "-h",
-        help="API server host"
+    host: Optional[str] = typer.Option(
+        None, "--host", "-h",
+        help="Host of a local test server (default: the configured Atlas). No sign-in is sent to it."
     ),
-    port: int = typer.Option(
-        8000, "--port", "-p",
-        help="API server port"
+    port: Optional[int] = typer.Option(
+        None, "--port", "-p",
+        help="Port of a local test server (default 8000). No sign-in is sent to it."
     ),
     format: str = typer.Option(
         "table", "--format", "-f",
@@ -156,22 +211,17 @@ def governance_policies(
     Example:
         seeknal atlas governance policies --status active
     """
-    import httpx
     import json
     from tabulate import tabulate
 
-    url = f"http://{host}:{port}/governance/policies"
     params = {}
     if status:
         params["status"] = status
     if policy_type:
         params["type"] = policy_type
 
+    data = _governance_get("/governance/policies", params, host, port)
     try:
-        response = httpx.get(url, params=params, timeout=10.0)
-        response.raise_for_status()
-        data = response.json()
-
         policies = data.get("policies", [])
 
         if format == "json":
@@ -200,9 +250,6 @@ def governance_policies(
             typer.echo(tabulate(rows, headers=headers, tablefmt="simple"))
             typer.echo("")
 
-    except httpx.ConnectError:
-        _echo_error(f"Cannot connect to API server")
-        raise typer.Exit(1)
     except Exception as e:
         _echo_error(f"Error: {e}")
         raise typer.Exit(1)
@@ -218,13 +265,13 @@ def governance_violations(
         None, "--status",
         help="Filter by status (open, in_progress, resolved)"
     ),
-    host: str = typer.Option(
-        "localhost", "--host", "-h",
-        help="API server host"
+    host: Optional[str] = typer.Option(
+        None, "--host", "-h",
+        help="Host of a local test server (default: the configured Atlas). No sign-in is sent to it."
     ),
-    port: int = typer.Option(
-        8000, "--port", "-p",
-        help="API server port"
+    port: Optional[int] = typer.Option(
+        None, "--port", "-p",
+        help="Port of a local test server (default 8000). No sign-in is sent to it."
     ),
     format: str = typer.Option(
         "table", "--format", "-f",
@@ -236,22 +283,17 @@ def governance_violations(
     Example:
         seeknal atlas governance violations --severity critical
     """
-    import httpx
     import json
     from tabulate import tabulate
 
-    url = f"http://{host}:{port}/governance/violations"
     params = {}
     if severity:
         params["severity"] = severity
     if status:
         params["status"] = status
 
+    data = _governance_get("/governance/violations", params, host, port)
     try:
-        response = httpx.get(url, params=params, timeout=10.0)
-        response.raise_for_status()
-        data = response.json()
-
         violations = data.get("violations", [])
 
         if format == "json":
@@ -290,9 +332,6 @@ def governance_violations(
             typer.echo(tabulate(rows, headers=headers, tablefmt="simple"))
             typer.echo("")
 
-    except httpx.ConnectError:
-        _echo_error(f"Cannot connect to API server")
-        raise typer.Exit(1)
     except Exception as e:
         _echo_error(f"Error: {e}")
         raise typer.Exit(1)
@@ -304,13 +343,13 @@ def governance_access_requests(
         None, "--status", "-s",
         help="Filter by status (pending, approved, denied)"
     ),
-    host: str = typer.Option(
-        "localhost", "--host", "-h",
-        help="API server host"
+    host: Optional[str] = typer.Option(
+        None, "--host", "-h",
+        help="Host of a local test server (default: the configured Atlas). No sign-in is sent to it."
     ),
-    port: int = typer.Option(
-        8000, "--port", "-p",
-        help="API server port"
+    port: Optional[int] = typer.Option(
+        None, "--port", "-p",
+        help="Port of a local test server (default 8000). No sign-in is sent to it."
     ),
     format: str = typer.Option(
         "table", "--format", "-f",
@@ -322,20 +361,15 @@ def governance_access_requests(
     Example:
         seeknal atlas governance access-requests --status pending
     """
-    import httpx
     import json
     from tabulate import tabulate
 
-    url = f"http://{host}:{port}/governance/access-requests"
     params = {}
     if status:
         params["status"] = status
 
+    data = _governance_get("/governance/access-requests", params, host, port)
     try:
-        response = httpx.get(url, params=params, timeout=10.0)
-        response.raise_for_status()
-        data = response.json()
-
         requests = data.get("requests", [])
 
         if format == "json":
@@ -364,9 +398,6 @@ def governance_access_requests(
             typer.echo(tabulate(rows, headers=headers, tablefmt="simple"))
             typer.echo("")
 
-    except httpx.ConnectError:
-        _echo_error(f"Cannot connect to API server")
-        raise typer.Exit(1)
     except Exception as e:
         _echo_error(f"Error: {e}")
         raise typer.Exit(1)
@@ -382,13 +413,13 @@ def governance_audit_logs(
         20, "--limit", "-l",
         help="Maximum number of events to show"
     ),
-    host: str = typer.Option(
-        "localhost", "--host", "-h",
-        help="API server host"
+    host: Optional[str] = typer.Option(
+        None, "--host", "-h",
+        help="Host of a local test server (default: the configured Atlas). No sign-in is sent to it."
     ),
-    port: int = typer.Option(
-        8000, "--port", "-p",
-        help="API server port"
+    port: Optional[int] = typer.Option(
+        None, "--port", "-p",
+        help="Port of a local test server (default 8000). No sign-in is sent to it."
     ),
     format: str = typer.Option(
         "table", "--format", "-f",
@@ -400,20 +431,15 @@ def governance_audit_logs(
     Example:
         seeknal atlas governance audit-logs --category access --limit 10
     """
-    import httpx
     import json
     from tabulate import tabulate
 
-    url = f"http://{host}:{port}/governance/audit-logs"
     params = {"limit": limit}
     if category:
         params["category"] = category
 
+    data = _governance_get("/governance/audit-logs", params, host, port)
     try:
-        response = httpx.get(url, params=params, timeout=10.0)
-        response.raise_for_status()
-        data = response.json()
-
         events = data.get("events", [])
 
         if format == "json":
@@ -441,9 +467,6 @@ def governance_audit_logs(
             typer.echo(tabulate(rows, headers=headers, tablefmt="simple"))
             typer.echo("")
 
-    except httpx.ConnectError:
-        _echo_error(f"Cannot connect to API server")
-        raise typer.Exit(1)
     except Exception as e:
         _echo_error(f"Error: {e}")
         raise typer.Exit(1)

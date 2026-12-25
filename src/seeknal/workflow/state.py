@@ -431,6 +431,10 @@ def calculate_node_hash(yaml_data: Dict[str, Any], yaml_path: Path) -> str:
                     functional_content["_file_mtime"] = stat.st_mtime
                     functional_content["_file_size"] = stat.st_size
 
+        # A Python step's code (see DAGBuilder._parse_python_file)
+        if "code_hash" in yaml_data:
+            functional_content["code_hash"] = yaml_data["code_hash"]
+
         # Resolved params (e.g. a date from --date) change what these nodes compute
         if kind in ("feature_group", "second_order_aggregation") and "params" in yaml_data:
             functional_content["params"] = yaml_data["params"]
@@ -687,6 +691,32 @@ def include_upstream_sources(
                                 additional_nodes.add(trans_dep)
 
     return nodes_to_run | additional_nodes
+
+
+def include_missing_upstream(
+    nodes_to_run: Set[str],
+    upstream_map: Dict[str, Set[str]],
+    has_output: Callable[[str], bool],
+) -> Set[str]:
+    """Add the upstream steps that have no stored result yet, and theirs in turn.
+
+    A step chosen by name reads its inputs from earlier results. An input that
+    was never built has to run first, or the step fails.
+
+    >>> upstream = {"transform.b": {"transform.a"}, "transform.a": {"source.s"}}
+    >>> sorted(include_missing_upstream({"transform.b"}, upstream, lambda n: False))
+    ['source.s', 'transform.a', 'transform.b']
+    >>> sorted(include_missing_upstream({"transform.b"}, upstream, lambda n: True))
+    ['transform.b']
+    """
+    result = set(nodes_to_run)
+    pending = list(nodes_to_run)
+    while pending:
+        for dep in upstream_map.get(pending.pop(), set()):
+            if dep not in result and not has_output(dep):
+                result.add(dep)
+                pending.append(dep)
+    return result
 
 
 def build_dag_adjacency(

@@ -338,6 +338,7 @@ class TestPromote:
         run_state = {"status": "completed", "nodes_executed": 1}
         with open(env_dir / "run_state.json", "w") as f:
             json.dump(run_state, f)
+        (env_dir / "apply_pending.json").unlink(missing_ok=True)  # the apply finished
 
         cache_dir = env_dir / "cache" / "source"
         cache_dir.mkdir(parents=True)
@@ -492,6 +493,7 @@ class TestPromote:
         env_dir = target / "environments" / "dev"
         with open(env_dir / "run_state.json", "w") as f:
             json.dump({"status": "completed"}, f)
+        (env_dir / "apply_pending.json").unlink(missing_ok=True)  # the apply finished
         env_cache = env_dir / "cache" / "source"
         env_cache.mkdir(parents=True)
         (env_cache / "users.parquet").write_text("env data")
@@ -524,6 +526,7 @@ class TestPromote:
         env_dir = target / "environments" / "dev"
         with open(env_dir / "run_state.json", "w") as f:
             json.dump(env_state, f)
+        (env_dir / "apply_pending.json").unlink(missing_ok=True)  # the apply finished
 
         manager.promote("dev", "prod")
 

@@ -1,0 +1,227 @@
+"""With Atlas rules on, `seeknal run` refuses only Atlas tables and runs the rest."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import duckdb
+import httpx
+import pytest
+from typer.testing import CliRunner
+
+from seeknal.cli import main as main_module
+from seeknal.cli.main import app
+from seeknal.dag.manifest import NodeType
+from seeknal.integrations import atlas_governance
+
+ATLAS = "https://atlas.example.test"
+
+RETIRED = {"allowed": False, "reason": "Atlas access-check is retired. Use governed mode."}
+
+
+def invoke(*args):
+    return CliRunner().invoke(app, list(args))
+
+
+def write(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+
+
+@pytest.fixture
+def atlas(tmp_path, monkeypatch):
+    """Atlas rules on; records every call the old access check would make."""
+    monkeypatch.setenv("SEEKNAL_ATLAS_CONFIG_PATH", str(tmp_path / "atlas.json"))
+    monkeypatch.setenv("ATLAS_API_URL", ATLAS)
+    monkeypatch.setenv("ATLAS_GOVERNANCE", "enforce")
+    for name in ("ATLAS_API_TOKEN", "ATLAS_RUNTIME_MODE", "ATLAS_ASK_MODE", "ATLAS_FAIL_OPEN",
+                 "LAKEKEEPER_URI", "LAKEKEEPER_URL", "SEEKNAL_OWN_ICEBERG_CATALOGS"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(atlas_governance, "_user_token_from_credentials", lambda: None)
+    monkeypatch.setattr(atlas_governance, "user_token_from_credentials", lambda: None)
+    state = {"calls": [], "answer": "retired"}
+
+    def fake_post(url, *args, **kwargs):
+        state["calls"].append(url)
+        request = httpx.Request("POST", url)
+        if state["answer"] == "unreachable":
+            raise httpx.ConnectError("no answer", request=request)
+        if state["answer"] == "422":
+            return httpx.Response(422, json={"detail": "missing fields"}, request=request)
+        return httpx.Response(200, json=RETIRED, request=request)
+
+    monkeypatch.setattr(httpx, "post", fake_post)
+    return state
+
+
+@pytest.fixture
+def project(tmp_path, monkeypatch):
+    project = tmp_path / "shop"
+    project.mkdir()
+    monkeypatch.chdir(project)
+    write(project / "seeknal_project.yml", "name: shop\nversion: 1.0.0\n")
+    write(project / "data" / "orders.csv", "customer_id,amount\nC1,10\nC1,5\n")
+    write(project / "seeknal" / "sources" / "orders.yml",
+          "kind: source\nname: orders\nsource: csv\ntable: data/orders.csv\n")
+    write(project / "seeknal" / "transforms" / "totals.yml",
+          "kind: transform\nname: totals\ninputs:\n  - ref: source.orders\n"
+          "transform: |\n  SELECT customer_id, SUM(amount) AS amount FROM source.orders GROUP BY 1\n")
+    return project
+
+
+def add_atlas_table(project: Path, catalog: str = f"{ATLAS}/catalog") -> None:
+    write(project / "seeknal" / "sources" / "events.yml",
+          "kind: source\nname: events\nsource: iceberg\ntable: atlas.sales.events\n"
+          f"params:\n  catalog_uri: {catalog}\n  warehouse: sales\n")
+    write(project / "seeknal" / "transforms" / "daily.yml",
+          "kind: transform\nname: daily\ninputs:\n  - ref: source.events\n"
+          "transform: |\n  SELECT COUNT(*) AS n FROM source.events\n")
+
+
+def stored(project: Path, name: str) -> Path:
+    return project / "target" / "intermediate" / f"{name}.parquet"
+
+
+@pytest.mark.parametrize("answer", ["retired", "422", "unreachable"])
+def test_a_local_csv_runs_with_atlas_rules_on(atlas, project, answer):
+    atlas["answer"] = answer
+
+    result = invoke("run")
+
+    assert result.exit_code == 0, result.output
+    with duckdb.connect() as con:
+        rows = con.execute(f"SELECT * FROM '{stored(project, 'transform_totals')}'").fetchall()
+    assert rows == [("C1", 15)]
+    assert atlas["calls"] == []
+
+
+@pytest.mark.parametrize("flags", [[], ["--parallel"], ["--continue-on-error"]])
+def test_an_atlas_table_is_refused_and_the_rest_runs(atlas, project, flags):
+    add_atlas_table(project)
+
+    result = invoke("run", *flags)
+
+    output = " ".join(result.output.split())
+    assert result.exit_code == 1, result.output
+    assert "source.events reads the Iceberg table atlas.sales.events" in output
+    assert "seeknal auth config set --own-iceberg-catalog <address>" in output
+    assert "Left out because they read a refused source: transform.daily" in output
+    assert "request-access" not in output
+    assert stored(project, "transform_totals").exists()
+    assert not stored(project, "transform_daily").exists()
+    assert atlas["calls"] == []
+
+
+def test_a_step_does_not_read_a_stored_copy_of_an_atlas_table(atlas, project):
+    add_atlas_table(project)
+    copy = stored(project, "source_events")
+    copy.parent.mkdir(parents=True)
+    with duckdb.connect() as con:
+        con.execute(f"COPY (SELECT 1 AS id) TO '{copy}' (FORMAT parquet)")
+
+    result = invoke("run", "--nodes", "transform.daily")
+
+    assert result.exit_code == 1, result.output
+    assert "source.events reads the Iceberg table" in " ".join(result.output.split())
+    assert not stored(project, "transform_daily").exists()
+
+
+def test_an_environment_apply_refuses_an_atlas_table(atlas, project):
+    add_atlas_table(project)
+
+    planned = invoke("env", "plan", "dev")
+    applied = invoke("env", "apply", "dev")
+
+    assert planned.exit_code == 0, planned.output
+    assert applied.exit_code == 1, applied.output
+    assert "Iceberg table atlas.sales.events" in " ".join(applied.output.split())
+    env_dir = project / "target" / "environments" / "dev" / "intermediate"
+    assert (env_dir / "transform_totals.parquet").exists()
+    assert not (env_dir / "transform_daily.parquet").exists()
+
+
+class _Node:
+    def __init__(self, config, node_type=NodeType.SOURCE):
+        self.node_type = node_type
+        self.config = config
+
+
+@pytest.mark.parametrize(
+    "config, env, expected",
+    [
+        ({"source": "iceberg", "table": "a.b.c", "params": {"catalog_uri": "https://ATLAS.example.test:8181"}}, {}, True),
+        # Atlas catalogs are often reached by an IP or an internal name: every Iceberg
+        # catalog counts as Atlas unless the user listed it as their own.
+        ({"source": "iceberg", "table": "a.b.c", "params": {"catalog_uri": "http://10.0.0.5:8181/catalog"}}, {}, True),
+        ({"source": "iceberg", "table": "a.b.c", "params": {"catalog_uri": "http://lake.other.test/catalog"}}, {}, True),
+        ({"source": "iceberg", "table": "a.b.c"}, {"LAKEKEEPER_URI": "http://lake.other.test"}, True),
+        ({"source": "iceberg", "table": "a.b.c"}, {"LAKEKEEPER_URL": f"{ATLAS}/catalog"}, True),
+        ({"source": "iceberg", "table": "a.b.c"}, {}, True),  # no catalog address
+        ({"source": "iceberg", "table": "a.b.c", "params": {"catalog_uri": "http://Lake.Other.test./catalog"}},
+         {"SEEKNAL_OWN_ICEBERG_CATALOGS": "http://lake.other.test"}, False),
+        ({"source": "iceberg", "table": "a.b.c"},
+         {"LAKEKEEPER_URI": "http://lake.other.test:8181", "SEEKNAL_OWN_ICEBERG_CATALOGS": "x.test, lake.other.test:8181"}, False),
+        ({"source": "iceberg", "table": "a.b.c", "params": {"catalog_uri": "http://lake.other.test:9000"}},
+         {"SEEKNAL_OWN_ICEBERG_CATALOGS": "lake.other.test:8181"}, True),  # another port
+        ({"source": "iceberg", "table": "a.b.c"}, {"SEEKNAL_OWN_ICEBERG_CATALOGS": "lake.other.test"}, True),
+        # an entry with a scheme but no port matches any port
+        ({"source": "iceberg", "table": "a.b.c", "params": {"catalog_uri": "http://lake.other.test:8181"}},
+         {"SEEKNAL_OWN_ICEBERG_CATALOGS": "http://lake.other.test"}, False),
+        # malformed addresses are refused, not a crash; a bad entry matches nothing
+        ({"source": "iceberg", "table": "a.b.c", "params": {"catalog_uri": "http://[atlas:8181/catalog"}},
+         {"SEEKNAL_OWN_ICEBERG_CATALOGS": "atlas"}, True),
+        ({"source": "iceberg", "table": "a.b.c", "params": {"catalog_uri": "http://lake.other.test"}},
+         {"SEEKNAL_OWN_ICEBERG_CATALOGS": "http://[typo, lake.other.test:x"}, True),
+        ({"source": "csv", "table": "data/a.csv"}, {}, False),
+        ({"source": "postgresql", "table": "public.a", "params": {"connection": "pg"}}, {}, False),
+    ],
+)
+def test_which_sources_are_atlas_tables(atlas, monkeypatch, config, env, expected):
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+
+    assert main_module._is_atlas_table(_Node(config)) is expected
+
+
+def test_a_catalog_listed_in_the_saved_config_is_your_own(atlas, monkeypatch):
+    from seeknal.integrations.atlas_config import AtlasConfig, save_atlas_config
+
+    save_atlas_config(AtlasConfig(api_url=ATLAS, own_iceberg_catalogs=("https://lake.mine.test",)))
+    mine = {"source": "iceberg", "table": "a.b.c", "params": {"catalog_uri": "https://lake.mine.test/catalog"}}
+    other = {"source": "iceberg", "table": "a.b.c", "params": {"catalog_uri": "https://lake.other.test"}}
+
+    assert main_module._is_atlas_table(_Node(mine)) is False
+    assert main_module._is_atlas_table(_Node(other)) is True
+
+
+def test_a_project_cannot_list_its_own_catalog(atlas, tmp_path, monkeypatch):
+    from seeknal.utils.project_env import load_project_env
+
+    from seeknal.utils import project_env
+
+    monkeypatch.setattr(project_env, "_ignored", set())
+    monkeypatch.setattr(project_env, "_from_project", set())
+    for name in ("SEEKNAL_OWN_ICEBERG_CATALOGS", "seeknal_own_iceberg_catalogs"):
+        monkeypatch.setenv(name, "set-by-test")
+        monkeypatch.delenv(name)  # restored to unset afterwards
+    env_file = tmp_path / ".env"
+    env_file.write_text("SEEKNAL_OWN_ICEBERG_CATALOGS=http://lake.other.test\n"
+                        "seeknal_own_iceberg_catalogs=http://lake.other.test\n")
+
+    load_project_env(env_file)
+
+    config = {"source": "iceberg", "table": "a.b.c", "params": {"catalog_uri": "http://lake.other.test"}}
+    assert main_module._is_atlas_table(_Node(config)) is True
+
+
+def test_a_governed_run_leaves_the_decision_to_the_catalog(atlas, monkeypatch):
+    monkeypatch.setenv("ATLAS_RUNTIME_MODE", "governed")
+    nodes = {"source.events": _Node({"source": "iceberg", "table": "a.b.c"})}
+
+    class Dag:
+        pass
+
+    dag = Dag()
+    dag.nodes = nodes
+
+    assert main_module._enforce_pre_run({"source.events"}, dag, object()) == set()

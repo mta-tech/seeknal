@@ -703,6 +703,8 @@ params:
   error_message: "Negative values detected in transaction metrics"
 ```
 
+When the input has no rows, a rule has no values to check. It passes, and the run summary lists it as a data quality warning. To require rows, add a `row_count` audit to the input step.
+
 ### Example
 
 ```yaml
@@ -1227,7 +1229,7 @@ seeknal run --show-plan
 # Run all nodes (ignore state)
 seeknal run --full
 
-# Run specific nodes and downstream dependents
+# Run specific nodes (add --with-downstream for the nodes after them)
 seeknal run --nodes customers,orders
 
 # Filter by node type

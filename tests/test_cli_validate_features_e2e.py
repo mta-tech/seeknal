@@ -195,7 +195,7 @@ class TestValidateFeaturesHelp:
         result = runner.invoke(app, ["validate-features", "--help"])
         assert result.exit_code == 0
         assert "validate-features" in result.stdout
-        assert "FEATURE_GROUP" in result.stdout
+        assert "feature_group" in result.stdout.lower()
 
     def test_validate_features_help_shows_mode_option(self):
         """Test that --help shows the --mode option."""

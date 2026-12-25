@@ -157,7 +157,8 @@ Supported types:
 ### Example 4: Run Specific Nodes
 
 ```python
-# Run specific nodes (will also run downstream dependencies)
+# Run specific nodes, plus inputs that have no stored result yet
+# (add with_downstream=True to also run the nodes after them)
 runner = DAGRunner(manifest)
 summary = runner.run(
     nodes=["user_features", "order_features"]

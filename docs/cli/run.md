@@ -32,7 +32,8 @@ into per-entity views in `target/feature_store/`.
 |--------|-------------|
 | `--dry-run` | Show what would be executed without running |
 | `--full`, `-f` | Run all nodes regardless of state; cannot combine with `--tags`, `--nodes` or `--types` |
-| `--nodes`, `-n` | Run specific nodes only (repeatable) |
+| `--nodes`, `-n` | Run only the named nodes (repeatable), plus any upstream node that has no stored result yet and the rules that check them |
+| `--with-downstream` | With `--nodes`, also run every node downstream of the named nodes |
 | `--types`, `-t` | Filter by node types (e.g., `transform,feature_group`) |
 | `--tags` | Select tagged nodes plus their upstream dependencies (repeatable) |
 | `--exclude-tags` | Skip nodes with these tags |
@@ -85,6 +86,16 @@ seeknal run --show-plan
 seeknal run --nodes transform.clean_data --nodes feature_group.user_features
 ```
 
+The named nodes read the stored results of the nodes before them. An upstream
+node that has no stored result yet, for example in a new project, runs first.
+The data-quality rules (`kind: rule`) that check a node of the run also run, when
+all their inputs are in the run or already built. Other
+nodes after the named ones do not run; add `--with-downstream` to run them too:
+
+```bash
+seeknal run --nodes transform.clean_data --with-downstream
+```
+
 ### Run only transforms and feature groups
 
 ```bash
@@ -102,6 +113,11 @@ seeknal run --continue-on-error
 ```bash
 seeknal run --retry 2
 ```
+
+Retries a failing step up to the given number of times, whether it returns a
+failed result or raises an exception (such as a SQL error), even without
+`--continue-on-error`. Iceberg commits that require reconciliation are not
+retried. Note that `--parallel` does not retry failed nodes.
 
 ### Run in parallel
 
@@ -186,6 +202,14 @@ decorator parameters and feature-group/SOA parameters participate in that
 fingerprint; undeclared Python CLI keys do not invalidate every Python node.
 Expect a one-time rerun when moving a pre-2.13.0 project to 2.13.x.
 
+A Python step also reruns when its file's code or PEP 723 header changes.
+Comments and formatting do not count; docstrings do. An edit anywhere in the
+file reruns every step in that file, except Python sources, whose function does
+not run. Edits to code the file imports from elsewhere do not count; use
+`seeknal run --full` after changing such code. Expect a one-time rerun of Python
+steps after upgrading to 2.16.0, and after changing the Python version Seeknal
+runs on.
+
 ## Empty SQL outputs and materialization
 
 A SELECT returning zero rows publishes a typed empty intermediate parquet,
@@ -216,6 +240,54 @@ target/
 ```
 
 Use `seeknal entity list` and `seeknal entity show` to inspect consolidated entities.
+
+## Remote runs (experimental)
+
+Remote execution against Atlas Runtime is included as an experimental client
+behind the user-only environment variable `SEEKNAL_EXPERIMENTAL_REMOTE_RUN=1`
+(a project `.env` cannot turn it on). Its flags (`--remote`, `--detach`,
+`--max-minutes`) and the [`seeknal runs`](runs.md) command group are hidden from
+`--help` and exit with status 2 until that variable is set.
+
+When enabled, the client supports:
+
+- `seeknal run --remote --dry-run` (bundle, compile, and run-check preflight)
+- `seeknal run --remote --detach` (submit a run and print its ULID and digests)
+- `seeknal runs status|cancel|logs`
+
+Without `--env`, remote runs target the `dev` environment on Atlas. Remote runs
+need macOS or Linux for now (Windows is not supported yet).
+
+Released Atlas versions do not offer the remote-run API yet; against such a
+portal the client reports `This Atlas does not offer remote runs yet.` and exits
+with status 2. The protocol may change without notice.
+
+The portal address must use HTTPS (HTTP is allowed only on localhost). Set
+`ATLAS_PORTAL_URL=https://...` (takes precedence over saved config) or run
+`seeknal auth config set --api-url <Atlas API URL> --portal-url https://...`.
+`auth config set` also resets the Keycloak issuer and client ID to the values
+derived from `--api-url`; if you set custom ones, pass them again or use
+`ATLAS_PORTAL_URL`.
+
+Remote bundles only include `seeknal_project.yml`, `pyproject.toml`, `uv.lock`,
+`.python-version`, and `.yml`, `.yaml`, `.py`, `.sql`, and `.py.lock` files
+under `seeknal/`. They refuse symlinks, non-regular files, and these denied
+paths (case-insensitive):
+
+- `profiles.yml` and `.env*`
+- `target/` (top level), `.seeknal/`, `.venv/`, `__pycache__/`, `.git/` (the
+  local-only `.git`, `.venv`, and `__pycache__` trees anywhere, and top-level
+  `target` and `.seeknal`, are silently pruned before scanning; nested `target/`
+  or `.seeknal/` paths are refused)
+- files whose name contains `.duckdb`
+- `*.pem`, `*.key`, `*.p12`, and `id_*` / `id_*.pub`
+- data files: `.csv`, `.tsv`, `.parquet`, `.jsonl`, `.avro`, `.orc`, `.xlsx`
+
+`.seeknalignore` does not exempt denied files. Bundle scanning also refuses
+literal secrets (including YAML keys ending in `password`, `passwd`, `secret`,
+`token`, `api_key`, `private_key`, `access_key`, `secret_key`, `client_secret`,
+or `credentials`, connection strings with `://user:pass@`, private key headers,
+and AWS-style keys), while allowing `${VAR}` and `{{ env:VAR }}` references.
 
 ## See Also
 

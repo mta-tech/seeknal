@@ -194,6 +194,23 @@ my_project/
 └── profiles.yml               # Credentials (gitignored)
 ```
 
+## How Seeknal Reads Python Files
+
+- `seeknal parse`, `plan` and `run` import each Python file under `seeknal/` to
+  find its steps. Files under `seeknal/common/` and `seeknal/templates/`, and
+  files whose names start with `_`, are skipped. The project root is on
+  `sys.path`, so a file can import a package that sits next to `seeknal/`, such
+  as `my_project/helpers/`.
+- If a file cannot be imported, the command stops with an error that names the
+  file. Import a package that only the step's PEP 723 dependencies provide
+  inside the step's function, not at the top of the file.
+- A transform, feature group or second-order aggregation must return a pandas
+  DataFrame (a feature group may return a FeatureFrame). One that returns
+  nothing, or another kind of object, fails. A Python source's function does
+  not run during `seeknal run`.
+- Editing a file's code or PEP 723 header reruns its steps on the next
+  `seeknal run`. Comments and formatting do not; docstrings do.
+
 ## Best Practices
 
 ### 1. Use Descriptive Node Names

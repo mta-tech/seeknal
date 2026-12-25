@@ -29,7 +29,7 @@ seeknal validate
 # 3. Test database connection
 python -c "from seeknal.request import get_db_session; print('DB OK')"
 
-# 4. Check Python version (must be 3.11+)
+# 4. Check Python version (must be 3.11.5+)
 python --version
 ```
 

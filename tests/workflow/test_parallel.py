@@ -546,3 +546,173 @@ class TestParallelSummary:
 
         captured = capsys.readouterr()
         assert "Failed nodes:" not in captured.out
+
+
+# ---------------------------------------------------------------------------
+# One DuckDB connection is not safe to use from several threads at once
+# ---------------------------------------------------------------------------
+
+
+class TestParallelConnections:
+    """Each node in a parallel layer gets its own cursor and config copy."""
+
+    def test_nodes_in_a_layer_do_not_share_the_connection_or_config(self, tmp_path):
+        import threading
+
+        import duckdb
+
+        from seeknal.workflow.executors.base import ExecutionContext
+
+        shared = duckdb.connect(":memory:")
+        shared_config = {"keep": 1}
+        ctx = ExecutionContext(
+            project_name="p",
+            workspace_path=tmp_path,
+            target_path=tmp_path / "target",
+            duckdb_connection=shared,
+            config=shared_config,
+        )
+        seen = {}
+        both_started = threading.Barrier(2, timeout=5)
+
+        def fake_execute(self, node):
+            conn = self.exec_context.get_duckdb_connection()
+            self.exec_context.config["node"] = node.id
+            both_started.wait()  # the two nodes really overlap
+            seen[node.id] = (conn, self.exec_context.config)
+            conn.execute("SELECT 1").fetchall()
+            return {"status": "success", "row_count": 0}
+
+        n1 = _make_node("a")
+        n2 = _make_node("b")
+        runner = DAGRunner(_make_manifest(n1, n2), target_path=tmp_path, exec_context=ctx)
+        with patch.object(DAGRunner, "_execute_by_type", fake_execute):
+            summary = ParallelDAGRunner(runner, max_workers=2).run({n1.id, n2.id})
+
+        assert summary.successful_nodes == 2
+        (conn_a, config_a), (conn_b, config_b) = seen[n1.id], seen[n2.id]
+        assert conn_a is not shared and conn_b is not shared and conn_a is not conn_b
+        assert config_a is not shared_config and config_b is not shared_config
+        assert config_a["node"] == n1.id and config_b["node"] == n2.id
+        assert shared_config == {"keep": 1}
+        assert runner.exec_context is ctx and ctx.duckdb_connection is shared
+
+    def test_node_databases_have_their_own_spill_folder_and_share_of_resources(self, tmp_path):
+        """Databases spilling to one folder at once crash the process (DuckDB)."""
+        import threading
+
+        from seeknal.workflow.executors.base import ExecutionContext
+
+        ctx = ExecutionContext(project_name="p", workspace_path=tmp_path, target_path=tmp_path / "t")
+        settings = {}
+        both_started = threading.Barrier(2, timeout=5)
+
+        def fake_execute(self, node):
+            both_started.wait()
+            rows = self.exec_context.get_duckdb_connection().execute(
+                "SELECT name, value FROM duckdb_settings() "
+                "WHERE name IN ('temp_directory', 'threads', 'memory_limit')"
+            ).fetchall()
+            settings[node.id] = dict(rows)
+            return {"status": "success", "row_count": 0}
+
+        n1 = _make_node("a")
+        n2 = _make_node("b")
+        runner = DAGRunner(_make_manifest(n1, n2), target_path=tmp_path, exec_context=ctx)
+        with patch.object(DAGRunner, "_execute_by_type", fake_execute):
+            ParallelDAGRunner(runner, max_workers=2).run({n1.id, n2.id})
+
+        temp_a, temp_b = settings[n1.id]["temp_directory"], settings[n2.id]["temp_directory"]
+        assert temp_a != temp_b
+        assert all(Path(t).parent == ctx.target_path / ".duckdb_tmp" for t in (temp_a, temp_b))
+        assert not Path(temp_a).exists() and not Path(temp_b).exists()
+        import os
+
+        assert int(settings[n1.id]["threads"]) == max(1, (os.cpu_count() or 1) // 2)
+
+
+def _write_two_branch_project(root):
+    (root / "data").mkdir()
+    rows = "\n".join(f"{i},{'abcd'[i % 4]},{i % 100}" for i in range(20000))
+    (root / "data" / "sales.csv").write_text("id,cat,amount\n" + rows + "\n")
+    (root / "seeknal" / "sources").mkdir(parents=True)
+    (root / "seeknal" / "transforms").mkdir(parents=True)
+    (root / "seeknal_project.yml").write_text("name: parallel_check\n")
+    for s in ("a", "b"):
+        (root / "seeknal" / "sources" / f"sales_{s}.yml").write_text(
+            f'kind: source\nname: sales_{s}\nsource: csv\ntable: "data/sales.csv"\n'
+        )
+        (root / "seeknal" / "transforms" / f"total_{s}.yml").write_text(
+            f"kind: transform\nname: total_{s}\ntransform: |\n"
+            f"  SELECT cat, SUM(amount) AS total FROM ref('source.sales_{s}') GROUP BY cat\n"
+            f"inputs:\n  - ref: source.sales_{s}\n"
+        )
+    (root / "seeknal" / "feature_groups").mkdir()
+    (root / "seeknal" / "feature_groups" / "cat_features.yml").write_text(
+        "kind: feature_group\nname: cat_features\n"
+        "entity:\n  name: category\n  join_keys: [cat]\n"
+        "materialization:\n  event_time_col: event_time\n"
+        "  offline:\n    enabled: true\n    format: parquet\n"
+        "features:\n  total: { dtype: int }\n"
+        "transform: |\n  SELECT cat, total, DATE '2026-01-01' AS event_time FROM source\n"
+        "inputs:\n  - ref: transform.total_a\n"
+    )
+    # Two aggregations in one layer read the same transform.
+    (root / "seeknal" / "transforms" / "orders.yml").write_text(
+        "kind: transform\nname: orders\ntransform: |\n"
+        "  SELECT id % 50 AS customer_id, amount, DATE '2026-01-01' + CAST(id % 7 AS INTEGER) AS event_time\n"
+        "  FROM ref('source.sales_b')\n"
+        "inputs:\n  - ref: source.sales_b\n"
+    )
+    (root / "seeknal" / "aggregations").mkdir()
+    for name in ("spend_x", "spend_y"):
+        (root / "seeknal" / "aggregations" / f"{name}.yml").write_text(
+            f"kind: aggregation\nname: {name}\nid_col: customer_id\n"
+            "feature_date_col: event_time\napplication_date_col: event_time\n"
+            "features:\n  - name: amount\n    basic: [sum]\ninputs:\n  - ref: transform.orders\n"
+        )
+    # Two steps in the last layer read the same transform from the layer before.
+    for name, op in (("top_cat", "max"), ("low_cat", "min")):
+        (root / "seeknal" / "transforms" / f"{name}.yml").write_text(
+            f"kind: transform\nname: {name}\ntransform: |\n"
+            f"  SELECT {op}(total) AS total FROM ref('transform.total_a')\n"
+            f"inputs:\n  - ref: transform.total_a\n"
+        )
+
+
+def test_parallel_run_of_a_real_project_finishes(tmp_path):
+    """Before the fix, 2 sources + 2 transforms hung or failed in most runs.
+
+    The last layer has two steps that read the same transform, so they
+    must not clash when they load it, and so do two aggregations. A parallel
+    run also builds the entity feature store, as a normal run does.
+    """
+    import subprocess
+    import sys
+
+    import duckdb
+
+    project = tmp_path / "project"
+    project.mkdir()
+    _write_two_branch_project(project)
+    run = "import sys; from seeknal.cli.main import main; sys.argv = ['seeknal'] + sys.argv[1:]; main()"
+    for attempt in range(6):
+        result = subprocess.run(
+            [sys.executable, "-c", run, "run", "--full", "--parallel"],
+            cwd=project, capture_output=True, text=True, timeout=60,
+        )
+        assert result.returncode == 0, (attempt, result.stdout[-2000:], result.stderr[-2000:])
+    for s in ("a", "b"):
+        path = project / "target" / "intermediate" / f"transform_total_{s}.parquet"
+        totals = duckdb.sql(f"SELECT sum(total) FROM '{path}'").fetchall()[0][0]
+        assert totals == sum(i % 100 for i in range(20000))
+    per_cat = [sum(i % 100 for i in range(20000) if i % 4 == k) for k in range(4)]
+    for name, expected in (("top_cat", max(per_cat)), ("low_cat", min(per_cat))):
+        path = project / "target" / "intermediate" / f"transform_{name}.parquet"
+        assert duckdb.sql(f"SELECT total FROM '{path}'").fetchall()[0][0] == expected
+    for name in ("spend_x", "spend_y"):
+        path = project / "target" / "aggregation" / name / "result.parquet"
+        total = duckdb.sql(f"SELECT sum(amount_sum) FROM '{path}'").fetchall()[0][0]
+        assert total == sum(i % 100 for i in range(20000)), name
+    entity = project / "target" / "feature_store" / "category" / "features.parquet"
+    assert duckdb.sql(f"SELECT count(*) FROM '{entity}'").fetchall()[0][0] == 4

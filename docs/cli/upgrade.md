@@ -1,13 +1,45 @@
 ---
-summary: Upgrade to Seeknal 2.15.5 and migrate existing pipeline configuration
-read_when: You are upgrading a 2.15.4, 2.15.3, 2.15.2, 2.15.1, 2.15.0, 2.14.0, 2.13.0 or 2.12.1 project, configuring report-server API keys, checking Atlas governance opt-in, or checking conditional Iceberg backfill behavior
+summary: Upgrade to Seeknal 2.16.0 and migrate existing pipeline configuration
+read_when: You are upgrading a 2.15.5, 2.15.4, 2.15.3, 2.15.2, 2.15.1, 2.15.0, 2.14.0, 2.13.0 or 2.12.1 project, configuring report-server API keys, checking Atlas governance opt-in, or checking conditional Iceberg backfill behavior
 related:
   - run
   - iceberg-upsert
   - docs
 ---
 
-# Upgrading to 2.15.5
+# Upgrading to 2.16.0
+
+## Upgrading from 2.15.5 to 2.16.0
+
+No database or catalog migration is required, and chats saved with 2.15 resume.
+Check your environment first:
+
+- Python must be 3.11.5 or newer: run `python --version`.
+- Seeknal needs pydantic-ai-slim 2.80 to 2.82. If another package in the same
+  environment needs pydantic-ai 1, install Seeknal in its own virtual
+  environment.
+
+Then check your project for these changes:
+
+- **Audits.** `seeknal run` now runs each step's `audits:`. A failing
+  `severity: error` audit fails the run. Run `seeknal audit` after a run to see
+  which would fail, and set `severity: warn` where an audit should only warn.
+- **`--nodes`.** `seeknal run --nodes X` runs only `X` (and inputs that were never
+  built). Scripts that relied on it running everything after `X` need
+  `--with-downstream`.
+- **Python steps.** Every Python step reruns once. A Python file that cannot be
+  imported now fails `plan` and `run`, and a step that returns `None` fails.
+- **Feature store.** `seeknal run` copies a project's features from
+  `/tmp/feature_store/<project>` to `target/offline_store/` once. Python code that
+  calls `OfflineStoreDuckDB()` or `OnlineStoreDuckDB()` without a path now uses
+  `~/.seeknal/feature_store` and `~/.seeknal/feature_store_online`; pass a path to
+  keep using `/tmp`.
+- **Environments.** `seeknal env apply` exits with an error when a step fails, and
+  `seeknal env promote` needs a successful apply of the current plan.
+
+See the [2.16.0 release notes](../releases/2.16.0.md).
+
+## Earlier 2.15 releases
 
 2.15.0 was [released on 2026-12-15](https://github.com/mta-tech/seeknal/releases/tag/v2.15.0).
 2.15.1 and 2.15.2 are security fix releases on top of it, and 2.15.3, 2.15.4
@@ -36,13 +68,15 @@ No database or catalog migration is required.
   must become `- ref: transform.clean`.
 - **Aggregations.** If an aggregation has `inputs:` and no `source:`, run it once
   with `seeknal run --nodes aggregation.<name>`: its stored result can come from
-  another transform. This also runs the steps after it, and an Iceberg target in
-  `append` mode gets those rows again. If it has more than one input, first put the
+  another transform. Up to 2.15.5 this also runs the steps after it (from 2.16, add
+  `--with-downstream` for that), and an Iceberg target in `append` mode gets those
+  rows again. If it has more than one input, first put the
   one it must read at the top of the list, or name it with `source:`.
 - **Feature groups.** A feature group that was changed on its own with an earlier
   version can still have old features. Run it once with
-  `seeknal run --nodes feature_group.<name>`. This also runs the steps after it,
-  and an Iceberg target in `append` mode gets those rows again.
+  `seeknal run --nodes feature_group.<name>`. Up to 2.15.5 this also runs the steps
+  after it (from 2.16, add `--with-downstream` for that), and an Iceberg target in
+  `append` mode gets those rows again.
 - **Environments.** Run `seeknal env plan` and `seeknal env apply` again before
   you promote an environment that was applied more than once.
 

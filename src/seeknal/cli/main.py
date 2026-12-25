@@ -240,6 +240,42 @@ from seeknal.cli.dataset import dataset_app  # ty: ignore[unresolved-import]
 
 app.add_typer(dataset_app, name="dataset")
 
+# Experimental Atlas remote-run commands (hidden until GA), loaded lazily so
+# importing `seeknal.cli.main` does not pull in remote compiler or client code.
+class _LazyRunsGroup(typer.core.TyperGroup):
+    def _load(self):
+        from seeknal.cli.runs import runs_app as _real_runs_app
+
+        return typer.main.get_command(_real_runs_app)
+
+    def list_commands(self, ctx):
+        return self._load().list_commands(ctx)
+
+    def get_command(self, ctx, cmd_name: str):
+        return self._load().get_command(ctx, cmd_name)
+
+
+runs_app = typer.Typer(
+    name="runs",
+    help="Inspect, follow, and cancel Atlas remote runs.",
+    cls=_LazyRunsGroup,
+)
+
+
+@runs_app.callback()
+def _runs_experimental_gate() -> None:
+    if os.getenv("SEEKNAL_EXPERIMENTAL_REMOTE_RUN", "").strip().casefold() not in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }:
+        _echo_error("Remote runs are experimental. Set SEEKNAL_EXPERIMENTAL_REMOTE_RUN=1 to try them.")
+        raise typer.Exit(2)
+
+
+app.add_typer(runs_app, name="runs", hidden=True)
+
 # Virtual environment management
 env_app = typer.Typer(
     help="Virtual environments for safe pipeline development (plan/apply/promote)"
@@ -1029,7 +1065,7 @@ agent_harness:
     enabled: false
     context_manager: auto
     context_manager_max_tokens:
-    eviction_token_limit: 20000
+    eviction_token_limit: 20000  # no effect
     patch_tool_calls: true
     microcompact:
       enabled: true
@@ -1652,7 +1688,7 @@ classifier:
 
 
 def _source_fqtn(node: Any) -> Optional[str]:
-    """Resolve a source node's fully-qualified table id for governance checks.
+    """Resolve a source node's fully-qualified table id for messages about Atlas tables.
 
     Source nodes carry their config in ``node.config`` (an alias for the parsed
     YAML). The resolution prefers the most-qualified identifier available:
@@ -1665,12 +1701,6 @@ def _source_fqtn(node: Any) -> Optional[str]:
       to ``table`` to make the id as qualified as the engine can determine here.
     * Otherwise the bare ``config.table`` (e.g. ``namespace.table`` or a single name)
       is returned.
-
-    Warehouse-context assumption: when no warehouse/catalog is resolvable from the
-    node config (common for csv/postgresql sources, whose ``table`` is a path or
-    ``schema.table``), we fall back to the most-qualified string available. Atlas-side
-    normalization is expected to canonicalize the remaining qualifier (project/env
-    defaults) when matching the resource against policy.
 
     Args:
         node: A DAG source node exposing ``config`` (parsed YAML) and ``kind``.
@@ -1700,7 +1730,7 @@ def _source_fqtn(node: Any) -> Optional[str]:
         return f"{warehouse.strip()}.{table}"
 
     # No warehouse/catalog context resolvable from node config; emit the most
-    # qualified string we have. Atlas-side normalization covers the remainder.
+    # qualified string we have.
     return table
 
 
@@ -1715,55 +1745,120 @@ def _governance_gate() -> Any:
         raise typer.Exit(1)
 
 
-def _enforce_pre_run(nodes_to_run: set, dag_builder: Any, gate: Any) -> None:
-    """Enforce Atlas read access for every source node about to run.
+def _is_atlas_table(node: Any) -> bool:
+    """Whether a source may read an Atlas table: decided here, never by the project.
 
-    For each node in ``nodes_to_run`` whose type is ``SOURCE``, the fully-qualified
-    table id is resolved via :func:`_source_fqtn` and access-checked against the
-    Atlas gate. A denial aborts the whole run with exit code 1 and a hint pointing
-    the user at ``seeknal gov request-access``.
+    Atlas tables are Iceberg tables in the Atlas catalog, which is often reached by an
+    IP or an internal name, so every Iceberg source counts as one unless its catalog
+    address (``params.catalog_uri``, which includes the profile's ``source_defaults``,
+    else ``LAKEKEEPER_URI``/``LAKEKEEPER_URL``) is one the user listed as their own:
+    ``SEEKNAL_OWN_ICEBERG_CATALOGS`` or ``seeknal auth config set --own-iceberg-catalog``.
+    An entry matches the catalog's host name, and its port when the entry gives one.
+    Other sources (files, own databases) are not Atlas tables.
+    """
+    from seeknal.integrations.atlas_config import catalog_address, own_iceberg_catalogs
+    from seeknal.utils.lakekeeper import lakekeeper_uri_from_env
+
+    config = getattr(node, "config", None) or {}
+    if str(config.get("source", "")).strip().lower() != "iceberg":
+        return False
+    params = config.get("params")
+    catalog = params.get("catalog_uri") if isinstance(params, dict) else None
+    catalog = str(catalog or lakekeeper_uri_from_env() or "").strip()
+    if not catalog:
+        return True
+
+    host, port = catalog_address(catalog, scheme_port=True)
+    for entry in own_iceberg_catalogs():
+        own_host, own_port = catalog_address(entry, scheme_port=False)
+        if host and own_host == host and (own_port is None or own_port == port):
+            return False
+    return True
+
+
+def _enforce_pre_run(nodes_to_run: set, dag_builder: Any, gate: Any) -> set:
+    """With Atlas rules on, leave out the sources that read Atlas tables.
+
+    A local run cannot read Atlas tables while the rules are on: Atlas decides access
+    and masking where the rows come from, which a local run does not use yet. Each such
+    source in the run or upstream of it (a stored copy counts too) is refused with one
+    sentence, and every step of the run that reads it, directly or later, is left out;
+    the caller runs the rest and ends the run with exit code 1. Other sources are not
+    sent to Atlas.
 
     Args:
         nodes_to_run: Set of node ids selected for execution.
-        dag_builder: The built DAG (``dag_builder.nodes`` maps id -> source node).
-        gate: An active governance gate, or ``None`` to skip enforcement entirely
-            (Atlas not configured -> no behavior change).
+        dag_builder: The built DAG or manifest (``nodes`` maps id -> node).
+        gate: The governance gate, or ``None`` when Atlas rules are off.
 
-    Raises:
-        typer.Exit: With code 1 when Atlas denies read access to a source.
+    Returns:
+        The node ids to leave out; empty when the rules are off, or in a governed
+        Atlas run, where the catalog decides each read.
     """
 
-    if gate is None:
-        return
-
     from seeknal.dag.manifest import NodeType
-    from seeknal.integrations.atlas_client import AtlasPolicyDenied
-    from seeknal.integrations.atlas_governance import user_sub_from_credentials
+    from seeknal.integrations.atlas_governance import governed_mode_active
 
-    actor = user_sub_from_credentials()
+    if gate is None or governed_mode_active():
+        return set()
 
-    for node_id in nodes_to_run:
+    def closure(start: set, step: Any) -> set:
+        found, todo = set(start), list(start)
+        while todo:
+            for other in step(todo.pop()):
+                if other not in found:
+                    found.add(other)
+                    todo.append(other)
+        return found
+
+    parents = getattr(dag_builder, "get_upstream", None) or dag_builder.get_upstream_nodes
+    children = getattr(dag_builder, "get_downstream", None) or dag_builder.get_downstream_nodes
+
+    refused = set()
+    for node_id in sorted(closure(set(nodes_to_run), parents)):
         node = dag_builder.nodes.get(node_id)
-        if node is None:
-            continue
         node_type = getattr(node, "node_type", None) or getattr(node, "kind", None)
-        if node_type is not NodeType.SOURCE:
+        if node is None or node_type is not NodeType.SOURCE or not _is_atlas_table(node):
             continue
-        fqtn = _source_fqtn(node)
-        if not fqtn:
-            continue
-        try:
-            gate.enforce_access(resource=fqtn, action="read", actor=actor)
-        except AtlasPolicyDenied as exc:
-            _echo_error(f"Access denied for source '{fqtn}': {exc}")
-            _echo_info(f'Run: seeknal gov request-access {fqtn} --reason "<why>"')
-            raise typer.Exit(1)
+        refused.add(node_id)
+        _echo_error(
+            f"{node_id} reads the Iceberg table {_source_fqtn(node) or '(unknown)'}, which "
+            "may be an Atlas table: a local run cannot read it while Atlas rules are on, so "
+            "it is left out. If its catalog is your own, list it with "
+            "`seeknal auth config set --own-iceberg-catalog <address>`."
+        )
+
+    left_out = closure(refused, children) & nodes_to_run
+    after = sorted(left_out - refused)
+    if after:
+        _echo_warning(f"Left out because they read a refused source: {', '.join(after)}")
+    return left_out
 
 
 @app.command()
 def run(
     dry_run: bool = typer.Option(
         False, "--dry-run", help="Show what would be executed without running"
+    ),
+    remote: bool = typer.Option(
+        False,
+        "--remote",
+        help="Use Atlas Runtime with --dry-run or --detach (experimental)",
+        hidden=True,
+    ),
+    detach: bool = typer.Option(
+        False,
+        "--detach",
+        help="Submit a remote run and return its run ID (experimental)",
+        hidden=True,
+    ),
+    max_minutes: Optional[int] = typer.Option(
+        None,
+        "--max-minutes",
+        min=1,
+        max=1425,
+        help="Remote run wall-time limit (default: 60, experimental)",
+        hidden=True,
     ),
     # YAML pipeline execution flags
     full: bool = typer.Option(
@@ -1773,7 +1868,16 @@ def run(
         help="Run all nodes regardless of state (ignore incremental run cache)",
     ),
     nodes: Optional[List[str]] = typer.Option(
-        None, "--nodes", "-n", help="Run specific nodes only (e.g., --nodes transform.clean_data)"
+        None,
+        "--nodes",
+        "-n",
+        help="Run specific nodes only (e.g., --nodes transform.clean_data), plus any "
+        "upstream node that has no stored result yet",
+    ),
+    with_downstream: bool = typer.Option(
+        False,
+        "--with-downstream",
+        help="With --nodes, also run every node downstream of the named nodes",
     ),
     types: Optional[List[str]] = typer.Option(
         None, "--types", "-t", help="Filter by node types (e.g., --types transform,feature_group)"
@@ -1935,6 +2039,23 @@ def run(
         # Custom parameters available as {{ key }} in source/transform SQL
         seeknal run --params '{"region": "EU", "tier": "gold"}'
     """
+    # Gate experimental remote-run flags before validation, bundle build, or network calls.
+    if remote or detach or max_minutes is not None:
+        from seeknal.integrations.atlas_runs import (
+            EXPERIMENTAL_REMOTE_RUN_MESSAGE,
+            experimental_remote_run_enabled,
+        )
+
+        if not experimental_remote_run_enabled():
+            _echo_error(EXPERIMENTAL_REMOTE_RUN_MESSAGE)
+            raise typer.Exit(2)
+
+        from seeknal.remote import WINDOWS_REMOTE_UNSUPPORTED_MESSAGE, is_windows_platform
+
+        if is_windows_platform():
+            _echo_error(WINDOWS_REMOTE_UNSUPPORTED_MESSAGE)
+            raise typer.Exit(1)
+
     # --full selects every node, so combining it with a node selection would
     # silently run (and materialize) far more than the user asked for.
     if full and (tags or nodes or types):
@@ -1949,9 +2070,51 @@ def run(
             f"to run everything."
         )
         raise typer.Exit(1)
+    if with_downstream and not nodes:
+        _echo_error("--with-downstream needs --nodes: it adds the nodes after the named ones.")
+        raise typer.Exit(1)
+    if with_downstream and env is not None:
+        _echo_error("--with-downstream cannot be used with --env: an environment run uses its plan.")
+        raise typer.Exit(1)
+    if remote and with_downstream:
+        _echo_error("--with-downstream cannot be used with --remote.")
+        raise typer.Exit(2)
+    if detach and not remote:
+        _echo_error("--detach requires --remote.")
+        raise typer.Exit(2)
+    if remote and dry_run and detach:
+        _echo_error("Choose either --dry-run or --detach with --remote, not both.")
+        raise typer.Exit(2)
+    if remote and not dry_run and not detach:
+        _echo_error("Remote log following is not available yet; use --dry-run or --detach.")
+        raise typer.Exit(2)
+    if not remote and max_minutes is not None:
+        _echo_error("--max-minutes requires --remote.")
+        raise typer.Exit(2)
+    if remote and (nodes or types or tags or exclude_tags):
+        _echo_error("Remote runs require the full pipeline; selection flags are not available yet.")
+        raise typer.Exit(2)
+    if remote and profile:
+        _echo_error("--profile cannot be used with --remote; Atlas provides the environment descriptor.")
+        raise typer.Exit(2)
+    if remote and materialize is not None:
+        _echo_error("--materialize/--no-materialize cannot be used with --remote.")
+        raise typer.Exit(2)
+    if remote and show_plan:
+        _echo_error("--show-plan cannot be combined with the Atlas remote preflight.")
+        raise typer.Exit(2)
+    if remote and (start_date or end_date):
+        _echo_error("--start-date/--end-date are not available for remote runs; use --start/--end.")
+        raise typer.Exit(2)
+    if remote and verbose:
+        _echo_error("--verbose is not available for the remote preflight.")
+        raise typer.Exit(2)
+    if remote and param_run_id:
+        _echo_error("--run-id cannot be used with --remote.")
+        raise typer.Exit(2)
 
     # Environment mode: delegate to shared helper
-    if env is not None:
+    if env is not None and not remote:
         from pathlib import Path
 
         project_path = Path.cwd().resolve()
@@ -1971,6 +2134,7 @@ def run(
     # Build CLI overrides for parameter resolution.
     # --params provides the base; dedicated flags below override matching keys.
     cli_overrides: dict[str, Any] = {}
+    remote_params: dict[str, Any] = {}
     if params:
         import json as _json
 
@@ -1983,6 +2147,7 @@ def run(
             _echo_error('--params must be a JSON object, e.g. \'{"region": "EU"}\'')
             raise typer.Exit(1)
         cli_overrides.update(parsed)
+        remote_params.update(parsed)
     if param_date:
         parse_date_safely(param_date, "--date")
         cli_overrides["date"] = param_date
@@ -1997,6 +2162,160 @@ def run(
     if end_date:
         cli_overrides["end_date"] = end_date
 
+    if remote:
+        from pathlib import Path
+
+        from seeknal.integrations.atlas_runs import (
+            PORTAL_HTTPS_ERROR,
+            PORTAL_NOT_CONFIGURED_ERROR,
+            REMOTE_RUN_UNAVAILABLE_MESSAGE,
+            RemoteRunUnavailable,
+            RunCheckDenied,
+            RunClientError,
+            RunSubmitOutcomeUnknown,
+        )
+        from seeknal.remote._contracts.errors import ContractError
+        from seeknal.remote.bundle import BundleError
+        from seeknal.remote.compile import CompileError
+        from seeknal.remote.dry_run import (
+            RemoteDryRunError,
+            run_remote_detached,
+            run_remote_dry_run,
+        )
+
+        try:
+            remote_runner = run_remote_dry_run if dry_run else run_remote_detached
+            result = remote_runner(
+                project_dir=Path.cwd(),
+                env=env or "dev",
+                run_date=param_date,
+                params=remote_params,
+                start=start,
+                end=end,
+                backfill=backfill,
+                restate=restate,
+                continue_on_error=continue_on_error,
+                retry=retry,
+                parallel=parallel,
+                max_workers=max_workers,
+                max_run_minutes=max_minutes or 60,
+            )
+        except RunCheckDenied as exc:
+            _echo_error(
+                "Atlas denied the remote dry-run."
+                if dry_run
+                else "Atlas denied the remote submission."
+            )
+            safe_reasons = {
+                "can_select", "masked_column", "can_insert", "can_create_table",
+                "can_insert_or_create_table", "can_use", "connection_authz_unavailable",
+            }
+            denials = exc.denials
+            if (
+                isinstance(denials, tuple)
+                and 1 <= len(denials) <= 2000
+                and all(
+                    getattr(denial, "resource_type", None) in ("table", "connection")
+                    and getattr(denial, "action", None) in ("read", "write", "use")
+                    and isinstance(getattr(denial, "reason", None), str)
+                    and getattr(denial, "reason", None) in safe_reasons
+                    for denial in denials
+                )
+            ):
+                for denial in denials:
+                    typer.echo(
+                        f"  {denial.resource_type}: {denial.action} ({denial.reason})"
+                    )
+            raise typer.Exit(3) from exc
+        except BundleError as exc:
+            if exc.code == "platform_unsupported":
+                _echo_error(str(exc))
+                raise typer.Exit(1) from exc
+            _echo_error("Remote bundle validation failed.")
+            problems = getattr(exc, "problems", None) or []
+            max_lines = 20
+            for problem in problems[:max_lines]:
+                if not isinstance(problem, dict):
+                    continue
+                path_text = str(problem.get("path") or "<unknown>")
+                reason_text = str(problem.get("reason") or exc.code)
+                line_num = problem.get("line")
+                line_suffix = f":{line_num}" if isinstance(line_num, int) and not isinstance(line_num, bool) else ""
+                hint_text = problem.get("hint")
+                hint_suffix = f" ({hint_text})" if isinstance(hint_text, str) and hint_text else ""
+                typer.echo(f"  {path_text}{line_suffix}: {reason_text}{hint_suffix}")
+            remaining = len(problems) - max_lines
+            if remaining > 0:
+                typer.echo(f"  ... and {remaining} more")
+            raise typer.Exit(1) from exc
+        except CompileError as exc:
+            code = getattr(exc, "code", "compile_failed")
+            _echo_error(
+                "The Atlas environment does not support this Seeknal compiler version."
+                if code == "compiler_version_unsupported"
+                else "Remote compilation failed."
+            )
+            raise typer.Exit(4 if code == "compiler_version_unsupported" else 1) from exc
+        except ContractError as exc:
+            _echo_error("Remote preflight validation failed.")
+            raise typer.Exit(1) from exc
+        except RunSubmitOutcomeUnknown as exc:
+            _echo_error("Atlas submission outcome is unknown. Do not retry automatically.")
+            raise typer.Exit(1) from exc
+        except RemoteRunUnavailable as exc:
+            _echo_error(str(exc) or REMOTE_RUN_UNAVAILABLE_MESSAGE)
+            raise typer.Exit(2) from exc
+        except RunClientError as exc:
+            if str(exc) == PORTAL_HTTPS_ERROR:
+                _echo_error(PORTAL_HTTPS_ERROR)
+                raise typer.Exit(2) from exc
+            _echo_error("Atlas remote request failed.")
+            raise typer.Exit(1) from exc
+        except RemoteDryRunError as exc:
+            if exc.code == "atlas_portal_not_configured":
+                _echo_error(PORTAL_NOT_CONFIGURED_ERROR)
+                raise typer.Exit(2) from exc
+            _echo_error("Atlas remote dry-run failed.")
+            raise typer.Exit(1) from exc
+        import re as _re
+
+        if detach:
+            run_id = getattr(result, "run_id", None)
+            bundle_digest = getattr(result, "bundle_sha256", None)
+            plan_digest = getattr(result, "plan_sha256", None)
+            if (
+                not isinstance(run_id, str)
+                or not _re.fullmatch(r"[0-7][0-9A-HJKMNP-TV-Z]{25}", run_id)
+                or any(
+                    not isinstance(value, str) or not _re.fullmatch(r"[0-9a-f]{64}", value)
+                    for value in (bundle_digest, plan_digest)
+                )
+            ):
+                _echo_error("Atlas submission outcome is unknown. Do not retry automatically.")
+                raise typer.Exit(1)
+            typer.echo(f"run_id: {run_id}")
+            typer.echo(f"bundle_sha256: {bundle_digest}")
+            typer.echo(f"plan_sha256: {plan_digest}")
+            return
+
+        digests = (
+            getattr(result, "bundle_sha256", None),
+            getattr(result, "plan_sha256", None),
+            getattr(result, "run_options_sha256", None),
+        )
+        if (
+            any(not isinstance(value, str) or not _re.fullmatch(r"[0-9a-f]{64}", value) for value in digests)
+            or getattr(result, "denied", None) not in ((), [])
+        ):
+            _echo_error("Atlas remote dry-run returned an invalid result.")
+            raise typer.Exit(1)
+        bundle_digest, plan_digest, options_digest = digests
+        typer.echo(f"bundle_sha256: {bundle_digest}")
+        typer.echo(f"plan_sha256: {plan_digest}")
+        typer.echo(f"run_options_sha256: {options_digest}")
+        typer.echo("denied: []")
+        return
+
     # Execute DAG from seeknal/ directory
     _run_yaml_pipeline(
         cli_overrides=cli_overrides,
@@ -2004,6 +2323,7 @@ def run(
         dry_run=dry_run,
         full=full,
         nodes=nodes,
+        with_downstream=with_downstream,
         types=types,
         tags=tags,
         exclude_tags=exclude_tags,
@@ -2052,12 +2372,73 @@ def _echo_upstream_included(upstream: set[str], limit: int = 10) -> None:
     )
 
 
+def _govern_step_loop(project_path: Path, project_name: Optional[str] = None) -> None:
+    """Set up a governed run for a CLI loop that calls executors itself.
+
+    DAGRunner.run does this for the runs it drives: it builds the run plan for
+    the project and flushes lineage events when the run ends.
+    """
+    import click
+
+    from seeknal.runtime.catalog_io import get_catalog_io
+    from seeknal.workflow.runner import flush_governed_lineage
+
+    catalog_io = get_catalog_io(project_path=project_path)
+    if catalog_io is None:
+        return
+    if project_name and not getattr(catalog_io, "project", None):
+        catalog_io.project = project_name
+    click_ctx = click.get_current_context(silent=True)
+    if click_ctx is not None:
+        click_ctx.call_on_close(flush_governed_lineage)
+
+
+def _consolidate_entities(target_path, manifest_nodes, nodes_to_run, run_state) -> None:
+    """Build the per-entity feature store after a run (best-effort)."""
+    try:
+        # Check if any FG nodes succeeded
+        changed_fgs = set()
+        for node_id in nodes_to_run:
+            if (
+                node_id.startswith("feature_group.")
+                and node_id in run_state.nodes
+                and run_state.nodes[node_id].is_success()
+            ):
+                changed_fgs.add(node_id.split(".", 1)[1])
+
+        if changed_fgs:
+            from seeknal.workflow.consolidation.consolidator import EntityConsolidator
+
+            consolidator = EntityConsolidator(target_path)
+            results = consolidator.consolidate_all(
+                manifest_nodes,
+                changed_fgs=changed_fgs,
+            )
+            for result in results:
+                if result.success:
+                    _echo_success(
+                        f"Consolidated entity '{result.entity_name}': "
+                        f"{result.fg_count} FGs, {result.row_count} rows "
+                        f"in {result.duration_seconds:.2f}s"
+                    )
+                else:
+                    _echo_warning(
+                        f"Entity consolidation failed for '{result.entity_name}': "
+                        f"{result.error}"
+                    )
+    except Exception as exc:
+        import logging
+
+        logging.getLogger(__name__).warning("Entity consolidation failed: %s", exc)
+
+
 def _run_yaml_pipeline(
     cli_overrides: dict[str, Any] | None = None,
     run_id: str | None = None,
     dry_run: bool = False,
     full: bool = False,
     nodes: Optional[List[str]] = None,
+    with_downstream: bool = False,
     types: Optional[List[str]] = None,
     tags: Optional[List[str]] = None,
     exclude_tags: Optional[List[str]] = None,
@@ -2104,6 +2485,7 @@ def _run_yaml_pipeline(
         get_nodes_to_run,
         update_node_state,
         NodeStatus,
+        include_missing_upstream,
         include_upstream_sources,
     )
     from seeknal.workflow.executors import get_executor, ExecutionContext
@@ -2240,8 +2622,45 @@ def _run_yaml_pipeline(
             iceberg_to_run = find_downstream_nodes(dag_adjacency, iceberg_changed)
             nodes_to_run |= iceberg_to_run
 
+    def _select_named(
+        names: List[str], reported: frozenset[str] | set[str] = frozenset()
+    ) -> tuple[set[str], set[str]]:
+        """Return the named nodes (with their downstream for --with-downstream),
+        and those plus the upstream nodes that have no stored result yet.
+
+        Upstream nodes in ``reported`` were already announced by --tags.
+        """
+        from seeknal.workflow.executors.base import has_stored_result
+
+        def built(nid: str) -> bool:
+            node = dag_builder.nodes.get(nid)
+            # An input that names no step was already reported when the DAG was built.
+            return node is None or has_stored_result(target_path, node.kind.value, node.name)
+
+        selected: set[str] = set()
+        for node_name in names:
+            for node_id, node in dag_builder.nodes.items():
+                if node.name == node_name or node_id == node_name:
+                    selected.add(node_id)
+                    if with_downstream:
+                        selected.update(dag_builder.get_all_downstream(node_id))
+                    break
+        with_missing = include_missing_upstream(selected, dag_upstream, built)
+        nodes_upstream_added.update(with_missing - selected - reported)
+        # The data-quality rules that check a node of this run, when all their inputs are there
+        for node_id, node in dag_builder.nodes.items():
+            inputs = dag_upstream.get(node_id, set())
+            if (
+                node.kind.value == "rule"
+                and inputs & with_missing
+                and all(i in with_missing or built(i) for i in inputs)
+            ):
+                with_missing.add(node_id)
+        return selected, with_missing
+
     # Apply filters
     tag_upstream_added: set[str] = set()
+    nodes_upstream_added: set[str] = set()
     if full:
         nodes_to_run = set(dag_builder.nodes.keys())
     elif tags and nodes:
@@ -2259,15 +2678,8 @@ def _run_yaml_pipeline(
         for node_id in tag_matched:
             with_upstream |= dag_builder.get_all_upstream(node_id)
         tag_upstream_added = with_upstream - tag_matched
-        # Add downstream for explicitly named nodes
-        specified = set()
-        for node_name in nodes:
-            for node_id, node in dag_builder.nodes.items():
-                if node.name == node_name or node_id == node_name:
-                    specified.add(node_id)
-                    specified.update(dag_builder.get_all_downstream(node_id))
-                    break
-        nodes_to_run = with_upstream | specified
+        specified, with_missing = _select_named(nodes, reported=with_upstream)
+        nodes_to_run = with_upstream | with_missing
         tag_upstream_added -= specified
     elif tags:
         # Run only tag-matched nodes + their upstream dependencies
@@ -2287,17 +2699,7 @@ def _run_yaml_pipeline(
         tag_upstream_added = with_upstream - tag_matched
         nodes_to_run = with_upstream
     elif nodes:
-        # Run specific nodes and their downstream
-        specified = set()
-        for node_name in nodes:
-            # Find matching node
-            for node_id, node in dag_builder.nodes.items():
-                if node.name == node_name or node_id == node_name:
-                    specified.add(node_id)
-                    # Add downstream
-                    specified.update(dag_builder.get_all_downstream(node_id))
-                    break
-        nodes_to_run = specified
+        _, nodes_to_run = _select_named(nodes)
     elif types:
         # Filter by type
         type_set = set(types)
@@ -2350,6 +2752,15 @@ def _run_yaml_pipeline(
 
     # Report upstream nodes --tags pulled in, as they will actually run
     _echo_upstream_included(tag_upstream_added & nodes_to_run)
+    missing = sorted(nodes_upstream_added & nodes_to_run)
+    if missing:
+        shown = ", ".join(missing[:10]) + (
+            f", ... (+{len(missing) - 10} more)" if len(missing) > 10 else ""
+        )
+        _echo_info(
+            f"--nodes also runs {len(missing)} upstream node(s) that have no stored "
+            f"result yet: {shown}"
+        )
 
     # Include upstream source dependencies for transforms
     # This ensures DuckDB views/tables are available for transform SQL
@@ -2396,12 +2807,13 @@ def _run_yaml_pipeline(
         _echo_success("No changes detected. Nothing to run.")
         return
 
-    # Atlas pre-run access enforcement. When Atlas is configured (ATLAS_API_URL set)
-    # the gate is non-None and every source node about to run is access-checked; a
-    # denial aborts the run. When Atlas is not configured the gate is None and this
-    # is a no-op (full backward compatibility, no behavior change). The factory is
-    # referenced via the module global so tests can monkeypatch it.
-    _enforce_pre_run(nodes_to_run, dag_builder, _governance_gate())
+    # With Atlas rules on, sources that read Atlas tables and the steps after them are
+    # left out; the rest runs and the run ends with exit code 1. With the rules off this
+    # is a no-op. The factory is referenced via the module global so tests can patch it.
+    left_out = _enforce_pre_run(nodes_to_run, dag_builder, _governance_gate())
+    nodes_to_run = nodes_to_run - left_out
+    if left_out and not nodes_to_run:
+        raise typer.Exit(1)
 
     _echo_info(f"Nodes to run: {len(nodes_to_run)}")
 
@@ -2492,7 +2904,12 @@ def _run_yaml_pipeline(
         except Exception:
             pass  # best-effort
 
-        if parallel_summary.failed_nodes > 0:
+        if not dry_run:
+            _consolidate_entities(
+                target_path, _manifest.nodes, nodes_to_run, _runner.run_state
+            )
+
+        if parallel_summary.failed_nodes > 0 or left_out:
             raise typer.Exit(1)
 
         return
@@ -2509,6 +2926,10 @@ def _run_yaml_pipeline(
         common_config=dag_builder._common_config,
         profile_path=profile_path,
     )
+
+    from seeknal.workflow.runner import is_governed_stop
+
+    _govern_step_loop(project_path, project_path.name)
 
     # Step 5: Execute nodes in topological order
     import time
@@ -2555,6 +2976,34 @@ def _run_yaml_pipeline(
     cached = 0
     skipped = 0
     rule_quality = []  # Track rule results: (node_id, passed, severity, message)
+
+    def _record_node_success(node_id: str, node: Any, result: Any, duration: float) -> None:
+        current_hash = current_hashes.get(node_id, "")
+        meta = result.metadata if isinstance(result.metadata, dict) else None
+        update_node_state(
+            run_state,
+            node_id,
+            NodeStatus.SUCCESS.value,
+            duration_ms=int(duration * 1000),
+            row_count=result.row_count,
+            metadata=meta,
+            hash=current_hash,
+        )
+        ns = run_state.nodes.get(node_id)
+        if ns is not None and meta is not None:
+            # Replace metadata so stale error fields from an earlier retry do not persist
+            ns.metadata = dict(meta)
+
+        # Persist Iceberg metadata to top-level NodeState fields
+        # so snapshot-based change detection works on next run
+        if node.kind.value == "source" and node.yaml_data.get("source") == "iceberg":
+            iceberg_meta = meta or {}
+            if ns and iceberg_meta.get("iceberg_snapshot_id"):
+                ns.iceberg_snapshot_id = iceberg_meta["iceberg_snapshot_id"]
+            if ns and iceberg_meta.get("iceberg_table_ref"):
+                ns.iceberg_table_ref = iceberg_meta["iceberg_table_ref"]
+            if ns and iceberg_meta.get("last_watermark"):
+                ns.last_watermark = iceberg_meta["last_watermark"]
 
     for idx, node_id in enumerate(execution_order, 1):
         node = dag_builder.nodes[node_id]
@@ -2616,190 +3065,168 @@ def _run_yaml_pipeline(
         else:
             exec_context.config.pop("_iceberg_last_watermark", None)
 
+        result = None
+        initial_error: Optional[str] = None
         try:
             # Get executor for node type
             executor = get_executor(node, exec_context)
 
             # Execute
             result = executor.run()
-
-            duration = time.time() - node_start
-
-            if result.is_success():
-                status_msg = typer.style("SUCCESS", fg=typer.colors.GREEN, bold=True)
-                typer.echo(f"  {status_msg} in {duration:.2f}s")
-
-                if result.row_count > 0:
-                    typer.echo(f"  Rows: {result.row_count:,}")
-
-                # Update state with hash
-                current_hash = current_hashes.get(node_id, "")
-                update_node_state(
-                    run_state,
-                    node_id,
-                    NodeStatus.SUCCESS.value,
-                    duration_ms=int(duration * 1000),
-                    row_count=result.row_count,
-                    metadata=result.metadata,
-                    hash=current_hash,
-                )
-
-                # Persist Iceberg metadata to top-level NodeState fields
-                # so snapshot-based change detection works on next run
-                if node.kind.value == "source" and node.yaml_data.get("source") == "iceberg":
-                    iceberg_meta = result.metadata or {}
-                    ns = run_state.nodes.get(node_id)
-                    if ns and iceberg_meta.get("iceberg_snapshot_id"):
-                        ns.iceberg_snapshot_id = iceberg_meta["iceberg_snapshot_id"]
-                    if ns and iceberg_meta.get("iceberg_table_ref"):
-                        ns.iceberg_table_ref = iceberg_meta["iceberg_table_ref"]
-                    if ns and iceberg_meta.get("last_watermark"):
-                        ns.last_watermark = iceberg_meta["last_watermark"]
-
-                successful += 1
-                run_logger.log_node(
-                    node_id,
-                    "SUCCESS",
-                    duration_seconds=duration,
-                    row_count=result.row_count,
-                )
-
-            elif result.is_failed() or result.status.value == "failed":
-                status_msg = typer.style("FAILED", fg=typer.colors.RED, bold=True)
-                typer.echo(f"  {status_msg}: {result.error_message}")
-
-                # Verbose mode: show full subprocess output inline
-                if verbose and result.output_log:
-                    typer.echo("")
-                    for line in result.output_log.splitlines():
-                        typer.echo(f"    {line}")
-                    typer.echo("")
-
-                update_node_state(
-                    run_state,
-                    node_id,
-                    NodeStatus.FAILED.value,
-                    duration_ms=int(duration * 1000),
-                    metadata={**(result.metadata or {}), "error": result.error_message},
-                )
-                failed += 1
-                run_logger.log_node(
-                    node_id,
-                    "FAILED",
-                    duration_seconds=duration,
-                    error_message=result.error_message,
-                    output_log=result.output_log,
-                )
-
-                # Show log path hint (non-verbose mode)
-                if not verbose:
-                    _echo_info(f"  Details: {run_logger.log_path}")
-
-                if not continue_on_error:
-                    typer.echo("")
-                    _echo_error("Stopping execution due to failure")
-                    break
-
-                # Retry logic
-                from seeknal.workflow.materialization.dispatcher import iceberg_commit_requires_reconciliation
-
-                if retry > 0 and iceberg_commit_requires_reconciliation(result.metadata):
-                    _echo_warning("Iceberg commit requires reconciliation; automatic retries suppressed")
-                if retry > 0:
-                    total_attempts = retry + 1  # initial + retries
-                    # Log the initial failure as attempt 1
-                    run_logger.log_node(
-                        node_id,
-                        "FAILED",
-                        duration_seconds=duration,
-                        error_message=result.error_message,
-                        output_log=result.output_log,
-                        attempt=1,
-                        total_attempts=total_attempts,
-                    )
-                    for attempt in range(1, retry + 1):
-                        if iceberg_commit_requires_reconciliation(result.metadata):
-                            break
-                        typer.echo(f"  Retry {attempt}/{retry}...")
-
-                        try:
-                            executor = get_executor(node, exec_context)
-                            result = executor.run()
-
-                            if result.is_success():
-                                duration = time.time() - node_start
-                                status_msg = typer.style("SUCCESS", fg=typer.colors.GREEN)
-                                typer.echo(f"  {status_msg} on retry {attempt} in {duration:.2f}s")
-
-                                current_hash = current_hashes.get(node_id, "")
-                                update_node_state(
-                                    run_state,
-                                    node_id,
-                                    NodeStatus.SUCCESS.value,
-                                    duration_ms=int(duration * 1000),
-                                    row_count=result.row_count,
-                                    hash=current_hash,
-                                )
-                                failed -= 1
-                                successful += 1
-                                run_logger.log_node(
-                                    node_id,
-                                    "SUCCESS",
-                                    duration_seconds=duration,
-                                    row_count=result.row_count,
-                                    attempt=attempt + 1,
-                                    total_attempts=total_attempts,
-                                )
-                                break
-                            else:
-                                update_node_state(
-                                    run_state,
-                                    node_id,
-                                    NodeStatus.FAILED.value,
-                                    duration_ms=int((time.time() - node_start) * 1000),
-                                    metadata={**(result.metadata or {}), "error": result.error_message},
-                                )
-                                run_logger.log_node(
-                                    node_id,
-                                    "FAILED",
-                                    duration_seconds=time.time() - node_start,
-                                    error_message=result.error_message,
-                                    output_log=result.output_log,
-                                    attempt=attempt + 1,
-                                    total_attempts=total_attempts,
-                                )
-                        except Exception as e:
-                            typer.echo(f"  Retry {attempt} failed: {e}")
-                            run_logger.log_node(
-                                node_id,
-                                "FAILED",
-                                duration_seconds=time.time() - node_start,
-                                error_message=str(e),
-                                attempt=attempt + 1,
-                                total_attempts=total_attempts,
-                            )
-
         except Exception as e:
-            duration = time.time() - node_start
+            initial_error = str(e)
+
+        duration = time.time() - node_start
+
+        if result is not None and result.is_success():
+            status_msg = typer.style("SUCCESS", fg=typer.colors.GREEN, bold=True)
+            typer.echo(f"  {status_msg} in {duration:.2f}s")
+
+            if result.row_count > 0:
+                typer.echo(f"  Rows: {result.row_count:,}")
+
+            _record_node_success(node_id, node, result, duration)
+
+            successful += 1
+            run_logger.log_node(
+                node_id,
+                "SUCCESS",
+                duration_seconds=duration,
+                row_count=result.row_count,
+            )
+
+        elif initial_error is not None or result.is_failed() or result.status.value == "failed":
+            error_msg = initial_error if initial_error is not None else result.error_message
+            output_log = None if result is None else result.output_log
+            meta = {} if result is None else (result.metadata or {})
+
             status_msg = typer.style("FAILED", fg=typer.colors.RED, bold=True)
-            typer.echo(f"  {status_msg}: {e}")
+            typer.echo(f"  {status_msg}: {error_msg}")
+
+            # Verbose mode: show full subprocess output inline
+            if verbose and output_log:
+                typer.echo("")
+                for line in output_log.splitlines():
+                    typer.echo(f"    {line}")
+                typer.echo("")
 
             update_node_state(
                 run_state,
                 node_id,
                 NodeStatus.FAILED.value,
                 duration_ms=int(duration * 1000),
-                metadata={"error": str(e)},
+                metadata={**meta, "error": error_msg},
             )
             failed += 1
-            run_logger.log_node(
-                node_id,
-                "FAILED",
-                duration_seconds=duration,
-                error_message=str(e),
-            )
 
-            if not continue_on_error:
+            governed_stop = result is not None and is_governed_stop(result)
+            if retry > 0 and not governed_stop:
+                total_attempts = retry + 1  # initial + retries
+                run_logger.log_node(
+                    node_id,
+                    "FAILED",
+                    duration_seconds=duration,
+                    error_message=error_msg,
+                    output_log=output_log,
+                    attempt=1,
+                    total_attempts=total_attempts,
+                )
+            else:
+                run_logger.log_node(
+                    node_id,
+                    "FAILED",
+                    duration_seconds=duration,
+                    error_message=error_msg,
+                    output_log=output_log,
+                )
+
+            # Show log path hint (non-verbose mode)
+            if not verbose and result is not None:
+                _echo_info(f"  Details: {run_logger.log_path}")
+
+            if governed_stop:
+                typer.echo("")
+                _echo_error("Stopping execution due to revoked or unauthorized node start")
+                break
+
+            # Retry logic
+            from seeknal.workflow.materialization.dispatcher import iceberg_commit_requires_reconciliation
+
+            if retry > 0 and result is not None and iceberg_commit_requires_reconciliation(result.metadata):
+                _echo_warning("Iceberg commit requires reconciliation; automatic retries suppressed")
+            if retry > 0:
+                total_attempts = retry + 1  # initial + retries
+                for attempt in range(1, retry + 1):
+                    if result is not None and iceberg_commit_requires_reconciliation(result.metadata):
+                        break
+                    typer.echo(f"  Retry {attempt}/{retry}...")
+
+                    try:
+                        executor = get_executor(node, exec_context)
+                        result = executor.run()
+
+                        if result.is_success():
+                            duration = time.time() - node_start
+                            status_msg = typer.style("SUCCESS", fg=typer.colors.GREEN)
+                            typer.echo(f"  {status_msg} on retry {attempt} in {duration:.2f}s")
+
+                            _record_node_success(node_id, node, result, duration)
+                            failed -= 1
+                            successful += 1
+                            run_logger.log_node(
+                                node_id,
+                                "SUCCESS",
+                                duration_seconds=duration,
+                                row_count=result.row_count,
+                                attempt=attempt + 1,
+                                total_attempts=total_attempts,
+                            )
+                            break
+                        else:
+                            typer.echo(f"  Retry {attempt} failed: {result.error_message}")
+                            update_node_state(
+                                run_state,
+                                node_id,
+                                NodeStatus.FAILED.value,
+                                duration_ms=int((time.time() - node_start) * 1000),
+                                metadata={**(result.metadata or {}), "error": result.error_message},
+                            )
+                            run_logger.log_node(
+                                node_id,
+                                "FAILED",
+                                duration_seconds=time.time() - node_start,
+                                error_message=result.error_message,
+                                output_log=result.output_log,
+                                attempt=attempt + 1,
+                                total_attempts=total_attempts,
+                            )
+                            if is_governed_stop(result):
+                                break
+                    except Exception as e:
+                        result = None
+                        typer.echo(f"  Retry {attempt} failed: {e}")
+                        update_node_state(
+                            run_state,
+                            node_id,
+                            NodeStatus.FAILED.value,
+                            duration_ms=int((time.time() - node_start) * 1000),
+                            metadata={"error": str(e)},
+                        )
+                        run_logger.log_node(
+                            node_id,
+                            "FAILED",
+                            duration_seconds=time.time() - node_start,
+                            error_message=str(e),
+                            attempt=attempt + 1,
+                            total_attempts=total_attempts,
+                        )
+
+                if result is not None and is_governed_stop(result):
+                    typer.echo("")
+                    _echo_error("Stopping execution due to revoked or unauthorized node start")
+                    break
+
+            if (result is None or not result.is_success()) and not continue_on_error:
                 typer.echo("")
                 _echo_error("Stopping execution due to failure")
                 break
@@ -2823,41 +3250,7 @@ def _run_yaml_pipeline(
 
     # Step 6b: Entity consolidation (best-effort)
     if not dry_run:
-        try:
-            # Check if any FG nodes succeeded
-            changed_fgs = set()
-            for node_id in nodes_to_run:
-                if (
-                    node_id.startswith("feature_group.")
-                    and node_id in run_state.nodes
-                    and run_state.nodes[node_id].is_success()
-                ):
-                    changed_fgs.add(node_id.split(".", 1)[1])
-
-            if changed_fgs:
-                from seeknal.workflow.consolidation.consolidator import EntityConsolidator
-
-                consolidator = EntityConsolidator(target_path)
-                results = consolidator.consolidate_all(
-                    manifest.nodes,
-                    changed_fgs=changed_fgs,
-                )
-                for result in results:
-                    if result.success:
-                        _echo_success(
-                            f"Consolidated entity '{result.entity_name}': "
-                            f"{result.fg_count} FGs, {result.row_count} rows "
-                            f"in {result.duration_seconds:.2f}s"
-                        )
-                    else:
-                        _echo_warning(
-                            f"Entity consolidation failed for '{result.entity_name}': "
-                            f"{result.error}"
-                        )
-        except Exception as exc:
-            import logging
-
-            logging.getLogger(__name__).warning("Entity consolidation failed: %s", exc)
+        _consolidate_entities(target_path, manifest.nodes, nodes_to_run, run_state)
 
     # Step 7: Print summary
     total_duration = time.time() - start_time
@@ -2932,7 +3325,7 @@ def _run_yaml_pipeline(
             elif _msg:
                 _echo_warning(f"  Data quality warning: {_nid}: {_msg}")
 
-    if failed > 0:
+    if failed > 0 or left_out:
         raise typer.Exit(1)
 
 
@@ -5282,7 +5675,7 @@ def audit(
             if r.passed:
                 _echo_success(msg)
                 total_passed += 1
-            elif r.severity == "warn":
+            elif r.severity == "warn" and not r.errored:
                 _echo_warning(msg)
                 total_warned += 1
             else:
@@ -5716,7 +6109,11 @@ def env_plan(
 
     # Build current manifest from YAML files
     dag_builder = DAGBuilder(project_path=project_path, profile_path=profile_path)
-    dag_builder.build()
+    try:
+        dag_builder.build()
+    except ValueError as e:
+        _echo_error(f"DAG build failed: {e}")
+        raise typer.Exit(1)
     _validate_dag_exposures(dag_builder)
     _report_graph_problems(dag_builder)
 
@@ -5854,7 +6251,12 @@ def _run_in_environment(
     if profile_path is None and apply_info.get("profile_path"):
         profile_path = apply_info["profile_path"]
 
+    from seeknal.workflow.environment import APPLY_PENDING_MARKER
+
+    pending_marker = env_dir / APPLY_PENDING_MARKER
     if not nodes_to_execute:
+        if not dry_run and not show_plan:
+            pending_marker.unlink(missing_ok=True)
         _echo_success("No nodes to execute (metadata-only changes).")
         return
 
@@ -5866,6 +6268,10 @@ def _run_in_environment(
             node_name = node.name if node else node_id
             _echo_info(f"    - {node_name}")
         return
+
+    # Until this apply succeeds, `env promote` refuses the environment (failure, stop, crash)
+    if not dry_run:
+        pending_marker.write_text('{"reason": "applying"}')
 
     # Copy production refs for unchanged nodes into env intermediate/
     # so the executor can find upstream parquets when running changed nodes.
@@ -5913,8 +6319,9 @@ def _run_in_environment(
             f"including them in execution."
         )
 
-    # Same access check as a plain `seeknal run`.
-    _enforce_pre_run(nodes_to_execute, manifest, _governance_gate())
+    # Same Atlas rules as a plain `seeknal run`.
+    left_out = _enforce_pre_run(nodes_to_execute, manifest, _governance_gate())
+    nodes_to_execute = nodes_to_execute - left_out
 
     _echo_info(f"Executing {len(nodes_to_execute)} node(s) in environment '{env_name}'...")
 
@@ -5941,13 +6348,21 @@ def _run_in_environment(
         summary = parallel_runner.run(nodes_to_execute, dry_run=dry_run)
         print_parallel_summary(summary)
         failed = summary.failed_nodes
+        from seeknal.workflow.runner import is_governed_stop
+
+        governed_stopped = any(is_governed_stop(r) for r in summary.results)
     else:
         # Sequential execution
         import time as _time
 
+        from seeknal.workflow.runner import is_governed_stop
+
+        _govern_step_loop(project_path)
+
         successful = 0
         failed = 0
         failed_ids: set[str] = set()
+        governed_stopped = False
         order = runner._get_topological_order()
 
         for node_id in order:
@@ -5976,10 +6391,21 @@ def _run_in_environment(
                 _echo_error(f"  {node_name} failed: {result.error_message}")
                 failed += 1
                 failed_ids.add(node_id)
+                if is_governed_stop(result):
+                    _echo_error("  Stopping execution due to revoked or unauthorized node start")
+                    governed_stopped = True
+                    break
                 if not continue_on_error:
                     break
 
         _echo_info(f"\n  Results: {successful} succeeded, {failed} failed")
+
+    if governed_stopped:
+        # The governed run was revoked or a step was not authorized: not applied.
+        raise typer.Exit(1)
+    if left_out:
+        # Steps that read Atlas tables were left out: not a complete apply.
+        raise typer.Exit(1)
 
     # Create run_state.json marker for promote validation
     env_state_path = env_dir / "run_state.json"
@@ -5989,10 +6415,17 @@ def _run_in_environment(
         with open(env_state_path, "w") as f:
             json.dump({"applied": True, "env_name": env_name}, f)
 
-    if failed > 0:
-        _echo_warning(f"Environment '{env_name}' applied with {failed} failure(s).")
-    else:
-        _echo_success(f"Environment '{env_name}' applied successfully.")
+    if failed > 0 and not dry_run:
+        _echo_error(
+            f"Environment '{env_name}' applied with {failed} failure(s). "
+            f"Fix them and apply again before you promote."
+        )
+        raise typer.Exit(1)
+    if dry_run:
+        _echo_success(f"Dry run of environment '{env_name}' complete; nothing applied.")
+        return
+    pending_marker.unlink(missing_ok=True)
+    _echo_success(f"Environment '{env_name}' applied successfully.")
 
 
 @env_app.command("apply")
@@ -6147,6 +6580,9 @@ def _promote_environment(
             profile_path=profile_path,
         )
         runner = DAGRunner(manifest, target_path=target_path, exec_context=exec_context)
+        from seeknal.workflow.runner import is_governed_stop
+
+        _govern_step_loop(project_path)
 
         remat_ok = 0
         remat_fail = 0
@@ -6161,6 +6597,9 @@ def _promote_environment(
             else:
                 _echo_error(f"  {node_name} failed: {node_result.error_message}")
                 remat_fail += 1
+                if is_governed_stop(node_result):
+                    _echo_error("  Stopping: revoked or unauthorized node start")
+                    raise typer.Exit(1)
 
         _echo_info(f"  Re-materialization: {remat_ok} succeeded, {remat_fail} failed")
         if remat_fail > 0:

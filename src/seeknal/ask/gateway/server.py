@@ -816,12 +816,12 @@ async def _run_agent_inner(
                                     },
                                 }
                             elif isinstance(event, FunctionToolResultEvent):
-                                tool_name = event.result.tool_name
+                                tool_name = event.part.tool_name
                                 if tool_name == "request_clarification":
                                     continue
-                                content = _extract_gateway_tool_result_text(event.result)
+                                content = _extract_gateway_tool_result_text(event.part)
                                 result_call_id = (
-                                    str(getattr(event.result, "tool_call_id", ""))
+                                    str(getattr(event.part, "tool_call_id", ""))
                                     or ""
                                 )
                                 recorded_args: dict[str, Any] = {}
@@ -1537,7 +1537,10 @@ def _messages_to_events(messages: list) -> list[dict]:
             for part in msg.parts:
                 if isinstance(part, UserPromptPart):
                     events.append({"type": "user_message", "data": part.content})
-                elif isinstance(part, ToolReturnPart):
+                elif (
+                    isinstance(part, ToolReturnPart)
+                    and getattr(part, "outcome", "success") != "retried"
+                ):
                     events.append({
                         "type": "tool_end",
                         "data": {

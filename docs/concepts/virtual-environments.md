@@ -166,9 +166,14 @@ seeknal promote <env_name>
 seeknal env promote <source_env> <target_env>
 ```
 
+If a step fails, `seeknal env apply` (and `seeknal run --env`) exits with an error.
+`seeknal env promote` promotes only an environment whose current plan has an apply that
+succeeded: after a new plan, or an apply that failed or stopped, apply again first. Promoting to another environment
+carries the plan along, so that environment can then be promoted to production.
+
 Feature groups in an environment write to the folder of that environment,
-`target/environments/<env_name>/offline_store/`, and not to the feature store of
-production. After you promote, the next `seeknal run` updates the
+`target/environments/<env_name>/offline_store/`, and not to the features of
+production in `target/offline_store/`. After you promote, the next `seeknal run` updates the
 features of production.
 
 ### Management

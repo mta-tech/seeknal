@@ -65,6 +65,13 @@ The pre-loaded `conn` has:
   kind-prefixed naming (`source_customers`, `transform_daily_revenue`,
   `feature_group_customer_features`, etc.)
 - All project intermediate parquets from `target/intermediate/` mounted
+- Read-only use: `conn.sql()`, `conn.query()` and `conn.execute()` run checked
+  read-only SQL; relations (`.filter()`, `.project()`, `.aggregate()`,
+  `.join()`, `.query(new_name, sql)`) are checked too; `.query()` needs a
+  name that is not already a project table or view (reusing a name an earlier
+  `.query()` made is fine). Methods that read files or write
+  (`conn.read_csv`, `rel.to_parquet`, `rel.create_view`, ...) are not
+  available; get results with `.df()` or `.fetchall()`.
 
 Do NOT `import duckdb` — the sandbox does not expect you to instantiate one.
 If you're unsure what tables exist, run `SHOW TABLES`:

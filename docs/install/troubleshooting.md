@@ -9,7 +9,7 @@
 Before diving into specific errors, try these quick checks:
 
 ```bash
-# Check your Python version (must be 3.11+)
+# Check your Python version (must be 3.11.5+)
 python --version
 
 # Check which Python you're using
@@ -19,7 +19,7 @@ which python
 echo $VIRTUAL_ENV
 ```
 
-If Python version is <3.11, upgrade first: [Python Installation Guide](#python-version-issues)
+If Python version is <3.11.5, upgrade first: [Python Installation Guide](#python-version-issues)
 
 ---
 
@@ -28,16 +28,16 @@ If Python version is <3.11, upgrade first: [Python Installation Guide](#python-v
 ### Symptom
 
 ```
-ERROR: Package 'seeknal' requires a different Python: 3.10.x not in '>=3.11'
+ERROR: Package 'seeknal' requires a different Python: 3.10.x not in '>=3.11.5'
 ```
 
 ### Cause
 
-Seeknal requires Python 3.11 or higher. You're running an older version.
+Seeknal requires Python 3.11.5 or higher. You're running an older version.
 
 ### Solution
 
-#### Option 1: Install Python 3.11+ (Recommended)
+#### Option 1: Install Python 3.11.5+ (Recommended)
 
 **macOS (using Homebrew):**
 ```bash

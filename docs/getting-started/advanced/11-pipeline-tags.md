@@ -222,7 +222,7 @@ Combine `--tags` with `--nodes` for a union of both sets:
 seeknal run --tags revenue_pipeline --nodes source.sales_snapshot
 ```
 
-Both the revenue pipeline nodes AND `source.sales_snapshot` (plus their respective upstream deps) are included.
+Both the revenue pipeline nodes (plus their upstream deps) AND `source.sales_snapshot` are included. A node named with `--nodes` also brings any upstream node that has no stored result yet; add `--with-downstream` to run the nodes after it too.
 
 ### `--full` Cannot Be Combined with a Selection
 
@@ -310,7 +310,7 @@ In the HTML visualization, click any node to see its tags displayed as badge chi
 |-------------|----------|
 | `--tags A,B` | OR logic — matches nodes with **any** specified tag |
 | `--tags X --exclude-tags Y` | Include first, then exclude |
-| `--tags X --nodes Y` | Union of both sets (each with own upstream deps) |
+| `--tags X --nodes Y` | Union: X with its upstream deps, Y with its upstream nodes that have no stored result yet |
 | `--full` with `--tags` / `--nodes` / `--types` | Refused with an error: `--full` runs all nodes |
 | `--tags X --types Y` | Tags first, then types filter within tag-matched set |
 

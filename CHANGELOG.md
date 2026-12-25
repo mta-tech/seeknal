@@ -5,6 +5,48 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.16.0]
+
+See the [2.16.0 release notes](docs/releases/2.16.0.md).
+
+### Added
+- Atlas Runtime client (`seeknal.runtime`): run plans and `plan_sha256`, run-grant verification, the run-controller `nodes/start` client, governed catalog I/O, OpenLineage events, metering (`python -m seeknal.runtime meter`), release manifests and project pins. Active only with `ATLAS_RUNTIME_MODE=governed`.
+- Governed Ask (`ATLAS_ASK_MODE=governed`): Ask reads only through the Atlas Catalog, always runs in analysis mode without web, storage or engine access, and supports egress tiers E0-E3.
+- Python steps take `run_timeout=<seconds>` on `@transform`, `@feature_group` and `@second_order_aggregation`, and `SEEKNAL_PYTHON_TIMEOUT` sets the default for all Python steps. Without either, a step may still run for 30 minutes. The time-out error names both settings.
+- Experimental: `seeknal run --remote` and `seeknal runs`, behind `SEEKNAL_EXPERIMENTAL_REMOTE_RUN=1`; needs an Atlas with the remote-run API, which released Atlas versions do not have yet.
+
+### Changed
+- **Breaking:** `seeknal run` now checks each step's `audits:` after the step, on the result this run wrote and before anything is written to PostgreSQL or Iceberg. A failing `severity: error` audit fails the step and the run; `severity: warn` prints a warning. An audit that cannot run fails the step. A rule on an input with no rows passes and is listed as a data quality warning. Before, only `seeknal audit` checked them.
+- **Breaking:** A Python file that cannot be read stops `parse`, `plan`, `env plan` and `run` with an error that names it, also with `--continue-on-error`; before, its steps were dropped. A transform, feature group or second-order aggregation that returns `None` or an object that is not a DataFrame fails. Every Python step reruns once after the upgrade, and when its code or script header changes (not comments or formatting).
+- While Seeknal reads Python files, the project root is on `sys.path`, so a step can import a package from the project.
+- Seeknal Ask runs on pydantic-deep 0.5.1 and pydantic-ai 2. Seeknal now needs Python 3.11.5 or newer, pydantic 2.12.5 or newer, pydantic-deep 0.5.x and pydantic-ai-slim 2.80 to 2.82. Chats saved with 2.15 resume as before.
+- pydantic-ai's startup banner and daily update check are turned off.
+- Ask no longer runs scripts that come with a skill. Skills and their files still load.
+- The agent and its subagents can also search and delete their own memory notes, and a subagent can ask the main agent a question. In team mode, members read the project with the same tools as `research` instead of general file tools.
+- With `auto_summarization` on, the agent no longer has a tool to search the summarized part of the conversation.
+- Ask skips `SEEKNAL_ASK.md`, context files, SQL pairs, source context and Ask tests that are links to files outside the project, and does not write memory or plans through such links.
+- Ask's tools for context files, SQL pairs, Ask tests, preferences and file imports also refuse `.env` and `profiles.yml` when they are reached through a link or under another name.
+- **Breaking:** `seeknal run --nodes` runs only the named nodes, as its help says, plus any upstream node that has no stored result yet, so a named node also works in a new project. The rules that check a node of the run still run when all their inputs are in the run or built; the other nodes after the named ones no longer do. Add `--with-downstream` to run them, for example in scripts that use `--nodes source.x` to refresh everything after it. `DAGRunner.run(nodes=...)` and `print_plan` work the same way and take `with_downstream`; they no longer add the project's other rules.
+- Feature groups of `seeknal run` are stored in the project's `target/offline_store/`, not in `/tmp/feature_store/`, which all projects and users shared and which the system can clear. The first time a feature group that an earlier version ran runs again, the project's features in `/tmp/feature_store/<project>` are copied there once; the old folder is left in place.
+- **Breaking:** `OfflineStoreDuckDB()` and `OnlineStoreDuckDB()` without a path, and so `FeatureGroupDuckDB` and served online tables, now use `~/.seeknal/feature_store` and `~/.seeknal/feature_store_online` (`$SEEKNAL_BASE_CONFIG_PATH/feature_store` or `$XDG_DATA_HOME/seeknal/feature_store` when set), not `/tmp`. Data in `/tmp` is not moved; to keep using it, pass the path: `OfflineStoreDuckDB(value=FeatureStoreFileOutput(path="/tmp/feature_store"))` or `OnlineStoreDuckDB(value=FeatureStoreFileOutput(path="/tmp/feature_store_online"))`. `seeknal delete-table` removes the files of online tables only from the new folder. To read the features of `seeknal run` from Python, pass `path="<project>/target/offline_store"`.
+- Grant checks in the Atlas runtime now match Atlas Serving: strict JSON (duplicate keys refused), typed claims (`max_rows`, `execution_timeout_seconds`, `act`, table rules), and more than one accepted issuer. Governed DuckDB sessions use the same settings as Serving (single-arrow lambdas, no statistics propagation). A refused grant now raises `GrantTokenError` as documented.
+
+### Fixed
+- In Ask `execute_python`, `conn.query()`, `conn.table()`/`conn.view()`, relation builders such as `.filter()`, `.project()` and DuckDB 2's `.group_by().agg()`, and a relation's `.query(name, sql)` now use the same read-only SQL check as `conn.sql()`; `conn.execute()` and `conn.register()` return the checked `conn`. A relation's `.query()` needs a name that is not already a project table or view; a name an earlier `.query()` made may be used again. Connection and relation methods that read files or write (`conn.read_csv`, `rel.to_parquet`, `rel.create_view`, ...) are not available there, nor is `conn.values`, and `conn.close()` does nothing.
+- `seeknal run --parallel` gives each node of a layer its own DuckDB database, run settings and spill folder, so parallel runs no longer hang or crash, and it builds the entity feature store like a normal run.
+- With DuckDB 1.4.x, `seeknal repl`, Ask and a run could read the old rows of a Parquet file that was rewritten within the same second at the same size. Seeknal now turns DuckDB's external file cache off on 1.4.x; DuckDB 2 does not have the problem and keeps it on.
+- With DuckDB 2, a feature group `transform:` and Ask Python code that calls `conn.sql()` or `conn.register()` no longer stop with "connection has an unfinished result" when an earlier query left a result unread.
+- `seeknal env apply` (and `seeknal run --env`) exits with an error when a step failed. `seeknal env promote` refuses an environment until its current plan has an apply that succeeded: after a new plan, or an apply that failed or stopped. Before, apply exited 0 and a promote copied the results of an earlier apply.
+- `seeknal env promote` promotes a changed aggregation; it stopped with "missing outputs". Promoting one environment to another and then to production now updates production; it updated 0 files.
+- A `model` step in `seeknal run` now reads its input from the upstream step's stored result instead of looking for a file named after the input kind under `target/state/` or `target/source/`.
+- `seeknal run --retry` now retries steps that raise an exception (such as a failing SQL transform) and runs retries even without `--continue-on-error`. Steps that keep failing still fail the run, and Iceberg commits that need reconciliation are still not retried. `DAGRunner.run(retry=...)` behaves the same way.
+- In a Python step, `ctx.ref("aggregation.<name>")` reads the aggregation's stored result. `ctx.ref` on a rule, exposure, semantic model, metric or model now says that such steps store no table, instead of "not found".
+- `seeknal ask chat` now shows the tokens and cost so far in the chat when cost tracking is on, or "unknown" for a model with no known price.
+- In connected-source analysis mode, the agent's tool calls run one at a time, as intended.
+- With Atlas rules on (`ATLAS_GOVERNANCE=enforce` or `seeknal auth config set --governance`), `seeknal run` and `seeknal env apply` no longer send every source to Atlas's retired access check, which refused all of them, local files included. Sources that are not Atlas tables run as usual. An Iceberg source counts as an Atlas table unless you list its catalog as your own (`seeknal auth config set --own-iceberg-catalog <address>` or `SEEKNAL_OWN_ICEBERG_CATALOGS` in your shell; a project's `.env` cannot set it). Such a source is refused with one sentence and left out together with the steps that read it, also from a stored copy; the rest runs and the run ends with exit code 1. Reading Atlas tables in a local run with the rules on comes in a later version.
+- `seeknal atlas governance stats`, `policies`, `violations`, `access-requests` and `audit-logs` use the configured Atlas address (`ATLAS_API_URL` or `seeknal auth config set`, also with https) and sign in like the other Atlas commands, and they say when Atlas asks for a login or an administrator. `--host` and `--port` now only point a command at a local test server, without sign-in.
+- `seeknal gov request-access` and `seeknal dataset request-access` ask you to run `seeknal auth login` instead of sending a request without a login, and `gov request-access` renews an expired login once.
+
 ## [2.15.5]
 
 See the [2.15.5 release notes](docs/releases/2.15.5.md).

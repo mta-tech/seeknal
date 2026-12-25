@@ -97,7 +97,7 @@ def test_request_access_posts_expected_body(monkeypatch: pytest.MonkeyPatch) -> 
 def test_request_access_includes_urn_when_given(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("SEEKNAL_API_URL", "https://atlas.example.com")
     monkeypatch.setattr(gov_module, "user_email_from_credentials", lambda: "bob@example.com")
-    monkeypatch.setattr(gov_module, "user_token_from_credentials", lambda: None)
+    monkeypatch.setattr(gov_module, "user_token_from_credentials", lambda: "tok-456")
 
     captured: dict[str, Any] = {}
     monkeypatch.setattr(
@@ -121,14 +121,13 @@ def test_request_access_includes_urn_when_given(monkeypatch: pytest.MonkeyPatch)
 
     assert result.exit_code == 0, result.output
     assert captured["json"]["entityUrn"] == "urn:li:dataset:(x,prod.gold.customer,PROD)"
-    # No credentials token → no Authorization header.
-    assert "Authorization" not in captured["headers"]
+    assert captured["headers"]["Authorization"] == "Bearer tok-456"
 
 
 def test_request_access_non_2xx_exits_1(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("SEEKNAL_API_URL", "https://atlas.example.com")
     monkeypatch.setattr(gov_module, "user_email_from_credentials", lambda: "alice@example.com")
-    monkeypatch.setattr(gov_module, "user_token_from_credentials", lambda: None)
+    monkeypatch.setattr(gov_module, "user_token_from_credentials", lambda: "tok-123")
 
     captured: dict[str, Any] = {}
     monkeypatch.setattr(
@@ -149,7 +148,7 @@ def test_request_access_non_2xx_exits_1(monkeypatch: pytest.MonkeyPatch) -> None
 def test_request_access_transport_error_exits_1(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("SEEKNAL_API_URL", "https://atlas.example.com")
     monkeypatch.setattr(gov_module, "user_email_from_credentials", lambda: "alice@example.com")
-    monkeypatch.setattr(gov_module, "user_token_from_credentials", lambda: None)
+    monkeypatch.setattr(gov_module, "user_token_from_credentials", lambda: "tok-123")
 
     def boom(url: str, *, json: dict[str, Any], headers: dict[str, str], timeout: float):
         raise httpx.ConnectError("atlas down", request=httpx.Request("POST", url))

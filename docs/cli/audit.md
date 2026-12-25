@@ -24,6 +24,8 @@ seeknal audit [OPTIONS] [NODE]
 The `audit` command executes audit rules defined in your YAML node configurations
 against the results that the last `seeknal run` saved. This allows you
 to verify data quality without re-executing the entire pipeline.
+`seeknal run` already checks the same audits after each step, and a failing
+`severity: error` audit fails that run.
 
 Audits are defined using the `audits:` key in your node YAML files and can include
 checks like row count thresholds, null value checks, uniqueness constraints, and

@@ -47,7 +47,7 @@ assignees: ''
 
 **Have you tried any of these troubleshooting steps?**
 
-- [ ] Checked Python version is 3.11+
+- [ ] Checked Python version is 3.11.5+
 - [ ] Used a virtual environment
 - [ ] Downloaded the .whl file directly from releases
 - [ ] Reviewed the [Installation Troubleshooting Guide](https://mta-tech.github.io/seeknal/install/troubleshooting.md)

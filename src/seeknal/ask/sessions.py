@@ -197,6 +197,9 @@ class SessionStore:
         msg_path = self._messages_path(name)
         if not msg_path.exists():
             return []
+        # Importing pydantic_deep registers the message parts the agent
+        # records (such as memory snapshots), so they load as themselves.
+        import pydantic_deep  # noqa: F401
         from pydantic_ai.messages import ModelMessagesTypeAdapter
 
         return list(ModelMessagesTypeAdapter.validate_json(msg_path.read_bytes()))

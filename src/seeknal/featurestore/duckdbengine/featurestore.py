@@ -14,6 +14,17 @@ import pandas as pd
 import duckdb
 
 from ...context import logger
+from ...utils.path_security import get_secure_default_path
+
+
+def default_offline_path() -> str:
+    """Folder of the offline store when none is given (before 2.16: /tmp/feature_store)."""
+    return get_secure_default_path("feature_store")
+
+
+def default_online_path() -> str:
+    """Folder of the online store when none is given (before 2.16: /tmp/feature_store_online)."""
+    return get_secure_default_path("feature_store_online")
 
 
 class OfflineStoreEnum(str, Enum):
@@ -70,9 +81,9 @@ class OfflineStoreDuckDB:
     def _get_table_path(self, project: str, entity: str, name: str) -> str:
         """Get storage path for feature group."""
         if isinstance(self.value, dict):
-            base_path = self.value.get("path", "/tmp/feature_store")
+            base_path = self.value.get("path", default_offline_path())
         else:
-            base_path = "/tmp/feature_store"
+            base_path = default_offline_path()
 
         # Create directory structure: base_path/project/entity/name/
         table_dir = os.path.join(base_path, project, entity, name)
@@ -342,9 +353,9 @@ class OfflineStoreDuckDB:
             True if deletion was successful, False otherwise
         """
         if isinstance(self.value, dict):
-            base_path = self.value.get("path", "/tmp/feature_store")
+            base_path = self.value.get("path", default_offline_path())
         else:
-            base_path = "/tmp/feature_store"
+            base_path = default_offline_path()
 
         # Build path to feature group directory
         table_dir = os.path.join(base_path, project, entity, name)
@@ -398,9 +409,9 @@ class OnlineStoreDuckDB:
             Path to the online table directory
         """
         if isinstance(self.value, dict):
-            base_path = self.value.get("path", "/tmp/feature_store_online")
+            base_path = self.value.get("path", default_online_path())
         else:
-            base_path = "/tmp/feature_store_online"
+            base_path = default_online_path()
 
         # Create directory structure: base_path/project/entity/name/
         table_dir = os.path.join(base_path, project, entity, name)
@@ -482,9 +493,9 @@ class OnlineStoreDuckDB:
 
         # Also clean up any file-based storage
         if isinstance(self.value, dict):
-            base_path = self.value.get("path", "/tmp/feature_store_online")
+            base_path = self.value.get("path", default_online_path())
         else:
-            base_path = "/tmp/feature_store_online"
+            base_path = default_online_path()
 
         # Build path to table directory
         if entity:

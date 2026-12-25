@@ -7,7 +7,6 @@ For complex analyses, the agent decomposes tasks via the planning tool.
 
 import logging
 import uuid
-import warnings
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Optional
@@ -28,17 +27,6 @@ class _UnpricedModelFilter(logging.Filter):
 
 
 _UNPRICED_MODEL_FILTER = _UnpricedModelFilter()
-
-
-def _hide_subagents_usage_deprecation() -> None:
-    """Hide pydantic-ai's ``AgentRunResult.usage`` deprecation warning.
-
-    subagents-pydantic-ai still calls ``result.usage()``, so it prints once per
-    subagent task. The call works, so the warning is only noise for Ask users.
-    """
-    warnings.filterwarnings(
-        "ignore", message=r"`AgentRunResult\.usage` is no longer a method"
-    )
 
 
 def _configure_unpriced_model_warning(budget_usd: float | None) -> None:
@@ -90,9 +78,12 @@ def _effective_toolset_mode(configured_mode: str, governed_ontology: bool) -> st
     return "analysis" if governed_ontology else configured_mode
 
 
-def _ontology_context_toolsets(ontology_configured: bool, ontology_access):
-    """Return ontology-specific dynamic context toolsets when configured."""
-    if not ontology_configured:
+def _ontology_context_toolsets(ontology_configured: bool, ontology_access, governed: bool = False):
+    """Return ontology-specific dynamic context toolsets when configured.
+
+    A governed cell gets none: their ontology tools are not in GOVERNED_TOOL_NAMES.
+    """
+    if not ontology_configured or governed:
         return []
     from seeknal.ask.agents.context_toolset import SqlPairPrematchToolset
     from seeknal.ask.agents.ontology_toolset import OntologyPrematchToolset
@@ -291,7 +282,9 @@ def create_agent(
     Returns:
         A tuple of (agent, deps, message_history, cost_info).
     """
-    from pydantic_deep import create_deep_agent, DeepAgentDeps, LocalBackend
+    from pydantic_deep import create_deep_agent, DeepAgentDeps
+    from pydantic_deep.features.skills import SkillsToolset, WorkspaceSkillsDirectory
+    from seeknal.ask.agents.workspace import ProjectWorkspace
 
     from seeknal.ask.agents.context_toolset import SeeknaContextToolset
     from seeknal.ask.agents.ontology_toolset import build_ontology_access
@@ -334,6 +327,13 @@ def create_agent(
         get_model_settings_config,
     )
 
+    # These directories are created before a run has a workspace.
+    from seeknal.ask.agents.tools._security import is_restricted_project_path
+
+    for directory in (".seeknal", ".seeknal/plans", ".seeknal/checkpoints"):
+        if is_restricted_project_path(project_path / directory, project_path):
+            raise PermissionError(f"Restricted Ask directory: {directory}")
+
     # Load project-level agent config (seeknal_agent.yml)
     agent_config = load_agent_config(project_path)
     # Internal-only prompt helper metadata. The key is deliberately namespaced
@@ -355,17 +355,33 @@ def create_agent(
     )
     governed_ontology = bool(ontology_access is not None and ontology_access.governed)
 
-    # Create singleton REPL with safe connection
-    repl = REPL(project_path=project_path, skip_history=True)
-    configure_safe_connection(repl.conn)
+    from seeknal.ask.governed import GovernedAskContext, is_governed
+
+    governed_mode = is_governed()
+    if governed_mode and atlas_context is not None:
+        # query_atlas_table returns rows straight to the model, so it would skip
+        # the cell's egress tier (E0-E3) and tool allowlist. Governed cells read
+        # Atlas only through the governed execute_sql.
+        logger.warning("Ignoring the atlas work-item block: this is a governed Ask cell")
+        atlas_context = None
+        atlas_transport = None
+    if governed_mode:
+        gov_ctx = GovernedAskContext.from_env()
+        repl = gov_ctx.repl
+    else:
+        # Create singleton REPL with safe connection
+        repl = REPL(project_path=project_path, skip_history=True)
+        configure_safe_connection(repl.conn)
 
     # Discover project artifacts for context
     discovery = ArtifactDiscovery(project_path)
 
     # Set tool context (per-session via ContextVar — safe for concurrent sessions)
     session_id = uuid.uuid4().hex[:8]
-    ask_toolset_mode = _effective_toolset_mode(
-        get_ask_toolset_mode(agent_config), governed_ontology
+    ask_toolset_mode = (
+        "analysis"
+        if governed_mode
+        else _effective_toolset_mode(get_ask_toolset_mode(agent_config), governed_ontology)
     )
     analysis_toolset = ask_toolset_mode == "analysis"
 
@@ -376,6 +392,7 @@ def create_agent(
             project_path=project_path,
             session_id=session_id,
             disable_quality_gate=analysis_toolset,
+            is_governed=governed_mode,
         )
     )
 
@@ -397,7 +414,21 @@ def create_agent(
     tool_ctx.sql_timeout_seconds = get_sql_timeout_seconds(agent_config)
     from seeknal.ask.config import get_pg_passthrough_enabled, get_read_max_lines
 
-    tool_ctx.pg_passthrough = get_pg_passthrough_enabled(agent_config)
+    if governed_mode:
+        tool_ctx.pg_passthrough = False
+        tool_ctx.iba_engine_url = None
+        tool_ctx.iba_engine_api_key = ""
+        tool_ctx.iba_storage_presign_url = None
+        tool_ctx.iba_storage_api_key = ""
+    else:
+        tool_ctx.pg_passthrough = get_pg_passthrough_enabled(agent_config)
+        import os as _os
+
+        tool_ctx.iba_engine_url = _resolve_engine_base_url()
+        tool_ctx.iba_engine_api_key = _os.environ.get("IBA_ENGINE_API_KEY", "")
+        tool_ctx.iba_storage_presign_url = _resolve_storage_presign_url()
+        tool_ctx.iba_storage_api_key = _os.environ.get("IBA_STORAGE_API_KEY", "")
+
     tool_ctx.read_max_lines = get_read_max_lines(agent_config)
     tool_ctx.discovery_cache_ttl_seconds = get_discovery_cache_ttl_seconds(agent_config)
     tool_ctx.background_threshold = get_background_threshold(agent_config)
@@ -417,19 +448,6 @@ def create_agent(
                 agent_config.get("tool_call_limit"),
             )
 
-    # IBA engine connection: resolved once here (session init),
-    # never inside run_forecast/detect_anomaly themselves. See
-    # ToolContext.iba_engine_url docstring in _context.py.
-    import os as _os
-
-    tool_ctx.iba_engine_url = _resolve_engine_base_url()
-    tool_ctx.iba_engine_api_key = _os.environ.get("IBA_ENGINE_API_KEY", "")
-
-    # IBA storage connection: resolved once here (session init),
-    # never inside upload_to_s3 itself. See ToolContext.iba_storage_presign_url
-    # docstring in _context.py.
-    tool_ctx.iba_storage_presign_url = _resolve_storage_presign_url()
-    tool_ctx.iba_storage_api_key = _os.environ.get("IBA_STORAGE_API_KEY", "")
     if atlas_context is not None:
         tool_ctx.atlas_context = atlas_context
         tool_ctx.atlas_transport = atlas_transport
@@ -578,6 +596,7 @@ in the final response.
     toolsets_list = [
         create_ask_toolset(
             mode=ask_toolset_mode,
+            governed=governed_mode,
             include_ask_user=(environment == "interactive"),
             include_request_clarification=(
                 environment in ("gateway", "telegram")
@@ -604,7 +623,7 @@ in the final response.
         context_toolset,
     ]
     toolsets_list.extend(
-        _ontology_context_toolsets(ontology_configured, ontology_access)
+        _ontology_context_toolsets(ontology_configured, ontology_access, governed=governed_mode)
     )
 
     if atlas_context is not None:
@@ -624,6 +643,10 @@ in the final response.
 
     # Add web tools if requested. Prefers Firecrawl (search + scrape) when
     # FIRECRAWL_API_KEY is set, otherwise falls back to DuckDuckGo search-only.
+    # In governed mode, web tools are always disabled.
+    if governed_mode:
+        include_web = False
+
     if include_web:
         import os
         from pydantic_ai.toolsets import FunctionToolset
@@ -666,7 +689,7 @@ in the final response.
     context_files = []
     ask_md = project_path / "SEEKNAL_ASK.md"
     if ask_md.exists():
-        context_files.append(str(ask_md))
+        context_files.append(ask_md.name)
 
     # Cost tracking callback
     _cost_info = {}
@@ -677,6 +700,9 @@ in the final response.
     auto_summary_config = get_auto_summarization_config(agent_config)
     cost_config = get_cost_tracking_config(agent_config)
     hooks_config = get_hooks_config(agent_config)
+    if governed_mode:
+        # The project file cannot turn off the SQL check in a governed cell.
+        hooks_config = {**hooks_config, "enabled": True, "sql_security": True}
     plan_config = get_plan_config(agent_config)
     stuck_loop_config = get_stuck_loop_config(agent_config)
     subagents_config = get_subagents_config(agent_config)
@@ -690,6 +716,9 @@ in the final response.
         auto_summary_config["context_manager"],
         default=not analysis_toolset,
     )
+    if governed_mode:
+        # Its compact_conversation tool is not in GOVERNED_TOOL_NAMES.
+        context_manager_enabled = False
 
     history_processors = []
     if auto_summary_enabled and auto_summary_config["microcompact"]["enabled"]:
@@ -728,8 +757,9 @@ in the final response.
         subagents_config["enabled"],
         default=not analysis_toolset,
     )
-    if governed_ontology:
-        # Project-reading subagents have no caller-filtered ontology boundary.
+    if governed_ontology or governed_mode:
+        # Project-reading subagents have no caller-filtered ontology boundary,
+        # and in a governed cell they would run outside the tool allowlist.
         subagents_enabled = False
     teams_enabled = bool(teams_config["enabled"]) and subagents_enabled
     subagent_configs = (
@@ -745,72 +775,9 @@ in the final response.
     cost_tracking_enabled = bool(cost_config["enabled"])
     cost_budget = budget if budget is not None else cost_config["budget_usd"]
     _configure_unpriced_model_warning(cost_budget)
-    _hide_subagents_usage_deprecation()
-
-    # Detect pydantic-deep API version for web/thinking capability params.
-    # v0.3.1 uses `include_web` (default False).
-    # v0.3.4+ uses `web_search`, `web_fetch`, `thinking` (default True).
-    # Google cannot mix function tools with built-in tools, so disable them.
-    import inspect
-
-    _sig = inspect.signature(create_deep_agent)
-    _accepts_kwargs = any(
-        parameter.kind == inspect.Parameter.VAR_KEYWORD
-        for parameter in _sig.parameters.values()
-    )
-    # pydantic-deep 0.3.x exposes ``**agent_kwargs`` but still rejects some
-    # unknown experimental config keys in the underlying Agent constructor. Keep
-    # tests/mocks flexible, but avoid known runtime-incompatible kwargs for the
-    # real pydantic_deep implementation.
-    _real_pydantic_deep = getattr(create_deep_agent, "__module__", "").startswith(
-        "pydantic_deep"
-    )
-    _known_unsupported_kwargs = (
-        {"stuck_loop_detection"} if _real_pydantic_deep else set()
-    )
-
-    def _supported_kwarg(name: str, value):
-        if name in _sig.parameters or (
-            _accepts_kwargs and name not in _known_unsupported_kwargs
-        ):
-            return {name: value}
-        return {}
-
-    _web_kwargs: dict = {}
-    if "web_search" in _sig.parameters:
-        # v0.3.4+: disable built-in capabilities (breaks Google provider)
-        _web_kwargs = {"web_search": False, "web_fetch": False, "thinking": False}
-
-    _deep_agent_kwargs: dict = {}
-    _deep_agent_kwargs.update(_web_kwargs)
-    _deep_agent_kwargs.update(
-        _supported_kwarg(
-            "context_manager_max_tokens",
-            auto_summary_config["context_manager_max_tokens"],
-        )
-    )
-    _deep_agent_kwargs.update(
-        _supported_kwarg(
-            "summarization_model",
-            _project_summarization_model(
-                auto_summary_config["summarization_model"], model_string
-            ),
-        )
-    )
-    _deep_agent_kwargs.update(
-        _supported_kwarg(
-            "eviction_token_limit",
-            auto_summary_config["eviction_token_limit"],
-        )
-    )
-    _deep_agent_kwargs.update(
-        _supported_kwarg("patch_tool_calls", auto_summary_config["patch_tool_calls"])
-    )
-    _deep_agent_kwargs.update(
-        _supported_kwarg("stuck_loop_detection", stuck_loop_config["enabled"])
-    )
-    _deep_agent_kwargs.update(_supported_kwarg("include_teams", teams_enabled))
-    _deep_agent_kwargs.update(_supported_kwarg("include_builtin_subagents", False))
+    workspace = ProjectWorkspace(project_path.resolve())
+    # Google cannot mix function tools and built-in tools.
+    _web_kwargs = {"web_search": False, "web_fetch": False, "thinking": False}
     # LLM sampling overrides (temperature, max_tokens, ...). Priority:
     # explicit caller arg > seeknal_agent.yml agent_harness.model_settings >
     # None (pydantic_deep default: Anthropic cache keys only, provider default
@@ -820,19 +787,59 @@ in the final response.
         if model_settings is not None
         else get_model_settings_config(agent_config)
     )
-    _deep_agent_kwargs.update(
-        _supported_kwarg("model_settings", _resolved_model_settings)
-    )
-
-    subagent_factory = create_subagent_factory(
+    delegate_options = dict(
         model=model_string,
         context_files=context_files,
         include_memory=not analysis_toolset,
         memory_dir=".seeknal/ask_memory",
+        workspace=workspace,
         **_web_kwargs,
     )
+    subagent_factory = create_subagent_factory(**delegate_options)
     for subagent_config in subagent_configs:
         subagent_config["agent_factory"] = subagent_factory
+
+    if teams_enabled:
+        # Upstream's team factory always enables general filesystem tools.
+        # Share the delegation registry but build members with Ask's factory.
+        from pydantic_deep.agent import DEFAULT_SUBAGENT_ASK_TIMEOUT_SECONDS
+        from pydantic_deep.features.teams import create_team_toolset
+        from subagents_pydantic_ai import create_subagent_toolset, get_subagent_system_prompt
+
+        delegates = create_subagent_toolset(
+            id="deep-subagents",
+            subagents=subagent_configs,
+            default_model=model_string,
+            include_general_purpose=False,
+            max_nesting_depth=1,
+            ask_timeout_seconds=DEFAULT_SUBAGENT_ASK_TIMEOUT_SECONDS,
+        )
+        if subagent_configs:
+            # include_subagents is off below, so add the subagent list ourselves.
+            instructions += "\n\n" + get_subagent_system_prompt(subagent_configs)
+        team = create_team_toolset(
+            registry=delegates.registry,
+            task_manager=delegates.task_manager,
+            subagent_toolset=delegates,
+            task_fn=delegates.tools["task"].function,
+            agent_factory=subagent_factory,
+        )
+        toolsets_list.extend([delegates, team])
+
+    # Bundled skills are package files. Project resources go through the
+    # project workspace. Skill scripts are not offered.
+    directories = [
+        path if path == str(_BUILTIN_SKILLS_DIR)
+        else WorkspaceSkillsDirectory(path=Path(path).relative_to(project_path).as_posix())
+        for path in _resolve_skill_directories(project_path)
+    ]
+    # A governed cell offers only GOVERNED_TOOL_NAMES; skill tools are not among them.
+    if directories and not governed_mode:
+        toolsets_list.append(
+            SkillsToolset(
+                id="deep-skills", directories=directories, exclude_tools=["run_skill_script"],
+            )
+        )
 
     # Create pydantic-deep agent with full feature set
     agent = create_deep_agent(
@@ -844,16 +851,29 @@ in the final response.
         # calls are sequential. It lets harness state from an authoritative
         # SQL pair stop follow-up drift before sibling tool calls run, while
         # leaving the full/default Seeknal Ask mode unchanged.
-        max_concurrency=1 if analysis_toolset else None,
-        **_deep_agent_kwargs,
-        # Skills: bundled built-ins (report-generation, etc.) + per-project
-        # user skills. Built-ins ship as SKILL.md files under
-        # src/seeknal/ask/builtin_skills/ so `load_skill(...)` resolves
-        # even in projects that have no local seeknal/skills/ dir.
-        include_skills=True,
-        skill_directories=_resolve_skill_directories(project_path),
+        max_tool_concurrency=1 if analysis_toolset else None,
+        workspace=workspace,
+        include_monitoring=False,
+        include_history_archive=False,  # SessionStore owns history, not a host cwd file.
+        include_teams=False,
+        include_builtin_subagents=False,
+        include_skills=False,
+        **_web_kwargs,
+        model_settings=_resolved_model_settings,
+        context_manager_max_tokens=auto_summary_config["context_manager_max_tokens"],
+        summarization_model=_project_summarization_model(
+            auto_summary_config["summarization_model"], model_string
+        ),
+        # Off, as it was in effect with 2.15: saving large results failed there,
+        # and pydantic-deep's preview tells the agent to use read_file, which
+        # Ask does not have.
+        eviction_token_limit=None,
+        patch_tool_calls=auto_summary_config["patch_tool_calls"],
+        stuck_loop_detection=stuck_loop_config["enabled"],
         # Planning: todo checklist + interactive ask_user via planner subagent
         include_todo=not analysis_toolset,
+        # pydantic-deep 0.3 always showed the current todo list in the prompt.
+        include_current_todos=not analysis_toolset,
         # Planner is configured above. 0.3.17 would append a duplicate.
         include_plan=False,
         plans_dir=plan_config["plans_dir"],
@@ -882,22 +902,18 @@ in the final response.
         # Output style
         output_style=style or "concise",
         # Subagents
-        include_subagents=subagents_enabled,
-        subagents=subagent_configs,
+        include_subagents=subagents_enabled and not teams_enabled,
+        subagents=[] if teams_enabled else subagent_configs,
         # Disabled: seeknal has domain-specific alternatives
         include_filesystem=False,
         include_execute=False,
     )
 
-    # Use LocalBackend with interactive ask_user callback.
     # Gateway/headless environments have no TTY — pass ask_user=None so the
     # planner subagent auto-selects the recommended option instead of calling
     # input() on a non-TTY stdin (which blocks or raises EOFError).
     _ask_user_cb = interactive_ask_user if environment == "interactive" else None
-    deps = DeepAgentDeps(
-        backend=LocalBackend(root_dir=str(project_path)),
-        ask_user=_ask_user_cb,
-    )
+    deps = DeepAgentDeps(ask_user=_ask_user_cb)
     message_history = []
 
     return agent, deps, message_history, _cost_info

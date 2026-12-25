@@ -96,11 +96,11 @@ def test_compiled_subagents_run_offline(tmp_path, monkeypatch, plan, builtin, li
     import subagents_pydantic_ai.toolset as subagent_toolset
     from pydantic_ai.models import override_allow_model_requests
     from pydantic_ai.models.test import TestModel
-    from pydantic_deep.toolsets.memory import AgentMemoryToolset
+    from pydantic_ai_harness.memory import MemoryToolset
 
     from seeknal.ask.agents.agent import create_agent
 
-    monkeypatch.setenv("OPENAI_API_KEY", "offline")
+    monkeypatch.setattr("seeknal.ask.agents.providers.get_model_string", lambda **kw: TestModel())
     (tmp_path / "seeknal_agent.yml").write_text(
         f"""agent_harness:
   plan:
@@ -134,16 +134,21 @@ def test_compiled_subagents_run_offline(tmp_path, monkeypatch, plan, builtin, li
             model = TestModel(call_tools=["save_plan"] if is_planner else [])
             with child.agent.override(model=model):
                 child.agent.run_sync("hi", deps=deps)
-            assert (
-                sum(isinstance(t, AgentMemoryToolset) for t in child.agent.toolsets)
-                == 1
-            )
+            # Capability-provided toolsets may be wrapped by pydantic-ai.
+            leaves = []
+            for toolset in child.agent.toolsets:
+                toolset.apply(leaves.append)
+            assert sum(isinstance(t, MemoryToolset) for t in leaves) == 1
             tools = {
                 t.name for t in model.last_model_request_parameters.function_tools
             }
             assert PROJECT_READ_TOOLS <= tools
             assert not tools & {
-                "execute", "write_file", "edit_file", "read_file", "ls", "glob", "grep"
+                "execute", "write_file", "edit_file", "read_file", "ls", "glob", "grep",
+                "hashline_edit", "run_in_background", "start_monitor", "list_monitors",
+                "stop_monitor",
             }
+            assert {"read_memory", "write_memory", "delete_memory", "search_memory"} <= tools
             assert ("save_plan" in tools) == is_planner
+            assert ("ask_user" in tools) == is_planner
         assert len(list((tmp_path / "my/plans").glob("*.md"))) == int(plan)

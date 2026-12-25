@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from seeknal.ask.agents.tools._security import is_ontology_path
+from seeknal.ask.agents.tools._security import is_restricted_project_path
 
 _SUPPORTED_SUFFIXES = {".md", ".yml", ".yaml", ".jsonl", ".txt"}
 _MAX_FILES = 80
@@ -33,7 +33,7 @@ def list_source_context(source: str | None = None, query: str | None = None) -> 
     for path in sorted(root.rglob("*")):
         if not path.is_file() or path.suffix.lower() not in _SUPPORTED_SUFFIXES:
             continue
-        if is_ontology_path(path, ctx.project_path):
+        if is_restricted_project_path(path, ctx.project_path):
             continue
         rel = path.relative_to(root)
         rel_text = rel.as_posix()
