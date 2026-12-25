@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.16.1]
+
+See the [2.16.1 release notes](docs/releases/2.16.1.md).
+
+### Fixed
+- Dependencies moved to versions with fixes for published security advisories: anyio 4.14.2 (4.16.0 on Python 3.13+), certifi 2026.11.20, tornado 6.6.2, opentelemetry-api 1.46.2 and bracex 3.4 in `uv.lock` (used by `uv sync` and the Docker images built from it), and black 26.12.0 for development. The `prefect` extra needs `tornado>=6.6.1`, and the `dev` extra `black>=26.10.1`.
+
 ## [2.16.0]
 
 See the [2.16.0 release notes](docs/releases/2.16.0.md).
