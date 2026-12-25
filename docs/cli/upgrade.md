@@ -1,13 +1,19 @@
 ---
-summary: Upgrade to Seeknal 2.16.0 and migrate existing pipeline configuration
-read_when: You are upgrading a 2.15.5, 2.15.4, 2.15.3, 2.15.2, 2.15.1, 2.15.0, 2.14.0, 2.13.0 or 2.12.1 project, configuring report-server API keys, checking Atlas governance opt-in, or checking conditional Iceberg backfill behavior
+summary: Upgrade to Seeknal 2.16.1 and migrate existing pipeline configuration
+read_when: You are upgrading a 2.16.0, 2.15.5, 2.15.4, 2.15.3, 2.15.2, 2.15.1, 2.15.0, 2.14.0, 2.13.0 or 2.12.1 project, configuring report-server API keys, checking Atlas governance opt-in, or checking conditional Iceberg backfill behavior
 related:
   - run
   - iceberg-upsert
   - docs
 ---
 
-# Upgrading to 2.16.0
+# Upgrading to 2.16.1
+
+## Upgrading from 2.16.0 to 2.16.1
+
+No database, catalog or project-file migration is required. 2.16.1 moves
+dependencies to versions with security fixes. With pip, also upgrade the
+packages listed in the [2.16.1 release notes](../releases/2.16.1.md).
 
 ## Upgrading from 2.15.5 to 2.16.0
 

@@ -16,6 +16,9 @@
 
 Seeknal is an all-in-one platform for data and AI/ML engineering. Define pipelines in YAML or Python, run them through a safe `draft → dry-run → apply` workflow, and materialize outputs to PostgreSQL and Apache Iceberg simultaneously. Python 3.11.5+ required.
 
+**Seeknal 2.16.1** moves dependencies to versions with fixes for published
+security advisories ([2.16.1 release notes](docs/releases/2.16.1.md)).
+
 **Seeknal 2.16.0** runs Seeknal Ask on pydantic-deep 0.5.1 and pydantic-ai 2,
 checks step audits in `seeknal run`, runs `--nodes` and `--parallel` as documented
 and keeps feature groups in the project. It needs Python 3.11.5 or newer, and some
@@ -176,11 +179,17 @@ Supports Google Gemini (default), OpenAI-compatible providers, Anthropic-compati
 | **[CLI Docs Search](docs/cli/docs.md)** | Search documentation from the terminal (`seeknal docs`) |
 | **Tutorials** | [YAML Pipelines](docs/tutorials/yaml-pipeline-tutorial.md) · [Python Pipelines](docs/tutorials/python-pipelines-tutorial.md) · [Mixed](docs/tutorials/mixed-yaml-python-pipelines.md) · [Seeknal Ask Agent](docs/tutorials/seeknal-ask-agent.md) · [Report Exposures](docs/tutorials/report-exposures.md) |
 | **Guides** | [Python Pipelines](docs/guides/python-pipelines.md) · [Testing & Audits](docs/guides/testing-and-audits.md) · [Iceberg Materialization](docs/iceberg-materialization.md) · [Training to Serving](docs/guides/training-to-serving.md) |
-| **Releases** | [2.16.0 release notes](docs/releases/2.16.0.md) · [2.15.5 release notes](docs/releases/2.15.5.md) · [2.15.4 release notes](docs/releases/2.15.4.md) · [2.15.3 release notes](docs/releases/2.15.3.md) · [2.15.2 release notes](docs/releases/2.15.2.md) · [2.15.1 release notes](docs/releases/2.15.1.md) · [2.15.0 release notes](docs/releases/2.15.0.md) · [2.14.0 release notes](docs/releases/2.14.0.md) · [2.13.0 release notes](docs/releases/2.13.0.md) · [Upgrade guidance](docs/cli/upgrade.md) · [Conditional Iceberg upsert](docs/cli/iceberg-upsert.md) |
+| **Releases** | [2.16.1 release notes](docs/releases/2.16.1.md) · [2.16.0 release notes](docs/releases/2.16.0.md) · [2.15.5 release notes](docs/releases/2.15.5.md) · [2.15.4 release notes](docs/releases/2.15.4.md) · [2.15.3 release notes](docs/releases/2.15.3.md) · [2.15.2 release notes](docs/releases/2.15.2.md) · [2.15.1 release notes](docs/releases/2.15.1.md) · [2.15.0 release notes](docs/releases/2.15.0.md) · [2.14.0 release notes](docs/releases/2.14.0.md) · [2.13.0 release notes](docs/releases/2.13.0.md) · [Upgrade guidance](docs/cli/upgrade.md) · [Conditional Iceberg upsert](docs/cli/iceberg-upsert.md) |
 | **Servers** | [Gateway Server](docs/cli/gateway.md) · [Report Server](docs/cli/report-server.md) |
 | **Concepts** | [Point-in-Time Joins](docs/concepts/point-in-time-joins.md) · [Virtual Environments](docs/concepts/virtual-environments.md) · [Exposures](docs/concepts/exposures.md) · [Glossary](docs/concepts/glossary.md) |
 
 ## Changelog
+
+### 2.16.1 (December 2026)
+
+- Dependencies move to versions with fixes for published security advisories:
+  anyio, certifi, tornado, opentelemetry-api, bracex and black. See the
+  [2.16.1 release notes](docs/releases/2.16.1.md).
 
 ### 2.16.0 (December 2026)
 
