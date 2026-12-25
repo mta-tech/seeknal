@@ -406,7 +406,7 @@ def test_a_project_env_file_does_not_set_an_address(rules_off, monkeypatch, tmp_
     assert main_module._enforce_pre_run({"source.events"}, _sources(), None) == set()
 
 
-def test_a_stored_login_alone_closes_the_path(rules_off, monkeypatch, tmp_path):
+def test_a_stored_login_alone_closes_the_path(rules_off, monkeypatch, tmp_path, capsys):
     monkeypatch.delenv("ATLAS_API_URL")
     assert local_read_refused(CATALOG) is False
 
@@ -415,3 +415,18 @@ def test_a_stored_login_alone_closes_the_path(rules_off, monkeypatch, tmp_path):
     monkeypatch.setenv("SEEKNAL_CREDENTIALS_PATH", str(login))
 
     assert local_read_refused(CATALOG) is True
+    main_module._enforce_pre_run({"source.events"}, _sources(), None)
+    captured = capsys.readouterr()
+    message = " ".join((captured.out + captured.err).split())
+    assert "while you are logged in to Atlas" in message
+    assert "--own-iceberg-catalog" in message
+    assert "seeknal auth logout" in message
+    assert "address is set" not in message
+
+
+def test_with_an_address_the_message_does_not_offer_logout(rules_off, capsys):
+    main_module._enforce_pre_run({"source.events"}, _sources(), None)
+    captured = capsys.readouterr()
+    message = " ".join((captured.out + captured.err).split())
+    assert "once an Atlas address is set" in message
+    assert "logout" not in message

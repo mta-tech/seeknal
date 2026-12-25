@@ -1789,7 +1789,10 @@ def _enforce_pre_run(nodes_to_run: set, dag_builder: Any, gate: Any) -> set:
     """
 
     from seeknal.dag.manifest import NodeType
-    from seeknal.integrations.atlas_config import atlas_address_configured
+    from seeknal.integrations.atlas_config import (
+        atlas_address_configured,
+        refusal_wording,
+    )
     from seeknal.integrations.atlas_governance import governed_mode_active
 
     if governed_mode_active() or (gate is None and not atlas_address_configured()):
@@ -1814,11 +1817,11 @@ def _enforce_pre_run(nodes_to_run: set, dag_builder: Any, gate: Any) -> set:
         if node is None or node_type is not NodeType.SOURCE or not _is_atlas_table(node):
             continue
         refused.add(node_id)
+        reason, way_out = refusal_wording()
         _echo_error(
             f"{node_id} reads the Iceberg table {_source_fqtn(node) or '(unknown)'}, which "
-            "may be an Atlas table: a local run cannot read it once an Atlas address is set, so "
-            "it is left out. If its catalog is your own, list it with "
-            "`seeknal auth config set --own-iceberg-catalog <address>`."
+            f"may be an Atlas table: a local run cannot read it {reason}, so it is left out. "
+            f"{way_out}"
         )
 
     left_out = closure(refused, children) & nodes_to_run

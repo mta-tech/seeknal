@@ -581,14 +581,14 @@ def _load_iceberg_source(table: str, params: dict):
     from seeknal.integrations.atlas_governance import local_read_refused
 
     if local_read_refused(str(catalog_uri)):
+        from seeknal.integrations.atlas_config import refusal_wording
+
+        reason, way_out = refusal_wording()
         _echo_warning(
-            "Iceberg: this may be an Atlas table, which a local run cannot read once "
-            "an Atlas address is set — skipping preview"
+            f"Iceberg: this may be an Atlas table, which a local run cannot read {reason}"
+            " — skipping preview"
         )
-        _echo_info(
-            "If its catalog is your own, list it with "
-            "`seeknal auth config set --own-iceberg-catalog <address>`"
-        )
+        _echo_info(way_out)
         return None
 
     con = duckdb.connect()

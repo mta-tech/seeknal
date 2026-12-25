@@ -123,16 +123,39 @@ _ADDRESS_VARIABLES = (
 )
 
 
+def _address_given() -> bool:
+    if any(os.getenv(name, "").strip() for name in _ADDRESS_VARIABLES):
+        return True
+    saved = atlas_config()
+    return bool(saved.api_url or saved.portal_url)
+
+
+def _stored_login() -> bool:
+    from seeknal.integrations.atlas_governance import credentials_path
+
+    return credentials_path().is_file()
+
+
 def atlas_address_configured() -> bool:
     """Whether the user set an Atlas address, in their shell or their saved config,
     or has a stored Atlas login."""
 
-    from seeknal.integrations.atlas_governance import credentials_path
+    return _address_given() or _stored_login()
 
-    if any(os.getenv(name, "").strip() for name in _ADDRESS_VARIABLES):
-        return True
-    saved = atlas_config()
-    return bool(saved.api_url or saved.portal_url) or credentials_path().is_file()
+
+def refusal_wording() -> tuple[str, str]:
+    """Why a local run leaves an Atlas source out, and the way out, for messages."""
+
+    own = (
+        "If its catalog is your own, list it with "
+        "`seeknal auth config set --own-iceberg-catalog <address>`."
+    )
+    if _stored_login() and not _address_given():
+        return (
+            "while you are logged in to Atlas",
+            f"{own} If you no longer use Atlas, run `seeknal auth logout`.",
+        )
+    return "once an Atlas address is set", own
 
 
 def is_own_iceberg_catalog(catalog: str) -> bool:

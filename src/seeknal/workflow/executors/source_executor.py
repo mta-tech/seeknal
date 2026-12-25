@@ -1263,11 +1263,13 @@ class SourceExecutor(BaseExecutor):
                 from seeknal.integrations.atlas_governance import local_read_refused
 
                 if local_read_refused(str(catalog_uri)):
+                    from seeknal.integrations.atlas_config import refusal_wording
+
+                    reason, way_out = refusal_wording()
                     raise ExecutorExecutionError(
                         self.node.id,
                         f"'{table}' may be an Atlas table, which a local run cannot read "
-                        "once an Atlas address is set. If its catalog is your own, list it with "
-                        "`seeknal auth config set --own-iceberg-catalog <address>`."
+                        f"{reason}. {way_out}"
                     )
 
                 warehouse = params.get(
