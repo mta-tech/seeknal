@@ -16,6 +16,18 @@ from pathlib import Path
 from typing import Generator
 
 
+def hash_python_source(raw: bytes) -> str:
+    """Hash what decides how a file's steps run: its code and PEP 723 header.
+
+    Comments and formatting are left out, so editing them does not rerun
+    the file's steps. Docstrings are code and count.
+    """
+    text = raw.decode("utf-8-sig", errors="replace")
+    header = re.search(r"^# /// script$.*?^# ///$", text, re.MULTILINE | re.DOTALL)
+    content = (header.group(0) if header else "") + "\n" + ast.dump(ast.parse(raw))
+    return hashlib.sha256(content.encode("utf-8")).hexdigest()
+
+
 class PythonPipelineDiscoverer:
     """Discover and parse Python pipeline files.
 
@@ -136,10 +148,7 @@ class PythonPipelineDiscoverer:
         the file's steps. Docstrings are code and count.
         """
         raw = file_path.read_bytes()  # ast reads a BOM or coding line as Python does
-        text = raw.decode("utf-8-sig", errors="replace")
-        header = re.search(r"^# /// script$.*?^# ///$", text, re.MULTILINE | re.DOTALL)
-        content = (header.group(0) if header else "") + "\n" + ast.dump(ast.parse(raw))
-        return hashlib.sha256(content.encode("utf-8")).hexdigest()
+        return hash_python_source(raw)
 
     def extract_dependencies_ast(self, file_path: Path) -> dict[str, list[str]]:
         """Extract ctx.ref() dependencies using AST analysis.

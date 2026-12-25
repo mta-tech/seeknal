@@ -240,6 +240,42 @@ from seeknal.cli.dataset import dataset_app  # ty: ignore[unresolved-import]
 
 app.add_typer(dataset_app, name="dataset")
 
+# Experimental Atlas remote-run commands (hidden until GA), loaded lazily so
+# importing `seeknal.cli.main` does not pull in remote compiler or client code.
+class _LazyRunsGroup(typer.core.TyperGroup):
+    def _load(self):
+        from seeknal.cli.runs import runs_app as _real_runs_app
+
+        return typer.main.get_command(_real_runs_app)
+
+    def list_commands(self, ctx):
+        return self._load().list_commands(ctx)
+
+    def get_command(self, ctx, cmd_name: str):
+        return self._load().get_command(ctx, cmd_name)
+
+
+runs_app = typer.Typer(
+    name="runs",
+    help="Inspect, follow, and cancel Atlas remote runs.",
+    cls=_LazyRunsGroup,
+)
+
+
+@runs_app.callback()
+def _runs_experimental_gate() -> None:
+    if os.getenv("SEEKNAL_EXPERIMENTAL_REMOTE_RUN", "").strip().casefold() not in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }:
+        _echo_error("Remote runs are experimental. Set SEEKNAL_EXPERIMENTAL_REMOTE_RUN=1 to try them.")
+        raise typer.Exit(2)
+
+
+app.add_typer(runs_app, name="runs", hidden=True)
+
 # Virtual environment management
 env_app = typer.Typer(
     help="Virtual environments for safe pipeline development (plan/apply/promote)"
@@ -1804,6 +1840,26 @@ def run(
     dry_run: bool = typer.Option(
         False, "--dry-run", help="Show what would be executed without running"
     ),
+    remote: bool = typer.Option(
+        False,
+        "--remote",
+        help="Use Atlas Runtime with --dry-run or --detach (experimental)",
+        hidden=True,
+    ),
+    detach: bool = typer.Option(
+        False,
+        "--detach",
+        help="Submit a remote run and return its run ID (experimental)",
+        hidden=True,
+    ),
+    max_minutes: Optional[int] = typer.Option(
+        None,
+        "--max-minutes",
+        min=1,
+        max=1425,
+        help="Remote run wall-time limit (default: 60, experimental)",
+        hidden=True,
+    ),
     # YAML pipeline execution flags
     full: bool = typer.Option(
         False,
@@ -1983,6 +2039,23 @@ def run(
         # Custom parameters available as {{ key }} in source/transform SQL
         seeknal run --params '{"region": "EU", "tier": "gold"}'
     """
+    # Gate experimental remote-run flags before validation, bundle build, or network calls.
+    if remote or detach or max_minutes is not None:
+        from seeknal.integrations.atlas_runs import (
+            EXPERIMENTAL_REMOTE_RUN_MESSAGE,
+            experimental_remote_run_enabled,
+        )
+
+        if not experimental_remote_run_enabled():
+            _echo_error(EXPERIMENTAL_REMOTE_RUN_MESSAGE)
+            raise typer.Exit(2)
+
+        from seeknal.remote import WINDOWS_REMOTE_UNSUPPORTED_MESSAGE, is_windows_platform
+
+        if is_windows_platform():
+            _echo_error(WINDOWS_REMOTE_UNSUPPORTED_MESSAGE)
+            raise typer.Exit(1)
+
     # --full selects every node, so combining it with a node selection would
     # silently run (and materialize) far more than the user asked for.
     if full and (tags or nodes or types):
@@ -2003,9 +2076,45 @@ def run(
     if with_downstream and env is not None:
         _echo_error("--with-downstream cannot be used with --env: an environment run uses its plan.")
         raise typer.Exit(1)
+    if remote and with_downstream:
+        _echo_error("--with-downstream cannot be used with --remote.")
+        raise typer.Exit(2)
+    if detach and not remote:
+        _echo_error("--detach requires --remote.")
+        raise typer.Exit(2)
+    if remote and dry_run and detach:
+        _echo_error("Choose either --dry-run or --detach with --remote, not both.")
+        raise typer.Exit(2)
+    if remote and not dry_run and not detach:
+        _echo_error("Remote log following is not available yet; use --dry-run or --detach.")
+        raise typer.Exit(2)
+    if not remote and max_minutes is not None:
+        _echo_error("--max-minutes requires --remote.")
+        raise typer.Exit(2)
+    if remote and (nodes or types or tags or exclude_tags):
+        _echo_error("Remote runs require the full pipeline; selection flags are not available yet.")
+        raise typer.Exit(2)
+    if remote and profile:
+        _echo_error("--profile cannot be used with --remote; Atlas provides the environment descriptor.")
+        raise typer.Exit(2)
+    if remote and materialize is not None:
+        _echo_error("--materialize/--no-materialize cannot be used with --remote.")
+        raise typer.Exit(2)
+    if remote and show_plan:
+        _echo_error("--show-plan cannot be combined with the Atlas remote preflight.")
+        raise typer.Exit(2)
+    if remote and (start_date or end_date):
+        _echo_error("--start-date/--end-date are not available for remote runs; use --start/--end.")
+        raise typer.Exit(2)
+    if remote and verbose:
+        _echo_error("--verbose is not available for the remote preflight.")
+        raise typer.Exit(2)
+    if remote and param_run_id:
+        _echo_error("--run-id cannot be used with --remote.")
+        raise typer.Exit(2)
 
     # Environment mode: delegate to shared helper
-    if env is not None:
+    if env is not None and not remote:
         from pathlib import Path
 
         project_path = Path.cwd().resolve()
@@ -2025,6 +2134,7 @@ def run(
     # Build CLI overrides for parameter resolution.
     # --params provides the base; dedicated flags below override matching keys.
     cli_overrides: dict[str, Any] = {}
+    remote_params: dict[str, Any] = {}
     if params:
         import json as _json
 
@@ -2037,6 +2147,7 @@ def run(
             _echo_error('--params must be a JSON object, e.g. \'{"region": "EU"}\'')
             raise typer.Exit(1)
         cli_overrides.update(parsed)
+        remote_params.update(parsed)
     if param_date:
         parse_date_safely(param_date, "--date")
         cli_overrides["date"] = param_date
@@ -2050,6 +2161,160 @@ def run(
         cli_overrides["start_date"] = start_date
     if end_date:
         cli_overrides["end_date"] = end_date
+
+    if remote:
+        from pathlib import Path
+
+        from seeknal.integrations.atlas_runs import (
+            PORTAL_HTTPS_ERROR,
+            PORTAL_NOT_CONFIGURED_ERROR,
+            REMOTE_RUN_UNAVAILABLE_MESSAGE,
+            RemoteRunUnavailable,
+            RunCheckDenied,
+            RunClientError,
+            RunSubmitOutcomeUnknown,
+        )
+        from seeknal.remote._contracts.errors import ContractError
+        from seeknal.remote.bundle import BundleError
+        from seeknal.remote.compile import CompileError
+        from seeknal.remote.dry_run import (
+            RemoteDryRunError,
+            run_remote_detached,
+            run_remote_dry_run,
+        )
+
+        try:
+            remote_runner = run_remote_dry_run if dry_run else run_remote_detached
+            result = remote_runner(
+                project_dir=Path.cwd(),
+                env=env or "dev",
+                run_date=param_date,
+                params=remote_params,
+                start=start,
+                end=end,
+                backfill=backfill,
+                restate=restate,
+                continue_on_error=continue_on_error,
+                retry=retry,
+                parallel=parallel,
+                max_workers=max_workers,
+                max_run_minutes=max_minutes or 60,
+            )
+        except RunCheckDenied as exc:
+            _echo_error(
+                "Atlas denied the remote dry-run."
+                if dry_run
+                else "Atlas denied the remote submission."
+            )
+            safe_reasons = {
+                "can_select", "masked_column", "can_insert", "can_create_table",
+                "can_insert_or_create_table", "can_use", "connection_authz_unavailable",
+            }
+            denials = exc.denials
+            if (
+                isinstance(denials, tuple)
+                and 1 <= len(denials) <= 2000
+                and all(
+                    getattr(denial, "resource_type", None) in ("table", "connection")
+                    and getattr(denial, "action", None) in ("read", "write", "use")
+                    and isinstance(getattr(denial, "reason", None), str)
+                    and getattr(denial, "reason", None) in safe_reasons
+                    for denial in denials
+                )
+            ):
+                for denial in denials:
+                    typer.echo(
+                        f"  {denial.resource_type}: {denial.action} ({denial.reason})"
+                    )
+            raise typer.Exit(3) from exc
+        except BundleError as exc:
+            if exc.code == "platform_unsupported":
+                _echo_error(str(exc))
+                raise typer.Exit(1) from exc
+            _echo_error("Remote bundle validation failed.")
+            problems = getattr(exc, "problems", None) or []
+            max_lines = 20
+            for problem in problems[:max_lines]:
+                if not isinstance(problem, dict):
+                    continue
+                path_text = str(problem.get("path") or "<unknown>")
+                reason_text = str(problem.get("reason") or exc.code)
+                line_num = problem.get("line")
+                line_suffix = f":{line_num}" if isinstance(line_num, int) and not isinstance(line_num, bool) else ""
+                hint_text = problem.get("hint")
+                hint_suffix = f" ({hint_text})" if isinstance(hint_text, str) and hint_text else ""
+                typer.echo(f"  {path_text}{line_suffix}: {reason_text}{hint_suffix}")
+            remaining = len(problems) - max_lines
+            if remaining > 0:
+                typer.echo(f"  ... and {remaining} more")
+            raise typer.Exit(1) from exc
+        except CompileError as exc:
+            code = getattr(exc, "code", "compile_failed")
+            _echo_error(
+                "The Atlas environment does not support this Seeknal compiler version."
+                if code == "compiler_version_unsupported"
+                else "Remote compilation failed."
+            )
+            raise typer.Exit(4 if code == "compiler_version_unsupported" else 1) from exc
+        except ContractError as exc:
+            _echo_error("Remote preflight validation failed.")
+            raise typer.Exit(1) from exc
+        except RunSubmitOutcomeUnknown as exc:
+            _echo_error("Atlas submission outcome is unknown. Do not retry automatically.")
+            raise typer.Exit(1) from exc
+        except RemoteRunUnavailable as exc:
+            _echo_error(str(exc) or REMOTE_RUN_UNAVAILABLE_MESSAGE)
+            raise typer.Exit(2) from exc
+        except RunClientError as exc:
+            if str(exc) == PORTAL_HTTPS_ERROR:
+                _echo_error(PORTAL_HTTPS_ERROR)
+                raise typer.Exit(2) from exc
+            _echo_error("Atlas remote request failed.")
+            raise typer.Exit(1) from exc
+        except RemoteDryRunError as exc:
+            if exc.code == "atlas_portal_not_configured":
+                _echo_error(PORTAL_NOT_CONFIGURED_ERROR)
+                raise typer.Exit(2) from exc
+            _echo_error("Atlas remote dry-run failed.")
+            raise typer.Exit(1) from exc
+        import re as _re
+
+        if detach:
+            run_id = getattr(result, "run_id", None)
+            bundle_digest = getattr(result, "bundle_sha256", None)
+            plan_digest = getattr(result, "plan_sha256", None)
+            if (
+                not isinstance(run_id, str)
+                or not _re.fullmatch(r"[0-7][0-9A-HJKMNP-TV-Z]{25}", run_id)
+                or any(
+                    not isinstance(value, str) or not _re.fullmatch(r"[0-9a-f]{64}", value)
+                    for value in (bundle_digest, plan_digest)
+                )
+            ):
+                _echo_error("Atlas submission outcome is unknown. Do not retry automatically.")
+                raise typer.Exit(1)
+            typer.echo(f"run_id: {run_id}")
+            typer.echo(f"bundle_sha256: {bundle_digest}")
+            typer.echo(f"plan_sha256: {plan_digest}")
+            return
+
+        digests = (
+            getattr(result, "bundle_sha256", None),
+            getattr(result, "plan_sha256", None),
+            getattr(result, "run_options_sha256", None),
+        )
+        if (
+            any(not isinstance(value, str) or not _re.fullmatch(r"[0-9a-f]{64}", value) for value in digests)
+            or getattr(result, "denied", None) not in ((), [])
+        ):
+            _echo_error("Atlas remote dry-run returned an invalid result.")
+            raise typer.Exit(1)
+        bundle_digest, plan_digest, options_digest = digests
+        typer.echo(f"bundle_sha256: {bundle_digest}")
+        typer.echo(f"plan_sha256: {plan_digest}")
+        typer.echo(f"run_options_sha256: {options_digest}")
+        typer.echo("denied: []")
+        return
 
     # Execute DAG from seeknal/ directory
     _run_yaml_pipeline(

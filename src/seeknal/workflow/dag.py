@@ -198,6 +198,7 @@ class DAGBuilder:
     cli_overrides: dict[str, Any] | None = None,
     run_id: str | None = None,
     profile_path: Optional[Path] = None,
+    python_discoverer: Any | None = None,
 ) -> None:
         """
         Initialize the DAG builder.
@@ -224,6 +225,8 @@ class DAGBuilder:
         )
 
         self.seeknal_dir = self.project_path / "seeknal"
+        self._python_discoverer = python_discoverer
+        self.python_bindings: dict[str, dict[str, str]] = {}
 
         # Node storage: qualified_name -> DAGNode
         self.nodes: dict[str, DAGNode] = {}
@@ -699,7 +702,7 @@ class DAGBuilder:
         """
         from seeknal.pipeline.discoverer import PythonPipelineDiscoverer  # ty: ignore[unresolved-import]
 
-        discoverer = PythonPipelineDiscoverer(self.project_path)
+        discoverer = self._python_discoverer or PythonPipelineDiscoverer(self.project_path)
 
         try:
             # Parse the file to extract decorated nodes
@@ -712,6 +715,7 @@ class DAGBuilder:
             for node_meta in nodes:
                 kind_str = node_meta["kind"]
                 name = node_meta["name"]
+                dependency_name = node_meta.get("_remote_function_name", name)
 
                 # Map kind string to NodeType enum
                 if kind_str not in self.KIND_MAP:
@@ -764,16 +768,16 @@ class DAGBuilder:
                     if "inputs" in node_meta:
                         yaml_data["inputs"] = node_meta["inputs"]
                     # Also include AST-extracted dependencies
-                    if name in deps_map:
+                    if dependency_name in deps_map:
                         # Merge inputs from decorator and AST
                         existing_inputs = yaml_data.get("inputs", [])
-                        ast_deps = [{"ref": d} for d in deps_map[name]]
+                        ast_deps = [{"ref": d} for d in deps_map[dependency_name]]
                         # Combine, avoiding duplicates
                         all_refs = {inp["ref"]: inp for inp in existing_inputs + ast_deps}
                         yaml_data["inputs"] = list(all_refs.values())
-                    elif name in deps_map:
+                    elif dependency_name in deps_map:
                         # Only AST dependencies found
-                        yaml_data["inputs"] = [{"ref": d} for d in deps_map[name]]
+                        yaml_data["inputs"] = [{"ref": d} for d in deps_map[dependency_name]]
 
                 elif kind_str == "second_order_aggregation":
                     # Copy SOA-specific fields from decorator metadata
@@ -782,9 +786,9 @@ class DAGBuilder:
                     yaml_data["application_date_col"] = node_meta.get("application_date_col")
                     yaml_data["features"] = node_meta.get("features", {})
                     # Synthesize source and inputs from ctx.ref() AST deps
-                    if name in deps_map and deps_map[name]:
-                        yaml_data["source"] = deps_map[name][0]
-                        yaml_data["inputs"] = [{"ref": d} for d in deps_map[name]]
+                    if dependency_name in deps_map and deps_map[dependency_name]:
+                        yaml_data["source"] = deps_map[dependency_name][0]
+                        yaml_data["inputs"] = [{"ref": d} for d in deps_map[dependency_name]]
 
                 if kind_str == "feature_group":
                     entity_raw = node_meta.get("entity")
@@ -855,6 +859,15 @@ class DAGBuilder:
                 )
 
                 self.nodes[qualified_name] = node
+                if self._python_discoverer is not None:
+                    self.python_bindings[qualified_name] = {
+                        "node_id": qualified_name,
+                        "kind": kind_str,
+                        "script": file_path.relative_to(self.project_path).as_posix(),
+                        "function": dependency_name,
+                        "decorator_name": name,
+                        "script_sha256": node_meta["_remote_source_sha256"],
+                    }
 
         except SyntaxError as e:
             self._python_file_errors.append(f"Syntax error in {file_path}: {e}")
