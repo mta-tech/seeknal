@@ -42,7 +42,11 @@ from seeknal.integrations.atlas_client import (
     AtlasPolicyDenied,
     SESSION_EXPIRED_HINT,
 )
-from seeknal.integrations.atlas_config import atlas_config, is_own_iceberg_catalog
+from seeknal.integrations.atlas_config import (
+    atlas_address_configured,
+    atlas_config,
+    is_own_iceberg_catalog,
+)
 
 __all__ = [
     "AccessDecision",
@@ -416,12 +420,6 @@ def create_governance_gate_from_env(*, require_enabled: bool = True) -> "Governa
         timeout_seconds=timeout,
     )
     return GovernanceGate(config)
-
-
-def atlas_address_configured() -> bool:
-    """Whether the user set an Atlas address, in their shell or their saved config."""
-
-    return bool(os.getenv("ATLAS_API_URL", "").strip() or atlas_config().api_url)
 
 
 def local_read_refused(catalog_uri: str) -> bool:

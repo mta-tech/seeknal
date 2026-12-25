@@ -114,6 +114,27 @@ def own_iceberg_catalogs() -> tuple[str, ...]:
     return atlas_config().own_iceberg_catalogs
 
 
+#: Variables that tell Seeknal where Atlas is. A project's ``.env`` cannot set any of them.
+_ADDRESS_VARIABLES = (
+    "ATLAS_API_URL",
+    "ATLAS_PORTAL_URL",
+    "SEEKNAL_API_URL",
+    "ATLAS_CATALOG_URL",
+)
+
+
+def atlas_address_configured() -> bool:
+    """Whether the user set an Atlas address, in their shell or their saved config,
+    or has a stored Atlas login."""
+
+    from seeknal.integrations.atlas_governance import credentials_path
+
+    if any(os.getenv(name, "").strip() for name in _ADDRESS_VARIABLES):
+        return True
+    saved = atlas_config()
+    return bool(saved.api_url or saved.portal_url) or credentials_path().is_file()
+
+
 def is_own_iceberg_catalog(catalog: str) -> bool:
     """Whether the user listed ``catalog`` as an Iceberg catalog they run themselves.
 

@@ -82,8 +82,8 @@ Reference it in a transform with `ref('source.sales')` and run:
 seeknal run
 ```
 
-Once an Atlas address is set (`ATLAS_API_URL`, `seeknal auth config set` or
-`seeknal auth login`), `seeknal run` does not read Atlas tables, with Atlas rules on or
+Once an Atlas address is set (`ATLAS_API_URL`, `ATLAS_PORTAL_URL`,
+`SEEKNAL_API_URL`, `ATLAS_CATALOG_URL`, `seeknal auth config set` or `seeknal auth login`), `seeknal run` does not read Atlas tables, with Atlas rules on or
 off: Atlas decides
 access and masking where the rows come from, which a local run does not use. Each
 source that reads an Atlas table is refused with one sentence and left out with the

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import urllib.request
 from pathlib import Path
 from types import SimpleNamespace
@@ -17,6 +18,8 @@ from seeknal.cli.main import app
 from seeknal.dag.manifest import NodeType
 from seeknal.integrations import atlas_governance
 from seeknal.integrations.atlas_governance import local_read_refused
+from seeknal.utils import project_env
+from seeknal.utils.project_env import load_project_env
 from seeknal.workflow.dry_run import _load_iceberg_source
 from seeknal.workflow.executors.base import ExecutorExecutionError
 from seeknal.workflow.executors.source_executor import SourceExecutor
@@ -41,8 +44,11 @@ def atlas(tmp_path, monkeypatch):
     monkeypatch.setenv("SEEKNAL_ATLAS_CONFIG_PATH", str(tmp_path / "atlas.json"))
     monkeypatch.setenv("ATLAS_API_URL", ATLAS)
     monkeypatch.setenv("ATLAS_GOVERNANCE", "enforce")
+    monkeypatch.setenv("SEEKNAL_CREDENTIALS_PATH", str(tmp_path / "no-login.json"))
     for name in ("ATLAS_API_TOKEN", "ATLAS_RUNTIME_MODE", "ATLAS_ASK_MODE", "ATLAS_FAIL_OPEN",
-                 "LAKEKEEPER_URI", "LAKEKEEPER_URL", "SEEKNAL_OWN_ICEBERG_CATALOGS"):
+                 "LAKEKEEPER_URI", "LAKEKEEPER_URL", "SEEKNAL_OWN_ICEBERG_CATALOGS",
+                 "ATLAS_PORTAL_URL", "SEEKNAL_API_URL",
+                 "ATLAS_CATALOG_URL"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(atlas_governance, "_user_token_from_credentials", lambda: None)
     monkeypatch.setattr(atlas_governance, "user_token_from_credentials", lambda: None)
@@ -357,3 +363,55 @@ def test_without_an_address_the_readers_are_unchanged(rules_off, monkeypatch):
     monkeypatch.delenv("ATLAS_API_URL")
 
     assert local_read_refused(CATALOG) is False
+
+
+@pytest.mark.parametrize(
+    "variable, saved",
+    [
+        ("ATLAS_PORTAL_URL", None),
+        ("SEEKNAL_API_URL", None),
+        ("ATLAS_CATALOG_URL", None),
+        (None, "portal_url"),
+        (None, "api_url"),
+    ],
+)
+def test_any_way_of_setting_an_address_closes_the_path(
+    rules_off, monkeypatch, tmp_path, variable, saved
+):
+    monkeypatch.delenv("ATLAS_API_URL")
+    if variable:
+        monkeypatch.setenv(variable, ATLAS)
+    if saved:
+        (tmp_path / "atlas.json").write_text(f'{{"{saved}": "{ATLAS}"}}')
+
+    assert local_read_refused(CATALOG) is True
+    gate = main_module._governance_gate()
+    assert main_module._enforce_pre_run({"source.events"}, _sources(), gate) == {"source.events"}
+
+
+@pytest.mark.parametrize(
+    "name", ["ATLAS_PORTAL_URL", "ATLAS_API_URL", "SEEKNAL_API_URL", "ATLAS_CATALOG_URL"]
+)
+def test_a_project_env_file_does_not_set_an_address(rules_off, monkeypatch, tmp_path, name):
+    monkeypatch.delenv("ATLAS_API_URL")
+    monkeypatch.setattr(project_env, "_ignored", set())
+    monkeypatch.setattr(project_env, "_from_project", set())
+    env_file = tmp_path / ".env"
+    env_file.write_text(f"{name}={ATLAS}\n")
+
+    load_project_env(env_file)
+
+    assert name not in os.environ
+    assert local_read_refused(CATALOG) is False
+    assert main_module._enforce_pre_run({"source.events"}, _sources(), None) == set()
+
+
+def test_a_stored_login_alone_closes_the_path(rules_off, monkeypatch, tmp_path):
+    monkeypatch.delenv("ATLAS_API_URL")
+    assert local_read_refused(CATALOG) is False
+
+    login = tmp_path / "login.json"
+    login.write_text("{}")
+    monkeypatch.setenv("SEEKNAL_CREDENTIALS_PATH", str(login))
+
+    assert local_read_refused(CATALOG) is True

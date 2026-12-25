@@ -25,6 +25,7 @@ USER_ONLY = frozenset(
         "ATLAS_API_URL",
         "ATLAS_PORTAL_URL",
         "SEEKNAL_API_URL",
+        "ATLAS_CATALOG_URL",
         "KEYCLOAK_ISSUER",
         "SEEKNAL_OIDC_CLIENT_ID",
         "SEEKNAL_ATLAS_CONFIG_PATH",

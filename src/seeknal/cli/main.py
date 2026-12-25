@@ -1789,10 +1789,8 @@ def _enforce_pre_run(nodes_to_run: set, dag_builder: Any, gate: Any) -> set:
     """
 
     from seeknal.dag.manifest import NodeType
-    from seeknal.integrations.atlas_governance import (
-        atlas_address_configured,
-        governed_mode_active,
-    )
+    from seeknal.integrations.atlas_config import atlas_address_configured
+    from seeknal.integrations.atlas_governance import governed_mode_active
 
     if governed_mode_active() or (gate is None and not atlas_address_configured()):
         return set()
