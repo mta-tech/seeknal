@@ -277,9 +277,11 @@ def test_the_preview_does_not_read_an_atlas_table(atlas, credentials, monkeypatc
     [
         ({}, True),
         ({"SEEKNAL_OWN_ICEBERG_CATALOGS": CATALOG}, False),
-        ({"ATLAS_GOVERNANCE": "off"}, False),
+        ({"ATLAS_GOVERNANCE": "off"}, True),  # an address is enough
+        ({"ATLAS_GOVERNANCE": "off", "SEEKNAL_OWN_ICEBERG_CATALOGS": CATALOG}, False),
+        ({"ATLAS_GOVERNANCE": "off", "ATLAS_API_URL": ""}, False),
         ({"ATLAS_RUNTIME_MODE": "governed"}, False),
-        ({"ATLAS_API_URL": ""}, False),  # no address: no rules, as for `seeknal run`
+        ({"ATLAS_API_URL": ""}, False),  # no address: unchanged
     ],
 )
 def test_the_rule_of_seeknal_run_decides(atlas, monkeypatch, env, refused):
@@ -296,3 +298,62 @@ def test_rules_on_with_only_a_project_address_refuse(atlas, monkeypatch):
     )
 
     assert local_read_refused(CATALOG) is True
+
+
+# -- rules off: an Atlas address alone closes the service-account path ---------
+
+
+@pytest.fixture
+def rules_off(atlas, monkeypatch):
+    monkeypatch.delenv("ATLAS_GOVERNANCE")
+    return atlas
+
+
+def _sources():
+    node = SimpleNamespace(
+        node_type=NodeType.SOURCE,
+        config={"source": "iceberg", "table": "atlas.sales.events",
+                "params": {"catalog_uri": CATALOG}},
+    )
+    return SimpleNamespace(
+        nodes={"source.events": node},
+        get_upstream_nodes=lambda _: [],
+        get_downstream_nodes=lambda _: [],
+    )
+
+
+@pytest.mark.parametrize(
+    "env, saved, left_out",
+    [
+        ({}, "", {"source.events"}),
+        ({"ATLAS_API_URL": ""}, ATLAS, {"source.events"}),  # address from the saved config
+        ({"SEEKNAL_OWN_ICEBERG_CATALOGS": CATALOG}, "", set()),
+        ({"ATLAS_API_URL": ""}, "", set()),
+    ],
+)
+def test_a_run_with_the_rules_off(rules_off, monkeypatch, tmp_path, env, saved, left_out):
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    if saved:
+        (tmp_path / "atlas.json").write_text(f'{{"api_url": "{saved}"}}')
+
+    gate = main_module._governance_gate()
+
+    assert gate is None
+    assert main_module._enforce_pre_run({"source.events"}, _sources(), gate) == left_out
+
+
+def test_the_readers_with_the_rules_off(rules_off, credentials, monkeypatch):
+    monkeypatch.setattr(duckdb, "connect", _no_read)
+    con = MagicMock()
+
+    with pytest.raises(ExecutorExecutionError, match="may be an Atlas table"):
+        _load(con)
+    assert _load_iceberg_source("atlas.sales.events", {"catalog_uri": CATALOG}) is None
+    con.execute.assert_not_called()
+
+
+def test_without_an_address_the_readers_are_unchanged(rules_off, monkeypatch):
+    monkeypatch.delenv("ATLAS_API_URL")
+
+    assert local_read_refused(CATALOG) is False

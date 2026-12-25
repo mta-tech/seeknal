@@ -582,8 +582,8 @@ def _load_iceberg_source(table: str, params: dict):
 
     if local_read_refused(str(catalog_uri)):
         _echo_warning(
-            "Iceberg: this may be an Atlas table, which a local run cannot read while "
-            "Atlas rules are on — skipping preview"
+            "Iceberg: this may be an Atlas table, which a local run cannot read once "
+            "an Atlas address is set — skipping preview"
         )
         _echo_info(
             "If its catalog is your own, list it with "

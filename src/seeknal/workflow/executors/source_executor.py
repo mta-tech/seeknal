@@ -1266,7 +1266,7 @@ class SourceExecutor(BaseExecutor):
                     raise ExecutorExecutionError(
                         self.node.id,
                         f"'{table}' may be an Atlas table, which a local run cannot read "
-                        "while Atlas rules are on. If its catalog is your own, list it with "
+                        "once an Atlas address is set. If its catalog is your own, list it with "
                         "`seeknal auth config set --own-iceberg-catalog <address>`."
                     )
 

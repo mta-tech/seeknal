@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Experimental: `seeknal run --remote` and `seeknal runs`, behind `SEEKNAL_EXPERIMENTAL_REMOTE_RUN=1`; needs an Atlas with the remote-run API, which released Atlas versions do not have yet.
 
 ### Changed
+- **Breaking:** once an Atlas address is set (`ATLAS_API_URL`, `seeknal auth config set` or `seeknal auth login`), `seeknal run`, `seeknal env apply`, `seeknal dry-run` previews and other local reads of a source no longer read an Iceberg catalog with local or service-account credentials, also with Atlas rules off. List a catalog you run yourself with `seeknal auth config set --own-iceberg-catalog <address>` or `SEEKNAL_OWN_ICEBERG_CATALOGS` in your shell. Without an Atlas address nothing changes.
 - Seeknal Ask runs on pydantic-deep 0.5.1 and pydantic-ai 2. Seeknal now needs Python 3.11.5 or newer, pydantic 2.12.5 or newer, pydantic-deep 0.5.x and pydantic-ai-slim 2.80 to 2.82. Chats saved with 2.15 resume as before.
 - pydantic-ai's startup banner and daily update check are turned off.
 - Ask no longer runs scripts that come with a skill. Skills and their files still load.
