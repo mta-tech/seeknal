@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Experimental: `seeknal run --remote` and `seeknal runs`, behind `SEEKNAL_EXPERIMENTAL_REMOTE_RUN=1`; needs an Atlas with the remote-run API, which released Atlas versions do not have yet.
 
 ### Changed
+- **Breaking:** Seeknal Ask sends no values from Atlas tables to a model outside this machine unless `ATLAS_ASK_EGRESS_TIER`, set in your own environment (a project `.env` cannot set it), allows it. A local model behind a proxy counts as outside. With such a model Ask does not attach the Atlas catalog (nor, once an Atlas address is set, an Iceberg catalog you have not listed with `--own-iceberg-catalog`) and `query_atlas_table` runs no query. See [governed mode](docs/ask/governed-mode.md#outside-a-governed-pod).
 - Seeknal Ask runs on pydantic-deep 0.5.1 and pydantic-ai 2. Seeknal now needs Python 3.11.5 or newer, pydantic 2.12.5 or newer, pydantic-deep 0.5.x and pydantic-ai-slim 2.80 to 2.82. Chats saved with 2.15 resume as before.
 - pydantic-ai's startup banner and daily update check are turned off.
 - Ask no longer runs scripts that come with a skill. Skills and their files still load.

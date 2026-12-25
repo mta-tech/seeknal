@@ -114,6 +114,20 @@ def own_iceberg_catalogs() -> tuple[str, ...]:
     return atlas_config().own_iceberg_catalogs
 
 
+def is_own_iceberg_catalog(catalog: str) -> bool:
+    """Whether the user listed ``catalog`` as an Iceberg catalog they run themselves.
+
+    An entry matches the catalog's host name, and its port when the entry gives one.
+    """
+
+    host, port = catalog_address(catalog, scheme_port=True)
+    for entry in own_iceberg_catalogs():
+        own_host, own_port = catalog_address(entry, scheme_port=False)
+        if host and own_host == host and (own_port is None or own_port == port):
+            return True
+    return False
+
+
 def save_atlas_config(config: AtlasConfig) -> Path:
     """Persist ``config`` atomically (mode 0600 from creation). Returns the path."""
 
@@ -140,6 +154,21 @@ def save_atlas_config(config: AtlasConfig) -> Path:
             pass
         raise
     return path
+
+
+def may_be_atlas_catalog(catalog: str) -> bool:
+    """Whether an Iceberg catalog may be Atlas's: Atlas is set up and the catalog is not
+    one the user listed as their own. Atlas is often reached by an IP or an internal
+    name, so its host name is not compared."""
+
+    config = atlas_config()
+    set_up = (
+        os.getenv("ATLAS_API_URL", "").strip()
+        or os.getenv("ATLAS_PORTAL_URL", "").strip()
+        or config.api_url
+        or config.portal_url
+    )
+    return bool(set_up) and not is_own_iceberg_catalog(catalog)
 
 
 def _host_of(value: str) -> str:

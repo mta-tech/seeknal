@@ -355,6 +355,7 @@ def create_agent(
     )
     governed_ontology = bool(ontology_access is not None and ontology_access.governed)
 
+    from seeknal.ask.egress import EgressTier, tier_outside_governed_pod
     from seeknal.ask.governed import GovernedAskContext, is_governed
 
     governed_mode = is_governed()
@@ -365,12 +366,23 @@ def create_agent(
         logger.warning("Ignoring the atlas work-item block: this is a governed Ask cell")
         atlas_context = None
         atlas_transport = None
+    atlas_egress_tier = None
     if governed_mode:
         gov_ctx = GovernedAskContext.from_env()
         repl = gov_ctx.repl
     else:
-        # Create singleton REPL with safe connection
-        repl = REPL(project_path=project_path, skip_history=True)
+        atlas_egress_tier = tier_outside_governed_pod(
+            provider,
+            model,
+            get_auto_summarization_config(agent_config)["summarization_model"],
+        )
+        # Create singleton REPL with safe connection. Attached Atlas tables carry no
+        # column labels, so only E3 attaches them.
+        repl = REPL(
+            project_path=project_path,
+            skip_history=True,
+            atlas_rows=atlas_egress_tier == EgressTier.E3,
+        )
         configure_safe_connection(repl.conn)
 
     # Discover project artifacts for context
@@ -393,6 +405,7 @@ def create_agent(
             session_id=session_id,
             disable_quality_gate=analysis_toolset,
             is_governed=governed_mode,
+            atlas_egress_tier=atlas_egress_tier,
         )
     )
 

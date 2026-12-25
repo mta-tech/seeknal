@@ -114,6 +114,32 @@ The Catalog's Ask query response labels each column with `classification` (`"phi
 4. **Visualization and SQL cache:** The structured SQL cache and UI visualization payloads store and emit only filtered data.
 5. **Instruction-like text detection:** Any string cell matching common prompt-injection phrasing (`(?i)ignore (all|any|previous|prior) instructions`, `(?i)you are now`, `(?i)system prompt`, `(?i)call the .* tool`) is flagged in the tool result footer as `possible instruction-like text in data; treated as data`.
 
+## Outside a governed pod
+
+An Ask that runs elsewhere, such as `seeknal ask chat` on a laptop, sends no values
+from Atlas tables to a model outside this machine:
+
+- A model counts as on this machine only when the provider is Ollama at a loopback
+  address, without a cloud model and without a summarization model of another
+  provider. Such a model gets what you may read, as before.
+- When a proxy is set (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` or the system
+  settings), a loopback address counts only if `NO_PROXY` lists that host, written
+  as in the model address (for example `localhost,127.0.0.1`), or is `*`.
+- With any other model the tier is `E0`. The Atlas catalog is not attached to the
+  session and `query_atlas_table` runs no query. `describe_atlas_table` still shows
+  columns and types.
+- Once an Atlas address is set, a project's Iceberg catalog counts as Atlas and is not
+  attached either, unless you list it as your own with
+  `seeknal auth config set --own-iceberg-catalog <address>` or
+  `SEEKNAL_OWN_ICEBERG_CATALOGS`.
+- `ATLAS_ASK_EGRESS_TIER` overrides this. `E1` and `E2` filter the results of
+  `query_atlas_table` by its column labels. Attached tables have no labels, so only
+  `E3` attaches them.
+  Set it in your own environment; a project's `.env` cannot set it.
+
+This is a default, not a lock: you control the machine, and the rule covers the tools
+of Ask, not code you run yourself or results already stored in the project.
+
 ## What is Deferred
 
 - **Write Approvals:** Human-in-the-loop or automated approval workflows for write actions (pipeline execution, report creation, preference saving) are deferred to subsequent Atlas Runtime milestones.

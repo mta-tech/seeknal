@@ -316,9 +316,12 @@ def execute_expected_sql(project_path: Path, sql: str) -> SqlOracleResult:
     repl = None
     try:
         from seeknal.ask.agents.tools.execute_sql import _rewrite_for_pg_pushdown
+        from seeknal.ask.egress import atlas_rows_allowed
         from seeknal.cli.repl import REPL
 
-        repl = REPL(project_path=project_path, skip_history=True)
+        repl = REPL(
+            project_path=project_path, skip_history=True, atlas_rows=atlas_rows_allowed()
+        )
         sql_for_duckdb, _notices = _rewrite_for_pg_pushdown(sql)
         columns, rows = repl.execute_oneshot(sql_for_duckdb)
         return SqlOracleResult(

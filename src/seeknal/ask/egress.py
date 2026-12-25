@@ -6,10 +6,13 @@ policies (E0-E3) are strictly enforced based on Catalog provenance labels.
 
 from __future__ import annotations
 
+import ipaddress
 import os
 import re
+import urllib.request
 from enum import Enum
 from typing import Any, Sequence
+from urllib.parse import urlsplit
 
 
 class EgressTier(str, Enum):
@@ -60,6 +63,95 @@ def tier_from_env() -> EgressTier:
         raise GovernedAskConfigError(
             f"Invalid ATLAS_ASK_EGRESS_TIER: {raw!r}. Allowed tiers: E0, E1, E2, E3"
         )
+
+
+def model_is_on_this_machine(
+    provider: str | None = None,
+    model: str | None = None,
+    summarization_model: str | None = None,
+) -> bool:
+    """Whether everything Ask sends to a model stays on this machine.
+
+    True only for Ollama at a loopback address that no proxy stands in front of,
+    without a cloud model and without a summarization model of another provider.
+    Other providers at a loopback address may be proxies to an outside service, so
+    they do not count.
+    """
+    from seeknal.ask.agents.providers import resolve_provider_config
+
+    resolved = resolve_provider_config(provider=provider, model=model)
+    if resolved["provider"] != "ollama":
+        return False
+    # The same order as the model client: OLLAMA_BASE_URL wins.
+    url = os.environ.get("OLLAMA_BASE_URL") or resolved["base_url"] or ""
+    host = urlsplit(url if "//" in url else f"//{url}").hostname or ""
+    if host != "localhost" and not _is_loopback_ip(host):
+        return False
+    if _goes_through_a_proxy(host):
+        return False
+    models = [str(resolved["model"])]
+    if summarization_model:
+        prefix, _, name = summarization_model.partition(":")
+        if prefix != "ollama":
+            return False
+        models.append(name)
+    return not any(name.strip().lower().endswith(("-cloud", ":cloud")) for name in models)
+
+
+def _goes_through_a_proxy(host: str) -> bool:
+    """Whether the model client could hand a request for ``host`` to a proxy.
+
+    The client takes proxies from the same place as this: ``HTTP_PROXY``,
+    ``HTTPS_PROXY``, ``ALL_PROXY`` in any case, or the system settings. Only ``*``
+    or the host itself in ``NO_PROXY`` counts as an exception, so an entry this
+    does not understand leaves the request counted as proxied.
+    """
+    proxies = urllib.request.getproxies()
+    if not any(proxies.get(scheme) for scheme in ("http", "https", "all")):
+        return False
+    exceptions = {entry.strip().lower() for entry in proxies.get("no", "").split(",")}
+    return "*" not in exceptions and host not in exceptions
+
+
+def _is_loopback_ip(host: str) -> bool:
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def tier_outside_governed_pod(
+    provider: str | None = None,
+    model: str | None = None,
+    summarization_model: str | None = None,
+) -> EgressTier:
+    """The tier for Atlas rows in an Ask that is not an Atlas governed pod.
+
+    ``ATLAS_ASK_EGRESS_TIER`` decides when it is set. Otherwise a model on this
+    machine may read what the user may read (E3), and any other model gets no
+    values (E0).
+    """
+    if os.environ.get("ATLAS_ASK_EGRESS_TIER", "").strip():
+        return tier_from_env()
+    if model_is_on_this_machine(provider, model, summarization_model):
+        return EgressTier.E3
+    return EgressTier.E0
+
+
+def atlas_rows_allowed() -> bool:
+    """Whether a session built during an Ask turn may attach Atlas tables.
+
+    Attached tables carry no column labels, so only E3 attaches them. Outside an
+    Ask turn there is no model to send rows to.
+    """
+    from seeknal.ask.agents.tools._context import get_tool_context
+
+    try:
+        ctx = get_tool_context()
+    except RuntimeError:
+        return True
+    tier = getattr(ctx, "atlas_egress_tier", None)
+    return tier is None or tier == EgressTier.E3
 
 
 def detect_instruction_text(rows: Sequence[Any]) -> bool:
@@ -189,6 +281,9 @@ __all__ = [
     "INJECTION_NOTICE",
     "INJECTION_PATTERNS",
     "tier_from_env",
+    "model_is_on_this_machine",
+    "tier_outside_governed_pod",
+    "atlas_rows_allowed",
     "detect_instruction_text",
     "filter_result",
 ]
