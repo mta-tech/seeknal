@@ -241,6 +241,54 @@ target/
 
 Use `seeknal entity list` and `seeknal entity show` to inspect consolidated entities.
 
+## Remote runs (experimental)
+
+Remote execution against Atlas Runtime is included as an experimental client
+behind the user-only environment variable `SEEKNAL_EXPERIMENTAL_REMOTE_RUN=1`
+(a project `.env` cannot turn it on). Its flags (`--remote`, `--detach`,
+`--max-minutes`) and the [`seeknal runs`](runs.md) command group are hidden from
+`--help` and exit with status 2 until that variable is set.
+
+When enabled, the client supports:
+
+- `seeknal run --remote --dry-run` (bundle, compile, and run-check preflight)
+- `seeknal run --remote --detach` (submit a run and print its ULID and digests)
+- `seeknal runs status|cancel|logs`
+
+Without `--env`, remote runs target the `dev` environment on Atlas. Remote runs
+need macOS or Linux for now (Windows is not supported yet).
+
+Released Atlas versions do not offer the remote-run API yet; against such a
+portal the client reports `This Atlas does not offer remote runs yet.` and exits
+with status 2. The protocol may change without notice.
+
+The portal address must use HTTPS (HTTP is allowed only on localhost). Set
+`ATLAS_PORTAL_URL=https://...` (takes precedence over saved config) or run
+`seeknal auth config set --api-url <Atlas API URL> --portal-url https://...`.
+`auth config set` also resets the Keycloak issuer and client ID to the values
+derived from `--api-url`; if you set custom ones, pass them again or use
+`ATLAS_PORTAL_URL`.
+
+Remote bundles only include `seeknal_project.yml`, `pyproject.toml`, `uv.lock`,
+`.python-version`, and `.yml`, `.yaml`, `.py`, `.sql`, and `.py.lock` files
+under `seeknal/`. They refuse symlinks, non-regular files, and these denied
+paths (case-insensitive):
+
+- `profiles.yml` and `.env*`
+- `target/` (top level), `.seeknal/`, `.venv/`, `__pycache__/`, `.git/` (the
+  local-only `.git`, `.venv`, and `__pycache__` trees anywhere, and top-level
+  `target` and `.seeknal`, are silently pruned before scanning; nested `target/`
+  or `.seeknal/` paths are refused)
+- files whose name contains `.duckdb`
+- `*.pem`, `*.key`, `*.p12`, and `id_*` / `id_*.pub`
+- data files: `.csv`, `.tsv`, `.parquet`, `.jsonl`, `.avro`, `.orc`, `.xlsx`
+
+`.seeknalignore` does not exempt denied files. Bundle scanning also refuses
+literal secrets (including YAML keys ending in `password`, `passwd`, `secret`,
+`token`, `api_key`, `private_key`, `access_key`, `secret_key`, `client_secret`,
+or `credentials`, connection strings with `://user:pass@`, private key headers,
+and AWS-style keys), while allowing `${VAR}` and `{{ env:VAR }}` references.
+
 ## See Also
 
 - [2.13.x upgrade guidance](upgrade.md) - Migrate existing pipeline configuration

@@ -35,6 +35,8 @@ USER_ONLY = frozenset(
         "ATLAS_FAIL_OPEN",
         # Iceberg catalogs that Atlas rules leave alone
         "SEEKNAL_OWN_ICEBERG_CATALOGS",
+        # opt-in experimental remote-run client (must come from the user)
+        "SEEKNAL_EXPERIMENTAL_REMOTE_RUN",
         # name a program, or code, that harmless-looking commands start
         "SEEKNAL_TUI_BINARY_PATH",
         "BROWSER",
