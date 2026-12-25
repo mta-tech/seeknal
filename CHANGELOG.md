@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Experimental: `seeknal run --remote` and `seeknal runs`, behind `SEEKNAL_EXPERIMENTAL_REMOTE_RUN=1`; needs an Atlas with the remote-run API, which released Atlas versions do not have yet.
 
 ### Changed
+- **Breaking:** once an Atlas address is set (`ATLAS_API_URL`, `ATLAS_PORTAL_URL`, `SEEKNAL_API_URL`, `ATLAS_CATALOG_URL`, `seeknal auth config set` or `seeknal auth login`), `seeknal run`, `seeknal env apply`, `seeknal dry-run` previews and other local reads of a source no longer read an Iceberg catalog with local or service-account credentials, also with Atlas rules off. List a catalog you run yourself with `seeknal auth config set --own-iceberg-catalog <address>` or `SEEKNAL_OWN_ICEBERG_CATALOGS` in your shell. Without an Atlas address nothing changes.
 - Seeknal Ask runs on pydantic-deep 0.5.1 and pydantic-ai 2. Seeknal now needs Python 3.11.5 or newer, pydantic 2.12.5 or newer, pydantic-deep 0.5.x and pydantic-ai-slim 2.80 to 2.82. Chats saved with 2.15 resume as before.
 - pydantic-ai's startup banner and daily update check are turned off.
 - Ask no longer runs scripts that come with a skill. Skills and their files still load.
@@ -37,6 +38,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `seeknal ask chat` now shows the tokens and cost so far in the chat when cost tracking is on, or "unknown" for a model with no known price.
 - In connected-source analysis mode, the agent's tool calls run one at a time, as intended.
 - With Atlas rules on (`ATLAS_GOVERNANCE=enforce` or `seeknal auth config set --governance`), `seeknal run` and `seeknal env apply` no longer send every source to Atlas's retired access check, which refused all of them, local files included. Sources that are not Atlas tables run as usual. An Iceberg source counts as an Atlas table unless you list its catalog as your own (`seeknal auth config set --own-iceberg-catalog <address>` or `SEEKNAL_OWN_ICEBERG_CATALOGS` in your shell; a project's `.env` cannot set it). Such a source is refused with one sentence and left out together with the steps that read it, also from a stored copy; the rest runs and the run ends with exit code 1. Reading Atlas tables in a local run with the rules on comes in a later version.
+- With Atlas rules on, the same Iceberg sources are also not read by `seeknal dry-run` previews or by runs that do not go through `seeknal run`, such as heartbeat runs and Prefect flows.
 - `seeknal atlas governance stats`, `policies`, `violations`, `access-requests` and `audit-logs` use the configured Atlas address (`ATLAS_API_URL` or `seeknal auth config set`, also with https) and sign in like the other Atlas commands, and they say when Atlas asks for a login or an administrator. `--host` and `--port` now only point a command at a local test server, without sign-in.
 - `seeknal gov request-access` and `seeknal dataset request-access` ask you to run `seeknal auth login` instead of sending a request without a login, and `gov request-access` renews an expired login once.
 

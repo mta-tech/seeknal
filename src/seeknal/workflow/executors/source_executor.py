@@ -1259,6 +1259,19 @@ class SourceExecutor(BaseExecutor):
                         "LAKEKEEPER_URI (or LAKEKEEPER_URL) environment variable"
                     )
 
+                # Also covers runs that do not go through `seeknal run`.
+                from seeknal.integrations.atlas_governance import local_read_refused
+
+                if local_read_refused(str(catalog_uri)):
+                    from seeknal.integrations.atlas_config import refusal_wording
+
+                    reason, way_out = refusal_wording()
+                    raise ExecutorExecutionError(
+                        self.node.id,
+                        f"'{table}' may be an Atlas table, which a local run cannot read "
+                        f"{reason}. {way_out}"
+                    )
+
                 warehouse = params.get(
                     "warehouse",
                     os.getenv("LAKEKEEPER_WAREHOUSE", "seeknal-warehouse")

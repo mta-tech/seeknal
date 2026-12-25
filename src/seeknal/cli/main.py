@@ -1756,7 +1756,7 @@ def _is_atlas_table(node: Any) -> bool:
     An entry matches the catalog's host name, and its port when the entry gives one.
     Other sources (files, own databases) are not Atlas tables.
     """
-    from seeknal.integrations.atlas_config import catalog_address, own_iceberg_catalogs
+    from seeknal.integrations.atlas_config import is_own_iceberg_catalog
     from seeknal.utils.lakekeeper import lakekeeper_uri_from_env
 
     config = getattr(node, "config", None) or {}
@@ -1765,23 +1765,15 @@ def _is_atlas_table(node: Any) -> bool:
     params = config.get("params")
     catalog = params.get("catalog_uri") if isinstance(params, dict) else None
     catalog = str(catalog or lakekeeper_uri_from_env() or "").strip()
-    if not catalog:
-        return True
-
-    host, port = catalog_address(catalog, scheme_port=True)
-    for entry in own_iceberg_catalogs():
-        own_host, own_port = catalog_address(entry, scheme_port=False)
-        if host and own_host == host and (own_port is None or own_port == port):
-            return False
-    return True
+    return not catalog or not is_own_iceberg_catalog(catalog)
 
 
 def _enforce_pre_run(nodes_to_run: set, dag_builder: Any, gate: Any) -> set:
-    """With Atlas rules on, leave out the sources that read Atlas tables.
+    """With an Atlas address set, leave out the sources that read Atlas tables.
 
-    A local run cannot read Atlas tables while the rules are on: Atlas decides access
-    and masking where the rows come from, which a local run does not use yet. Each such
-    source in the run or upstream of it (a stored copy counts too) is refused with one
+    A local run cannot read Atlas tables, with Atlas rules on or off: Atlas decides
+    access and masking where the rows come from, which a local run does not use yet,
+    and reading them with a service account would pass both by. Each such source in the run or upstream of it (a stored copy counts too) is refused with one
     sentence, and every step of the run that reads it, directly or later, is left out;
     the caller runs the rest and ends the run with exit code 1. Other sources are not
     sent to Atlas.
@@ -1792,14 +1784,18 @@ def _enforce_pre_run(nodes_to_run: set, dag_builder: Any, gate: Any) -> set:
         gate: The governance gate, or ``None`` when Atlas rules are off.
 
     Returns:
-        The node ids to leave out; empty when the rules are off, or in a governed
-        Atlas run, where the catalog decides each read.
+        The node ids to leave out; empty when neither an Atlas address is set nor the
+        rules are on, or in a governed Atlas run, where the catalog decides each read.
     """
 
     from seeknal.dag.manifest import NodeType
+    from seeknal.integrations.atlas_config import (
+        atlas_address_configured,
+        refusal_wording,
+    )
     from seeknal.integrations.atlas_governance import governed_mode_active
 
-    if gate is None or governed_mode_active():
+    if governed_mode_active() or (gate is None and not atlas_address_configured()):
         return set()
 
     def closure(start: set, step: Any) -> set:
@@ -1821,11 +1817,11 @@ def _enforce_pre_run(nodes_to_run: set, dag_builder: Any, gate: Any) -> set:
         if node is None or node_type is not NodeType.SOURCE or not _is_atlas_table(node):
             continue
         refused.add(node_id)
+        reason, way_out = refusal_wording()
         _echo_error(
             f"{node_id} reads the Iceberg table {_source_fqtn(node) or '(unknown)'}, which "
-            "may be an Atlas table: a local run cannot read it while Atlas rules are on, so "
-            "it is left out. If its catalog is your own, list it with "
-            "`seeknal auth config set --own-iceberg-catalog <address>`."
+            f"may be an Atlas table: a local run cannot read it {reason}, so it is left out. "
+            f"{way_out}"
         )
 
     left_out = closure(refused, children) & nodes_to_run
@@ -2807,9 +2803,9 @@ def _run_yaml_pipeline(
         _echo_success("No changes detected. Nothing to run.")
         return
 
-    # With Atlas rules on, sources that read Atlas tables and the steps after them are
-    # left out; the rest runs and the run ends with exit code 1. With the rules off this
-    # is a no-op. The factory is referenced via the module global so tests can patch it.
+    # With an Atlas address set, sources that read Atlas tables and the steps after them
+    # are left out; the rest runs and the run ends with exit code 1. Without one (and
+    # with the rules off) this is a no-op. The factory is referenced via the module global so tests can patch it.
     left_out = _enforce_pre_run(nodes_to_run, dag_builder, _governance_gate())
     nodes_to_run = nodes_to_run - left_out
     if left_out and not nodes_to_run:
