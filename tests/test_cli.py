@@ -42,6 +42,12 @@ def _stub_spark_feature_group(monkeypatch):
 
 runner = CliRunner()
 
+
+@pytest.fixture(autouse=True)
+def own_folder(tmp_path, monkeypatch):
+    """Commands write to the current folder; go back to the old one afterwards."""
+    monkeypatch.chdir(tmp_path)
+
 _ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 
 
