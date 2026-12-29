@@ -8,6 +8,7 @@ from __future__ import annotations
 import os
 import re
 import readline
+import sys
 from pathlib import Path
 from typing import Optional
 
@@ -98,6 +99,12 @@ def validate_sql(sql: str) -> tuple[bool, str]:
 EXTENSIONS = ["postgres", "mysql", "sqlite"]
 
 
+ATLAS_NOT_ATTACHED = (
+    "REPL: Atlas tables are not attached, so their values do not reach an AI provider "
+    "outside this machine. See ATLAS_ASK_EGRESS_TIER."
+)
+
+
 class REPL:
     """Simple SQL REPL using DuckDB as the single query engine."""
 
@@ -108,12 +115,17 @@ class REPL:
         env_name: Optional[str] = None,
         skip_history: bool = False,
         attach_atlas_catalog: Optional[bool] = None,
+        atlas_rows: bool = True,
+        own_iceberg_only: bool = False,
     ) -> None:
         self.conn = duckdb.connect(":memory:")
         avoid_stale_file_reads(self.conn)
         self.attached: set[str] = set()
         self._starrocks_connections: dict = {}
         self._active_starrocks: Optional[str] = None
+        # Set by ``run_repl`` when Atlas mode can be switched to. The REPL itself
+        # holds no Atlas login; ``.atlas`` only ends the loop.
+        self.atlas_switch = False
         self.project_path = project_path
         self.profile_path = profile_path
         self.env_name = env_name
@@ -126,6 +138,16 @@ class REPL:
 
             attach_atlas_catalog = governance_enabled()
         self.attach_atlas_catalog = attach_atlas_catalog
+        # False for an Ask whose model may not receive values from Atlas tables.
+        from seeknal.integrations.atlas_config import atlas_withheld
+
+        self.atlas_rows = atlas_rows and not atlas_withheld()
+        #: Names of the catalogs left out because of ``atlas_rows``.
+        self.not_attached: set[str] = set()
+        # True outside Ask: an Iceberg catalog that `seeknal run` would refuse is not
+        # attached either (see ``local_read_refused``).
+        self.own_iceberg_only = own_iceberg_only
+        self._refused_iceberg: set[str] = set()
         self._registered_parquets: int = 0
         self._registered_pg: int = 0
         self._registered_iceberg: int = 0
@@ -488,6 +510,26 @@ class REPL:
             except Exception as e:
                 _warn_not_connected(name, e)
 
+    def _refuses_iceberg(self, uri: str) -> bool:
+        """Whether this REPL may not attach the catalog at ``uri``; says so once each."""
+        import warnings
+
+        from seeknal.integrations.atlas_config import catalog_address, refusal_wording
+        from seeknal.integrations.atlas_governance import local_read_refused
+
+        if not self.own_iceberg_only or not local_read_refused(uri):
+            return False
+        host, port = catalog_address(uri, scheme_port=False)
+        address = f"{host}:{port}" if port else host
+        if address not in self._refused_iceberg:
+            self._refused_iceberg.add(address)
+            reason, way_out = refusal_wording()
+            warnings.warn(
+                f"REPL: the Iceberg catalog {address} may be an Atlas catalog, so it is not "
+                f"attached {reason}. Read Atlas tables with `seeknal repl --atlas`. {way_out}"
+            )
+        return True
+
     def _register_iceberg_catalogs(self) -> None:
         """Phase 3: Attach Iceberg catalogs via DuckDB Iceberg extension."""
         import warnings
@@ -523,6 +565,15 @@ class REPL:
         warehouse = resolved.get("warehouse", "")
 
         if not uri:
+            return
+
+        from seeknal.integrations.atlas_config import may_be_atlas_catalog
+
+        if not self.atlas_rows and may_be_atlas_catalog(uri):
+            self.not_attached.add("iceberg")
+            warnings.warn(ATLAS_NOT_ATTACHED)
+            return
+        if self._refuses_iceberg(uri):
             return
 
         from seeknal.workflow.materialization.operations import DuckDBIcebergExtension
@@ -573,7 +624,10 @@ class REPL:
 
         uri = lakekeeper_uri_from_env()
         warehouse = os.getenv("LAKEKEEPER_WAREHOUSE", "").strip()
-        if uri and "atlas" not in self.attached:
+        if uri and not self.atlas_rows:
+            self.not_attached.add("atlas")
+            warnings.warn(ATLAS_NOT_ATTACHED)
+        elif uri and "atlas" not in self.attached and not self._refuses_iceberg(uri):
             try:
                 from seeknal.workflow.materialization.operations import (
                     DuckDBIcebergExtension,
@@ -676,6 +730,8 @@ class REPL:
             "Example: .connect postgres://user:pass@host/db",
             "         .connect starrocks://user:pass@host:9030/db",
         ]
+        if self.atlas_switch:
+            lines.append("Local data. Type .atlas to query Atlas.")
         if self.project_path:
             header = f"Project: {self.project_path.name}"
             if self.env_name:
@@ -711,8 +767,8 @@ class REPL:
             print(line)
         print()
 
-    def run(self) -> None:
-        """Main REPL loop."""
+    def run(self) -> bool:
+        """Main REPL loop. True means the user asked for Atlas mode."""
         try:
             from seeknal.ui.console import get_console
             from seeknal.ui.panels import info_panel
@@ -738,6 +794,7 @@ class REPL:
         except Exception:
             self._print_plain_banner()
 
+        to_atlas = False
         try:
             while True:
                 try:
@@ -745,6 +802,8 @@ class REPL:
                         prompt = f"seeknal[{self._active_starrocks}]> "
                     elif self.env_name:
                         prompt = f"seeknal[{self.env_name}]> "
+                    elif self.atlas_switch:
+                        prompt = "seeknal[local]> "
                     else:
                         prompt = "seeknal> "
                     line = input(prompt).strip()
@@ -753,6 +812,13 @@ class REPL:
 
                     if line == ".quit" or line == ".exit":
                         break
+                    elif line == ".atlas":
+                        if self.atlas_switch:
+                            to_atlas = True
+                            break
+                        from seeknal.cli.atlas_repl import atlas_unavailable_reason
+
+                        print(atlas_unavailable_reason())
                     elif line == ".help":
                         self._show_help()
                     elif line == ".sources":
@@ -779,7 +845,9 @@ class REPL:
             pass
         finally:
             self._save_history()
-            print("Goodbye!")
+            if not to_atlas:
+                print("Goodbye!")
+        return to_atlas
 
     def _show_help(self) -> None:
         """Show available commands."""
@@ -792,6 +860,7 @@ Commands:
   .tables           List tables in connected databases
   .schema <table>   Show table schema
   .duckdb           Switch back to DuckDB query mode
+  .atlas            Query Atlas as yourself (when Atlas is set up)
   .quit             Exit the REPL
 
 Query Security:
@@ -1219,12 +1288,64 @@ def run_repl(
     project_path: Optional[Path] = None,
     profile_path: Optional[Path] = None,
     env_name: Optional[str] = None,
+    mode: str = "auto",
 ) -> None:
-    """Entry point for REPL."""
-    repl = REPL(
-        project_path=project_path,
-        profile_path=profile_path,
-        env_name=env_name,
-        attach_atlas_catalog=True,
+    """Entry point for the interactive REPL.
+
+    ``mode`` is ``"atlas"``, ``"local"`` or ``"auto"``. Auto opens Atlas mode when
+    the user has set up Atlas, is at a terminal and did not ask for local data
+    with ``--env`` or ``--profile``.
+    """
+    from seeknal.cli.atlas_repl import (
+        AtlasShell,
+        atlas_unavailable_reason,
+        project_only_notice,
     )
-    repl.run()
+    from seeknal.integrations.atlas_query import (
+        ADDRESS_WITH_LOGIN,
+        AtlasQueryClient,
+        atlas_query_url,
+        unencrypted_warning,
+    )
+
+    reason = atlas_unavailable_reason()
+    available = not reason
+    if mode == "atlas" and not available:
+        raise ValueError(reason)
+    if mode == "auto":
+        wants_local = bool(env_name or profile_path) or not sys.stdin.isatty()
+        mode = "atlas" if available and not wants_local else "local"
+        if reason == ADDRESS_WITH_LOGIN and not wants_local:
+            print(reason, file=sys.stderr)
+
+    notice = project_only_notice()
+    if notice:
+        print(notice, file=sys.stderr)
+
+    local: Optional[REPL] = None
+    warning = unencrypted_warning(atlas_query_url())
+    while True:
+        if mode == "atlas":
+            if warning:
+                print(warning, file=sys.stderr)
+                warning = ""
+            if not AtlasShell(AtlasQueryClient(atlas_query_url())).run():
+                print("Goodbye!")
+                return
+            mode = "local"
+        else:
+            if local is None:
+                local = REPL(
+                    project_path=project_path,
+                    profile_path=profile_path,
+                    env_name=env_name,
+                    attach_atlas_catalog=False,
+                    own_iceberg_only=True,
+                )
+                local.atlas_switch = available
+            else:
+                local._setup_history()
+            if local.run() is not True:
+                return
+            readline.clear_history()
+            mode = "atlas"

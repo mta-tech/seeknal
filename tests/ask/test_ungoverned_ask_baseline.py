@@ -329,14 +329,27 @@ def test_gateway_work_item_without_atlas_block_gets_no_atlas_tools(
 
 def test_pre_run_enforcement_receives_no_gate(atlas_connected: None) -> None:
     import seeknal.cli.main as cli_main
+    from seeknal.dag.manifest import NodeType
 
     gate = cli_main.create_governance_gate_from_env()
     assert gate is None
 
+    def _source(config: dict) -> MagicMock:
+        return MagicMock(node_type=NodeType.SOURCE, config=config)
+
+    nodes = {
+        "source.orders": _source({"source": "csv", "table": "orders.csv"}),
+        "source.events": _source({"source": "iceberg", "table": "a.b.c"}),
+    }
     dag_builder = MagicMock()
-    cli_main._enforce_pre_run({"source.orders"}, dag_builder, gate)
-    # A None gate short-circuits before the DAG is even inspected.
-    dag_builder.nodes.get.assert_not_called()
+    dag_builder.nodes.get.side_effect = nodes.get
+    dag_builder.get_downstream_nodes.return_value = []
+    dag_builder.get_downstream.return_value = []
+
+    # No gate, so no access check. With an Atlas address set, only the Atlas
+    # Iceberg source is left out.
+    assert cli_main._enforce_pre_run({"source.orders"}, dag_builder, gate) == set()
+    assert cli_main._enforce_pre_run({"source.events"}, dag_builder, gate) == {"source.events"}
 
 
 def test_source_sync_preview_is_ungoverned(atlas_connected: None) -> None:
@@ -396,10 +409,10 @@ def test_governed_ask_repl_still_attaches_atlas_catalog(
     assert len(calls) == 1
 
 
-def test_seeknal_repl_command_still_attaches_atlas_catalog(
+def test_seeknal_repl_command_does_not_attach_atlas_catalog(
     atlas_connected: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """Explicit ``seeknal repl`` keeps Atlas catalog browsing for logged-in users."""
+    """``seeknal repl`` reads Atlas as the signed-in person, never with a shared account."""
     from seeknal.cli.repl import REPL, run_repl
 
     calls: list[REPL] = []
@@ -409,7 +422,7 @@ def test_seeknal_repl_command_still_attaches_atlas_catalog(
 
     run_repl(project_path=tmp_path)
 
-    assert len(calls) == 1
+    assert calls == []
 
 
 # ── W3 (2.15.1): Atlas-governed cells enforce without ATLAS_GOVERNANCE ─────

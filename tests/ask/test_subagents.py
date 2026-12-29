@@ -152,3 +152,37 @@ def test_compiled_subagents_run_offline(tmp_path, monkeypatch, plan, builtin, li
             assert ("save_plan" in tools) == is_planner
             assert ("ask_user" in tools) == is_planner
         assert len(list((tmp_path / "my/plans").glob("*.md"))) == int(plan)
+
+
+def test_agent_and_subagents_use_chat_completions_at_a_custom_base_url(tmp_path, monkeypatch):
+    """Builds the models only; nothing is sent."""
+    import subagents_pydantic_ai.toolset as subagent_toolset
+
+    from seeknal.ask.agents.agent import create_agent
+    from seeknal.ask.agents.tools._context import get_tool_context
+    from seeknal.ask.egress import EgressTier
+
+    monkeypatch.setenv("OPENAI_BASE_URL", "")  # so that it is removed again after the test
+    monkeypatch.delenv("OPENAI_BASE_URL")
+    monkeypatch.delenv("ATLAS_ASK_EGRESS_TIER", raising=False)
+    monkeypatch.setenv("SEEKNAL_ASK_OPENAI_BASE_URL", "http://127.0.0.1:9/v1")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    (tmp_path / "seeknal_agent.yml").write_text(
+        "agent_harness:\n  subagents:\n    enabled: true\n    include_builtin: true\n"
+    )
+    compiled = []
+    compile_subagent = subagent_toolset._compile_subagent
+
+    def capture(*args, **kwargs):
+        compiled.append(compile_subagent(*args, **kwargs))
+        return compiled[-1]
+
+    monkeypatch.setattr(subagent_toolset, "_compile_subagent", capture)
+    agent, *_ = create_agent(tmp_path, provider="openai", model="some-model")
+
+    assert compiled
+    for built in [agent, *(child.agent for child in compiled)]:
+        assert type(built.model).__name__ == "OpenAIChatModel"
+        assert built.model.base_url.rstrip("/") == "http://127.0.0.1:9/v1"
+    # A proxy at a loopback address may lead outside, so the model counts as outside.
+    assert get_tool_context().atlas_egress_tier == EgressTier.E0

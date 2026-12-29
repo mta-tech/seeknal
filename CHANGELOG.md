@@ -5,6 +5,39 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.17.0]
+
+See the [2.17.0 release notes](docs/releases/2.17.0.md) and the [upgrade guide](docs/cli/upgrade.md). Projects that use neither Atlas nor Iceberg need no change.
+
+### Added
+- `seeknal repl` Atlas mode (`--atlas`, `.atlas`, `.local`): query Atlas tables as the signed-in user through the BI query API, with access rules and masking applied by Atlas. Decimal columns stay exact, also in JSON and Parquet files written with `--output`. Two result columns with the same name are an error; name them with `AS`. Over a plain http address it works and warns that the login and rows travel unencrypted.
+
+### Changed
+- **Breaking:** once an Atlas address is set (`ATLAS_API_URL`, `ATLAS_PORTAL_URL`, `SEEKNAL_API_URL`, `ATLAS_CATALOG_URL` or `seeknal auth config set`) or an Atlas login is stored (`seeknal auth login`), local runs read an Iceberg source only from a catalog you list as your own with `seeknal auth config set --own-iceberg-catalog <address>` or `SEEKNAL_OWN_ICEBERG_CATALOGS` in your shell, with Atlas rules on or off. Without an address or login nothing changes.
+  - `seeknal run` and `seeknal env apply` leave out any other Iceberg source and the steps that read it, and exit with code 1. `seeknal run` does so also when the project has not changed, `seeknal env apply` only when its plan includes one of these steps.
+  - Heartbeat runs, Prefect flows and `seeknal env promote --rematerialize` fail on such a source and on every step that reads a stored copy of it. `seeknal env promote` reports the failed steps with a warning, and its exit code stays 0. `seeknal dry-run` does not read its catalog; for a source in YAML, rows that an earlier run stored in `target/` are still shown.
+  - The entity views in `target/feature_store/` leave out feature groups that read such a source when they are built again. `seeknal consolidate` names each of these groups and exits with code 1.
+- **Breaking:** the interactive `seeknal repl` opens in Atlas mode once an Atlas portal address is set. `--local`, `--env`, `--profile`, `--exec` without `--atlas` and input from a pipe use local data.
+- **Breaking:** the local mode of `seeknal repl` no longer offers the Atlas warehouse as `atlas.<namespace>.<table>`; read Atlas tables in Atlas mode. Local mode, `seeknal source sync` and `seeknal source test` attach the Iceberg catalog in `profiles.yml` by the same rule as `seeknal run`.
+- **Breaking:** the tools of Seeknal Ask send no values that they read from Atlas tables to a model outside this machine unless `ATLAS_ASK_EGRESS_TIER` allows it. Results already stored in the project are not covered. Set it in your own shell; a project's `.env` cannot set it. A local model behind a proxy counts as outside. With such a model Ask does not attach the Atlas catalog (nor, once an Atlas address is set or a login is stored, an Iceberg catalog you have not listed as your own), and `query_atlas_table` runs no query. See [governed mode](docs/ask/governed-mode.md#outside-a-governed-pod).
+- **Breaking:** when Atlas rows are not allowed for the model, code that Ask runs with `execute_python` or `execute_uv_script` starts without the Atlas address, token and login. With Atlas governance on, `seeknal` commands in that code that need an Atlas decision stop. The code still runs with your own rights.
+- **Breaking:** a failed Iceberg write fails the step in every write mode, and `seeknal run` exits with code 1. Before, an `append` or `overwrite` step ended as successful, for example when the catalog could not be reached. If the outcome of a commit is not known, the error says that the rows may have been written, and `--retry` does not repeat a step that could append rows twice. See [failed writes](docs/iceberg-materialization.md#failed-writes).
+- **Breaking:** Iceberg materialization has no built-in catalog address, warehouse or sign-in settings. `seeknal run` checks these settings before it opens a connection. If one is missing, or refers to a variable that is not set, the step fails in every write mode, including `append` and `overwrite`, and the error names each missing setting. A catalog without sign-in works when none of `KEYCLOAK_TOKEN_URL`, `KEYCLOAK_CLIENT_ID` and `KEYCLOAK_CLIENT_SECRET` is set; with only some of them set, the step now fails, also where it wrote before. See [required settings](docs/iceberg-materialization.md#required-settings).
+- **Breaking:** `IcebergMaterializationHelper` in Python reads the same settings as `seeknal run`, including `profiles.yml`, and writes to the configured warehouse. Its class attributes with default settings and the `warehouse_id` argument of `get_catalog_url` are gone.
+- **Breaking:** a project's `.env` can no longer set `ATLAS_ASK_MODE`, `ATLAS_RUNTIME_MODE` or `ATLAS_CATALOG_URL`. Set them in the process environment.
+- **Breaking:** `seeknal auth config set` and `seeknal auth login` with an https host derive https portal and sign-in addresses (ports 4200 and 8080). If your Atlas serves these over http, give them with `--portal-url` and `--keycloak-issuer` of `seeknal auth config set`. Addresses that contain a user name or password are refused.
+- **Breaking**, governed Ask only: the tools for SQL pairs, Ask tests, context files and source context open only files inside their own folders, after resolving links. At egress tiers E0 and E1 a failed query shows the kind of error and a code, a fully withheld result shows no row count, and `preview_query` gives no row estimate.
+
+### Fixed
+- Seeknal Ask starts again with its default provider, Google. It could not start in 2.16.0 and 2.16.1. Model names that start with `google-gla:` keep working.
+- Seeknal Ask uses the Chat Completions API again for custom OpenAI-compatible endpoints (`SEEKNAL_ASK_OPENAI_BASE_URL` or `OPENAI_BASE_URL`), as before 2.16.0. OpenAI itself, also at a regional address such as `https://eu.api.openai.com/v1`, uses the Responses API.
+- The Ask tool `execute_uv_script` no longer stops with a SyntaxError before it runs the code, and can read the project's stored results in a normal (not editable) install.
+- With Atlas governance on, `visualize_chart` applies the same access check and column masking as `execute_sql`.
+- Results with several columns of the same name are filtered by the label of each column, by position when the labels follow the columns and otherwise by the strictest label of that name.
+- `seeknal ask test` uses the same catalogs for the expected SQL of every test, and says when an Atlas table is not attached because of the egress tier.
+- The catalog address and warehouse of an Iceberg target accept `${NAME}`, `${NAME:default}` and `$NAME`, with names in any letter case, on the target and in `profiles.yml`. A `${...}` reference in `materialization.catalog.uri` is read from `LAKEKEEPER_URI` or `LAKEKEEPER_URL`, as before. An unquoted numeric warehouse name works. With `materialization.enabled: true` in the profile, the address, warehouse and bucket names set on a target are checked in the same way as those in the profile.
+- Storage keys that contain a quote work, and an error about a storage key names only the setting. Materialization errors and logs mask the value of every setting whose name ends in `password`, `secret`, `token`, `api_key`, `access_key` or `secret_key`.
+
 ## [2.16.1]
 
 See the [2.16.1 release notes](docs/releases/2.16.1.md).

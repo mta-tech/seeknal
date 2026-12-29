@@ -711,7 +711,7 @@ def _run_consolidation(runner, all_results, log) -> None:
 
     Never fails the flow — all errors are caught and logged.
     """
-    from seeknal.workflow.runner import ExecutionStatus
+    from seeknal.workflow.runner import nodes_to_consolidate
 
     try:
         fg_nodes = {
@@ -740,7 +740,7 @@ def _run_consolidation(runner, all_results, log) -> None:
         log.info(f"Running entity consolidation for {len(changed_fgs)} FG(s)")
         consolidator = EntityConsolidator(runner.target_path)
         results = consolidator.consolidate_all(
-            runner.manifest.nodes,
+            nodes_to_consolidate(runner.manifest),
             changed_fgs=changed_fgs,
         )
 

@@ -358,7 +358,7 @@ class TestIcebergCLIIntegration:
     reason="Requires LAKEKEEPER_URI environment variable"
 )
 class TestIcebergRealInfrastructure:
-    """Tests against real Iceberg infrastructure (atlas-dev-server).
+    """Tests against real Iceberg infrastructure.
 
     These tests only run when environment variables are set:
     - LAKEKEEPER_URI: REST catalog endpoint

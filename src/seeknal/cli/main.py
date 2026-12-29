@@ -1756,35 +1756,21 @@ def _is_atlas_table(node: Any) -> bool:
     An entry matches the catalog's host name, and its port when the entry gives one.
     Other sources (files, own databases) are not Atlas tables.
     """
-    from seeknal.integrations.atlas_config import catalog_address, own_iceberg_catalogs
-    from seeknal.utils.lakekeeper import lakekeeper_uri_from_env
+    from seeknal.integrations.atlas_config import iceberg_source_catalog, is_own_iceberg_catalog
 
-    config = getattr(node, "config", None) or {}
-    if str(config.get("source", "")).strip().lower() != "iceberg":
-        return False
-    params = config.get("params")
-    catalog = params.get("catalog_uri") if isinstance(params, dict) else None
-    catalog = str(catalog or lakekeeper_uri_from_env() or "").strip()
-    if not catalog:
-        return True
-
-    host, port = catalog_address(catalog, scheme_port=True)
-    for entry in own_iceberg_catalogs():
-        own_host, own_port = catalog_address(entry, scheme_port=False)
-        if host and own_host == host and (own_port is None or own_port == port):
-            return False
-    return True
+    catalog = iceberg_source_catalog(getattr(node, "config", None) or {})
+    return catalog is not None and not is_own_iceberg_catalog(catalog)
 
 
 def _enforce_pre_run(nodes_to_run: set, dag_builder: Any, gate: Any) -> set:
-    """With Atlas rules on, leave out the sources that read Atlas tables.
+    """With an Atlas address set, leave out the sources that read Atlas tables.
 
-    A local run cannot read Atlas tables while the rules are on: Atlas decides access
-    and masking where the rows come from, which a local run does not use yet. Each such
-    source in the run or upstream of it (a stored copy counts too) is refused with one
-    sentence, and every step of the run that reads it, directly or later, is left out;
-    the caller runs the rest and ends the run with exit code 1. Other sources are not
-    sent to Atlas.
+    A local run reads only catalogs the user listed as their own, with Atlas rules on
+    or off: Atlas decides access and masking where the rows come from, which a local
+    run does not use yet. Each other Iceberg source in the run or upstream of it (a
+    stored copy counts too) is refused with one sentence, and every step of the run that
+    reads it, directly or later, is left out; the caller runs the rest and ends the run
+    with exit code 1. Other sources are not sent to Atlas.
 
     Args:
         nodes_to_run: Set of node ids selected for execution.
@@ -1792,14 +1778,18 @@ def _enforce_pre_run(nodes_to_run: set, dag_builder: Any, gate: Any) -> set:
         gate: The governance gate, or ``None`` when Atlas rules are off.
 
     Returns:
-        The node ids to leave out; empty when the rules are off, or in a governed
-        Atlas run, where the catalog decides each read.
+        The node ids to leave out; empty when neither an Atlas address is set nor the
+        rules are on, or in a governed Atlas run, where the catalog decides each read.
     """
 
     from seeknal.dag.manifest import NodeType
+    from seeknal.integrations.atlas_config import (
+        atlas_address_configured,
+        refusal_wording,
+    )
     from seeknal.integrations.atlas_governance import governed_mode_active
 
-    if gate is None or governed_mode_active():
+    if governed_mode_active() or (gate is None and not atlas_address_configured()):
         return set()
 
     def closure(start: set, step: Any) -> set:
@@ -1821,11 +1811,11 @@ def _enforce_pre_run(nodes_to_run: set, dag_builder: Any, gate: Any) -> set:
         if node is None or node_type is not NodeType.SOURCE or not _is_atlas_table(node):
             continue
         refused.add(node_id)
+        reason, way_out = refusal_wording()
         _echo_error(
             f"{node_id} reads the Iceberg table {_source_fqtn(node) or '(unknown)'}, which "
-            "may be an Atlas table: a local run cannot read it while Atlas rules are on, so "
-            "it is left out. If its catalog is your own, list it with "
-            "`seeknal auth config set --own-iceberg-catalog <address>`."
+            f"may be an Atlas table: a local run cannot read it {reason}, so it is left out. "
+            f"{way_out}"
         )
 
     left_out = closure(refused, children) & nodes_to_run
@@ -2393,7 +2383,7 @@ def _govern_step_loop(project_path: Path, project_name: Optional[str] = None) ->
         click_ctx.call_on_close(flush_governed_lineage)
 
 
-def _consolidate_entities(target_path, manifest_nodes, nodes_to_run, run_state) -> None:
+def _consolidate_entities(target_path, manifest, nodes_to_run, run_state) -> None:
     """Build the per-entity feature store after a run (best-effort)."""
     try:
         # Check if any FG nodes succeeded
@@ -2408,10 +2398,11 @@ def _consolidate_entities(target_path, manifest_nodes, nodes_to_run, run_state) 
 
         if changed_fgs:
             from seeknal.workflow.consolidation.consolidator import EntityConsolidator
+            from seeknal.workflow.runner import nodes_to_consolidate
 
             consolidator = EntityConsolidator(target_path)
             results = consolidator.consolidate_all(
-                manifest_nodes,
+                nodes_to_consolidate(manifest),
                 changed_fgs=changed_fgs,
             )
             for result in results:
@@ -2807,9 +2798,9 @@ def _run_yaml_pipeline(
         _echo_success("No changes detected. Nothing to run.")
         return
 
-    # With Atlas rules on, sources that read Atlas tables and the steps after them are
-    # left out; the rest runs and the run ends with exit code 1. With the rules off this
-    # is a no-op. The factory is referenced via the module global so tests can patch it.
+    # With an Atlas address set, sources that read Atlas tables and the steps after them
+    # are left out; the rest runs and the run ends with exit code 1. Without one (and
+    # with the rules off) this is a no-op. The factory is referenced via the module global so tests can patch it.
     left_out = _enforce_pre_run(nodes_to_run, dag_builder, _governance_gate())
     nodes_to_run = nodes_to_run - left_out
     if left_out and not nodes_to_run:
@@ -2906,7 +2897,7 @@ def _run_yaml_pipeline(
 
         if not dry_run:
             _consolidate_entities(
-                target_path, _manifest.nodes, nodes_to_run, _runner.run_state
+                target_path, _manifest, nodes_to_run, _runner.run_state
             )
 
         if parallel_summary.failed_nodes > 0 or left_out:
@@ -3150,14 +3141,14 @@ def _run_yaml_pipeline(
                 break
 
             # Retry logic
-            from seeknal.workflow.materialization.dispatcher import iceberg_commit_requires_reconciliation
+            from seeknal.workflow.materialization.dispatcher import why_not_retry
 
-            if retry > 0 and result is not None and iceberg_commit_requires_reconciliation(result.metadata):
-                _echo_warning("Iceberg commit requires reconciliation; automatic retries suppressed")
             if retry > 0:
                 total_attempts = retry + 1  # initial + retries
                 for attempt in range(1, retry + 1):
-                    if result is not None and iceberg_commit_requires_reconciliation(result.metadata):
+                    reason = why_not_retry(result.metadata) if result is not None else None
+                    if reason:
+                        _echo_warning(reason)
                         break
                     typer.echo(f"  Retry {attempt}/{retry}...")
 
@@ -3250,7 +3241,7 @@ def _run_yaml_pipeline(
 
     # Step 6b: Entity consolidation (best-effort)
     if not dry_run:
-        _consolidate_entities(target_path, manifest.nodes, nodes_to_run, run_state)
+        _consolidate_entities(target_path, manifest, nodes_to_run, run_state)
 
     # Step 7: Print summary
     total_duration = time.time() - start_time
@@ -5029,6 +5020,12 @@ def repl(
     limit: Optional[int] = typer.Option(
         None, "--limit", help="Limit number of result rows for --exec"
     ),
+    atlas: bool = typer.Option(
+        False, "--atlas", help="Query Atlas as yourself instead of local data"
+    ),
+    local: bool = typer.Option(
+        False, "--local", "--lokal", help="Query local data even when Atlas is set up"
+    ),
 ):
     """Start interactive SQL REPL or execute a one-shot query.
 
@@ -5042,6 +5039,10 @@ def repl(
 
     Use --exec/-e to run a single query and exit (non-interactive mode).
     Use --env to query outputs from a virtual environment instead of production.
+
+    When Atlas is set up, the interactive REPL opens in Atlas mode: statements run
+    in Atlas as the signed-in user. --local opens local data instead. --exec reads
+    local data unless --atlas is given.
 
     Examples (interactive):
         seeknal repl
@@ -5057,6 +5058,10 @@ def repl(
         seeknal repl -e "SELECT * FROM orders" --limit 50
         echo "SELECT * FROM orders" | seeknal repl -e -
         cat query.sql | seeknal repl -e -
+
+    Examples (Atlas):
+        seeknal repl --atlas
+        seeknal repl --atlas -e "SELECT * FROM sales.orders" --format json
     """
     import sys
     from pathlib import Path
@@ -5066,6 +5071,16 @@ def repl(
     if not exec_sql and (format != "table" or output or limit is not None):
         _echo_error("The --format, --output, and --limit flags require --exec/-e")
         raise typer.Exit(code=1)
+
+    if atlas and local:
+        _echo_error("Use either --atlas or --local, not both.")
+        raise typer.Exit(code=1)
+    if atlas and (env or profile):
+        _echo_error("--env and --profile select local data and cannot be used with --atlas.")
+        raise typer.Exit(code=1)
+    if atlas and exec_sql is not None:
+        _exec_atlas(exec_sql, format, output, limit)
+        raise typer.Exit(0)
 
     # Detect project context
     project_path = None
@@ -5095,7 +5110,9 @@ def repl(
             profile_path=profile_path,
             env_name=env,
             skip_history=True,
-            attach_atlas_catalog=True,
+            # Atlas tables are read with --atlas, as the signed-in user.
+            attach_atlas_catalog=False,
+            own_iceberg_only=True,
         )
 
         try:
@@ -5123,7 +5140,57 @@ def repl(
         raise typer.Exit(0)
 
     # Interactive REPL path (existing behavior)
-    run_repl(project_path=project_path, profile_path=profile_path, env_name=env)
+    try:
+        run_repl(
+            project_path=project_path,
+            profile_path=profile_path,
+            env_name=env,
+            mode="atlas" if atlas else "local" if local else "auto",
+        )
+    except ValueError as e:
+        _echo_error(str(e))
+        raise typer.Exit(code=1)
+
+
+def _exec_atlas(sql: str, fmt: str, output: Optional[str], limit: Optional[int]) -> None:
+    """Run one statement in Atlas for ``repl --atlas --exec``."""
+    import sys
+
+    from seeknal.cli.atlas_repl import atlas_unavailable_reason, format_table, result_notes
+    from seeknal.integrations.atlas_query import (
+        DEFAULT_MAX_ROWS,
+        AtlasQueryClient,
+        AtlasQueryError,
+        atlas_query_url,
+        unencrypted_warning,
+    )
+
+    reason = atlas_unavailable_reason()
+    if reason:
+        _echo_error(reason)
+        raise typer.Exit(code=1)
+    if sql == "-":
+        sql = sys.stdin.read()
+    warning = unencrypted_warning(atlas_query_url())
+    if warning:
+        print(warning, file=sys.stderr)
+    try:
+        result = AtlasQueryClient(atlas_query_url()).query(
+            sql, max_rows=DEFAULT_MAX_ROWS if limit is None else limit
+        )
+    except AtlasQueryError as e:
+        suffix = f" (request ID {e.request_id})" if e.request_id else ""
+        print(f"Error: {e}{suffix}", file=sys.stderr)
+        raise typer.Exit(code=1)
+
+    if output:
+        _exec_export_to_file(result.columns, result.rows, output)
+    elif fmt == "table":
+        typer.echo(format_table(result.columns, result.rows))
+    else:
+        _exec_format_output(result.columns, result.rows, fmt)
+    for note in result_notes(result):
+        print(note, file=sys.stderr)
 
 
 def _exec_format_output(columns: list, rows: list, fmt: str) -> None:
@@ -7631,6 +7698,7 @@ def consolidate(
     """
     from seeknal.workflow.dag import DAGBuilder, CycleDetectedError, MissingDependencyError
     from seeknal.workflow.consolidation.consolidator import EntityConsolidator
+    from seeknal.workflow.runner import refused_reads
 
     if project is None:
         project = path.resolve().name
@@ -7646,9 +7714,19 @@ def consolidate(
 
     target_path = path / "target"
     consolidator = EntityConsolidator(target_path)
-    entities = consolidator.discover_feature_groups(manifest.nodes)
+    refused = refused_reads(manifest)
+    refused_groups = [node_id for node_id in refused if node_id.startswith("feature_group.")]
+    for node_id in refused_groups:
+        _echo_error(refused[node_id])
+    if refused_groups:
+        _echo_info(
+            "This command reads no profile. If the catalog address is in one, "
+            "'seeknal run --profile <file>' consolidates with it."
+        )
+    nodes = {node_id: node for node_id, node in manifest.nodes.items() if node_id not in refused}
+    entities = consolidator.discover_feature_groups(nodes)
 
-    for node_id, node_obj in manifest.nodes.items():
+    for node_id, node_obj in nodes.items():
         result_file = target_path / "intermediate" / f"feature_group_{node_obj.name}.parquet"
         if node_id.startswith("feature_group.") and not result_file.exists():
             _echo_warning(
@@ -7657,6 +7735,8 @@ def consolidate(
             )
 
     if not entities:
+        if refused_groups:
+            raise typer.Exit(code=1)
         _echo_info("No feature groups with an entity and results found. Run 'seeknal run' first.")
         return
 
@@ -7681,6 +7761,8 @@ def consolidate(
         _echo_error(f"Consolidated {success_count} of {len(entities)} entities")
         raise typer.Exit(code=1)
     _echo_success(f"Consolidation complete: {success_count}/{len(entities)} entities")
+    if refused_groups:
+        raise typer.Exit(code=1)
 
 
 def main():

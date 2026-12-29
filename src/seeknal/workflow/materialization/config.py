@@ -189,7 +189,8 @@ class CatalogConfig:
         """
         Interpolate environment variables in configuration values.
 
-        Supports ${VAR_NAME} syntax for environment variables.
+        Supports ${VAR_NAME}, ${VAR_NAME:default} and $VAR_NAME, like the rest of
+        profiles.yml. A token is $VAR_NAME only as a whole: it may contain a "$".
 
         Returns:
             CatalogConfig with interpolated values
@@ -197,15 +198,16 @@ class CatalogConfig:
         Raises:
             ConfigurationError: If required environment variable is not set
         """
-        def interpolate(value: Optional[str]) -> Optional[str]:
+        braced = r'\$\{(\w+)(?::([^}]*))?\}'
+
+        def interpolate(
+            value: Optional[str], pattern: str = braced + r'|\$([A-Za-z_]\w*)'
+        ) -> Optional[str]:
             if not value:
                 return value
 
-            # Match ${VAR_NAME} or ${VAR_NAME:default} pattern
-            pattern = r'\$\{([A-Z_][A-Z0-9_]*)(?::([^}]*))?\}'
-
             def replace_env_var(match):
-                var_name = match.group(1)
+                var_name = match.group(1) or match.group(3)
                 default_value = match.group(2)
                 try:
                     check_project_reference(var_name)
@@ -220,13 +222,13 @@ class CatalogConfig:
                     f"Required environment variable '{var_name}' is not set"
                 )
 
-            return re.sub(pattern, replace_env_var, value)
+            return re.sub(pattern, replace_env_var, str(value))
 
         return CatalogConfig(
             type=self.type,
             uri=interpolate(self.uri) or "",
             warehouse=interpolate(self.warehouse) or "",
-            bearer_token=interpolate(self.bearer_token),
+            bearer_token=interpolate(self.bearer_token, braced + r'|^\$([A-Za-z_]\w*)$'),
             verify_tls=self.verify_tls,
             connection_timeout=self.connection_timeout,
             request_timeout=self.request_timeout,
@@ -520,9 +522,13 @@ class MaterializationConfig:
             **conditional,
         )
 
-    def validate(self, *, require_fields: bool = True) -> None:
+    def validate(self, *, require_fields: bool = True, check_catalog: bool = True) -> None:
         """
         Validate the complete materialization configuration.
+
+        Args:
+            require_fields: Whether the fields that the mode needs must be set
+            check_catalog: False when the catalog settings are not resolved yet
 
         Raises:
             ConfigurationError: If configuration is invalid
@@ -543,7 +549,8 @@ class MaterializationConfig:
             return
 
         # Validate catalog config
-        self.catalog.validate()
+        if check_catalog:
+            self.catalog.validate()
 
         # Validate schema evolution config
         if self.schema_evolution.allow_column_drop:

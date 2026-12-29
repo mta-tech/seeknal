@@ -25,18 +25,25 @@ USER_ONLY = frozenset(
         "ATLAS_API_URL",
         "ATLAS_PORTAL_URL",
         "SEEKNAL_API_URL",
+        "ATLAS_CATALOG_URL",
         "KEYCLOAK_ISSUER",
         "SEEKNAL_OIDC_CLIENT_ID",
         "SEEKNAL_ATLAS_CONFIG_PATH",
         "SEEKNAL_CREDENTIALS_PATH",
+        "SEEKNAL_ASK_ATLAS_WITHHELD",
         "ATLAS_API_TOKEN",
         "SEEKNAL_ATLAS_ASK_SESSION_TOKEN",
+        # Atlas sets these in its own governed runs
+        "ATLAS_ASK_MODE",
+        "ATLAS_RUNTIME_MODE",
         # turns "Atlas unreachable" into "allowed"
         "ATLAS_FAIL_OPEN",
-        # Iceberg catalogs that Atlas rules leave alone
+        # Iceberg catalogs that do not count as Atlas
         "SEEKNAL_OWN_ICEBERG_CATALOGS",
         # opt-in experimental remote-run client (must come from the user)
         "SEEKNAL_EXPERIMENTAL_REMOTE_RUN",
+        # how much of Atlas data an AI model may be sent
+        "ATLAS_ASK_EGRESS_TIER",
         # name a program, or code, that harmless-looking commands start
         "SEEKNAL_TUI_BINARY_PATH",
         "BROWSER",
@@ -289,9 +296,14 @@ def load_project_env(env_file: str | Path) -> None:
     )
     supplied = {n for n, v in values.items() if v and n not in tainted}
 
+    from seeknal.integrations.atlas_config import left_out
+
     skipped = []
     for name, value in values.items():
         if value is None or name in os.environ:
+            continue
+        if left_out(name.upper()):  # by Seeknal Ask, for the code it runs
+            _ignored.add(name)
             continue
         if name in tainted or not _allowed(name, value, supplied):
             if name not in _ignored and not _is_saved_address(name, value):
@@ -304,8 +316,9 @@ def load_project_env(env_file: str | Path) -> None:
     if skipped:
         print(
             f"Seeknal ignored {', '.join(sorted(skipped))} from this project's .env: a project "
-            "may not decide where your credentials are sent. To use these settings, set them in "
-            "your own shell (Atlas addresses: `seeknal auth config set`).",
+            "may not decide where your credentials are sent, how Atlas is used or what programs "
+            "start. To use these settings, set them in your own shell "
+            "(Atlas addresses: `seeknal auth config set`).",
             file=sys.stderr,
         )
 

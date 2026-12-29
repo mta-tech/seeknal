@@ -56,6 +56,7 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional, Set
 
 
+from seeknal.utils.sql_names import set_secret_setting
 from seeknal.workflow.materialization.config import (
     ADVANCED_MODES,
     DEFAULT_MAX_BATCH_BYTES,
@@ -397,8 +398,8 @@ class DuckDBIcebergExtension:
             con.execute(f"SET s3_endpoint = '{_sql_str(endpoint)}'")
             con.execute("SET s3_url_style = 'path'")
             con.execute("SET s3_use_ssl = false")
-            con.execute(f"SET s3_access_key_id = '{_sql_str(s3_access_key)}'")
-            con.execute(f"SET s3_secret_access_key = '{_sql_str(s3_secret_key)}'")
+            set_secret_setting(con.execute, "s3_access_key_id", s3_access_key)
+            set_secret_setting(con.execute, "s3_secret_access_key", s3_secret_key)
             logger.debug(f"Configured S3 endpoint: {endpoint}")
 
     @staticmethod
@@ -985,14 +986,15 @@ def write_to_iceberg(
             logger.info(f"Table created with {row_count} rows via CTAS")
         else:
             # Table already existed — use INSERT INTO or overwrite
+            insert = f"INSERT INTO {full_table_name} SELECT * FROM {view_name}"
             if mode == "overwrite":
-                _overwrite_atomically(con, full_table_name, view_name)
+                _write_atomically(con, full_table_name, f"DELETE FROM {full_table_name}", insert)
             else:
-                con.execute(f"INSERT INTO {full_table_name} SELECT * FROM {view_name}")
+                _write_atomically(con, full_table_name, insert)
 
         # Get snapshot ID (best-effort — CTAS may not expose snapshots immediately)
         try:
-            snapshot_id = _get_current_snapshot_id(con, full_table_name)
+            snapshot_id = str(_get_current_snapshot_id(con, full_table_name))
         except Exception:
             snapshot_id = "unknown"
 
@@ -1048,24 +1050,31 @@ def write_to_iceberg(
                 "failed",
             )
 
-        logger.error(f"Write failed: {full_table_name} - {e}")
+        logger.error(f"Write failed: {full_table_name} - {_scrubbed(e)}")
 
         raise WriteError(
-            f"Failed to write to {full_table_name}: {e}"
+            f"Failed to write to {full_table_name}: {e}",
+            failure_category=getattr(e, "failure_category", None),
         ) from e
 
 
-def _overwrite_atomically(con: Any, full_table_name: str, view_name: str) -> None:
-    """Replace a table's rows with a view's rows in one transaction.
+def _scrubbed(error: Exception) -> str:
+    from seeknal.workflow.materialization.dispatcher import scrub_secrets
 
-    Without the transaction a failing INSERT (e.g. a schema mismatch) ran after
-    the DELETE had already committed, leaving the table empty. Verified on
-    DuckDB 1.4 + Lakekeeper: ROLLBACK keeps the previous rows.
+    return scrub_secrets(str(error))
+
+
+def _write_atomically(con: Any, full_table_name: str, *statements: str) -> None:
+    """Run the statements that write a table in one transaction.
+
+    An overwrite whose INSERT fails (e.g. a schema mismatch) keeps the previous
+    rows. Verified on DuckDB 1.4 + Lakekeeper. A separate COMMIT also tells a write
+    that did not happen from one whose outcome is not known.
     """
     con.execute("BEGIN TRANSACTION")
     try:
-        con.execute(f"DELETE FROM {full_table_name}")
-        con.execute(f"INSERT INTO {full_table_name} SELECT * FROM {view_name}")
+        for statement in statements:
+            con.execute(statement)
     except Exception:
         _rollback_quietly(con, full_table_name)
         raise
@@ -1076,14 +1085,18 @@ def _overwrite_atomically(con: Any, full_table_name: str, view_name: str) -> Non
         # applied server-side, so the table state is not known here.
         logger.error(
             f"Commit failed for {full_table_name}; outcome unknown, verify the "
-            f"table's current snapshot: {commit_error}"
+            f"table's current snapshot: {_scrubbed(commit_error)}"
         )
         _rollback_quietly(con, full_table_name)
-        raise
+        raise WriteError(
+            f"{commit_error}. The rows may have been written. "
+            f"Check the table's current snapshot before you run this step again",
+            failure_category="commit_unknown",
+        ) from commit_error
 
 
 def _rollback_quietly(con: Any, full_table_name: str) -> None:
-    """Roll back after a failed overwrite; a transaction already ended is fine."""
+    """Roll back after a failed write; a transaction already ended is fine."""
     try:
         con.execute("ROLLBACK")
     except Exception as rollback_error:
@@ -1132,7 +1145,7 @@ def _ensure_table_exists(
         f"CREATE TABLE {full_table_name} AS "
         f"SELECT * FROM {view_name}"
     )
-    con.execute(ctas_sql)
+    _write_atomically(con, full_table_name, ctas_sql)
     logger.info(f"Created Iceberg table via CTAS: {full_table_name}")
     return True
 

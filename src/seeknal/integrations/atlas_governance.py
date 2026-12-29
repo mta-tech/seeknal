@@ -42,7 +42,12 @@ from seeknal.integrations.atlas_client import (
     AtlasPolicyDenied,
     SESSION_EXPIRED_HINT,
 )
-from seeknal.integrations.atlas_config import atlas_config
+from seeknal.integrations.atlas_config import (
+    atlas_address_configured,
+    atlas_config,
+    atlas_withheld,
+    is_own_iceberg_catalog,
+)
 
 __all__ = [
     "AccessDecision",
@@ -397,6 +402,13 @@ def create_governance_gate_from_env(*, require_enabled: bool = True) -> "Governa
     if not base_url:
         from seeknal.utils.project_env import ignored_names
 
+        if require_enabled and atlas_withheld() == "address":
+            # Leaving the address out must not turn enforcement into a no-op. With only
+            # a login left out there was no address, so no gate either.
+            raise AtlasContractError(
+                "Atlas governance is on, and code that Seeknal Ask runs has no Atlas access. "
+                "Run this command yourself."
+            )
         if require_enabled and "ATLAS_API_URL" in ignored_names():
             # Ignoring the project's address must not turn enforcement into a no-op.
             raise AtlasContractError(
@@ -416,6 +428,26 @@ def create_governance_gate_from_env(*, require_enabled: bool = True) -> "Governa
         timeout_seconds=timeout,
     )
     return GovernanceGate(config)
+
+
+def local_read_refused(catalog_uri: str) -> bool:
+    """Whether a local run may not read the Iceberg catalog at ``catalog_uri``.
+
+    The rule of ``seeknal run``, for the code that reads a source without going through
+    it: once an Atlas address is set, with Atlas rules on or off, only a catalog the
+    user listed as their own may be read with local credentials. A governed Atlas run
+    is left to the catalog, which decides each read.
+    """
+
+    if governed_mode_active():
+        return False
+    if not atlas_address_configured():
+        try:
+            if create_governance_gate_from_env() is None:
+                return False
+        except AtlasContractError:
+            pass  # rules on without a usable address: refuse, as `seeknal run` stops
+    return not is_own_iceberg_catalog(catalog_uri)
 
 
 def mask_value(value: Any, *, keep: int = 0) -> Any:

@@ -38,6 +38,9 @@ PROHIBITED_CREDENTIAL_VARS: tuple[str, ...] = (
 class AskCatalogError(Exception):
     """Base error for Ask Catalog client issues."""
 
+    #: Error code of the Catalog, or the HTTP status when it sent none.
+    code: str = ""
+
 
 class AskAccessDenied(AskCatalogError):
     """Raised when Catalog returns 403 Forbidden."""
@@ -104,6 +107,88 @@ def _extract_error_message(response: httpx.Response) -> str:
     return f"Catalog request failed with status {response.status_code}"
 
 
+_ERROR_CODE_RE = re.compile(r"[A-Za-z][A-Za-z0-9_.-]{0,63}")
+
+
+def _extract_error_code(response: httpx.Response) -> str:
+    """Return the Catalog's error code when it is a plain identifier, else the status."""
+    try:
+        code = response.json()["error"]["code"]
+    except Exception:
+        code = None
+    if isinstance(code, str) and _ERROR_CODE_RE.fullmatch(code):
+        return code
+    return f"HTTP {response.status_code}"
+
+
+_CONVERSION_ERROR_RE = re.compile(
+    r"conversion error|could not convert|(?:cannot|failed to) cast", re.IGNORECASE
+)
+_UNKNOWN_NAME_RE = re.compile(
+    r"""(?:table|view|column|function)\s+(?:with\s+name\s+)?["'`]?([\w.]+)["'`]?\s+
+        (?:does\s+not\s+exist|doesn't\s+exist|not\s+found|cannot\s+be\s+resolved)
+      | unknown\s+(?:table|column|function)\s+["'`]?([\w.]+)""",
+    re.IGNORECASE | re.VERBOSE,
+)
+#: Other engine error text -> the fixed wording the model gets at tiers E0 and E1.
+_ERROR_CLASSES: tuple[tuple[re.Pattern[str], str], ...] = (
+    (
+        re.compile(r"catalog error|binder error", re.IGNORECASE),
+        "a table, column or type in the query does not match the schema",
+    ),
+    (re.compile(r"parser error|syntax error", re.IGNORECASE), "SQL syntax error"),
+    (re.compile(r"out of range|overflow", re.IGNORECASE), "a value is out of range for its type"),
+    (re.compile(r"divi(?:de|sion) by zero", re.IGNORECASE), "division by zero"),
+    (re.compile(r"\btimed?[ -]?out\b", re.IGNORECASE), "the query timed out"),
+    (re.compile(r"out of memory|memory limit", re.IGNORECASE), "the query ran out of memory"),
+)
+
+
+def _error_class(text: str, sql: str) -> str:
+    """Name the kind of an engine error without repeating the engine's text."""
+    if _CONVERSION_ERROR_RE.search(text):
+        return "type conversion failed for a value; use TRY_CAST"
+    unknown = _UNKNOWN_NAME_RE.search(text)
+    if unknown:
+        name = unknown.group(1) or unknown.group(2)
+        # Only a name that the query itself uses, and text in quotes is not a name.
+        used = re.findall(r"[\w.]+", re.sub(r"'(?:[^']|'')*'", " ", sql))
+        known = name in used or any(name in part.split(".") for part in used)
+        return (
+            f"unknown table, column or function{f' `{name}`' if known else ''}; "
+            "check it with list_tables and describe_table"
+        )
+    return next(
+        (word for pattern, word in _ERROR_CLASSES if pattern.search(text)),
+        "the query could not be run",
+    )
+
+
+def error_text_for_model(ctx: Any, exc: BaseException, sql: str) -> str:
+    """Return what the model may read about a failed Catalog request for ``sql``.
+
+    Engine text can quote cell values. In a governed cell at tiers E0 and E1 the model
+    gets the class and code of the error instead. Policy denials are Catalog text, not
+    engine text, and stay.
+    """
+    from seeknal.ask.egress import value_free_tier
+
+    tier = value_free_tier(ctx)
+    if tier is None or isinstance(exc, AskAccessDenied):
+        return str(exc)
+    if isinstance(exc, AskSessionExpired):
+        reason = "the Ask session has expired"
+    elif isinstance(exc, AskCatalogUnavailable):
+        reason = "the Catalog is busy or unavailable"
+    else:
+        reason = _error_class(str(exc), sql)
+    code = getattr(exc, "code", "") or type(exc).__name__
+    return (
+        f"Query failed: {reason} (code {code}). "
+        f"The engine's own text is not shown at egress tier {tier.value}."
+    )
+
+
 class AskCatalogClient:
     """HTTP client for Atlas Catalog Ask API (query and progressive schema)."""
 
@@ -136,12 +221,15 @@ class AskCatalogClient:
     def _handle_error_response(self, response: httpx.Response) -> None:
         message = _extract_error_message(response)
         if response.status_code == 403:
-            raise AskAccessDenied(message)
-        if response.status_code == 401:
-            raise AskSessionExpired(message)
-        if response.status_code in (429, 503, 504):
-            raise AskCatalogUnavailable(message)
-        raise AskCatalogError(message)
+            error: AskCatalogError = AskAccessDenied(message)
+        elif response.status_code == 401:
+            error = AskSessionExpired(message)
+        elif response.status_code in (429, 503, 504):
+            error = AskCatalogUnavailable(message)
+        else:
+            error = AskCatalogError(message)
+        error.code = _extract_error_code(response)
+        raise error
 
     def query(
         self,
@@ -192,6 +280,16 @@ class AskCatalogClient:
                     "masked": False,
                 })
 
+        raw_rows = payload.get("rows", [])
+        if any(isinstance(r, dict) for r in raw_rows):
+            # Objects hold one value per name, so columns that share a name share a label.
+            from seeknal.ask.egress import label_columns
+
+            shared = label_columns(columns, col_meta, by_position=False)
+            for entry, (classification, masked) in zip(col_meta, shared):
+                entry["classification"] = classification
+                entry["masked"] = masked
+
         self.last_result_meta = ResultMeta({
             "rowCount": payload.get("rowCount"),
             "truncated": payload.get("truncated", False),
@@ -199,7 +297,6 @@ class AskCatalogClient:
             "queryId": payload.get("queryId"),
             "columns": col_meta,
         })
-        raw_rows = payload.get("rows", [])
         rows: list[tuple] = []
         for r in raw_rows:
             if isinstance(r, dict):
@@ -537,7 +634,7 @@ def read_project_file_governed(
 
     # 2. Directory restriction: nothing under target/, .seeknal/, data/, seeds/, or hidden dirs
     for part in rel.parts[:-1]:
-        if part in PROHIBITED_GOVERNED_DIRS or part.startswith("."):
+        if part.lower() in PROHIBITED_GOVERNED_DIRS or part.startswith("."):
             return f"Error: Access to directory '{part}' is prohibited in governed mode."
 
     # Hidden file check

@@ -8,6 +8,7 @@ prompt, then checks the answer with generic assertions.
 
 from __future__ import annotations
 
+import contextvars
 import json
 import math
 import re
@@ -18,7 +19,10 @@ from typing import Any
 
 import yaml
 
-from seeknal.ask.agents.tools._security import is_restricted_project_path
+from seeknal.ask.agents.tools._security import (
+    is_restricted_project_path,
+    outside_governed_folder,
+)
 from seeknal.utils.path_security import refuse_links_out
 
 TEST_ROOTS = (
@@ -26,6 +30,8 @@ TEST_ROOTS = (
     Path("context") / "tests",
     Path("tests"),
 )
+_TEST_FOLDERS = tuple(root.as_posix() for root in TEST_ROOTS)
+_RESULT_FOLDERS = tuple(f"{folder}/outputs" for folder in _TEST_FOLDERS)
 SUPPORTED_SUFFIXES = {".yml", ".yaml"}
 
 
@@ -181,6 +187,8 @@ def discover_ask_sql_tests(
         for path in paths:
             if is_restricted_project_path(path, project_path):
                 continue
+            if outside_governed_folder(path, project_path, *_TEST_FOLDERS):
+                continue
             if path.name == "outputs" or "outputs" in path.parts:
                 continue
             try:
@@ -316,9 +324,12 @@ def execute_expected_sql(project_path: Path, sql: str) -> SqlOracleResult:
     repl = None
     try:
         from seeknal.ask.agents.tools.execute_sql import _rewrite_for_pg_pushdown
+        from seeknal.ask.egress import atlas_rows_allowed
         from seeknal.cli.repl import REPL
 
-        repl = REPL(project_path=project_path, skip_history=True)
+        repl = REPL(
+            project_path=project_path, skip_history=True, atlas_rows=atlas_rows_allowed()
+        )
         sql_for_duckdb, _notices = _rewrite_for_pg_pushdown(sql)
         columns, rows = repl.execute_oneshot(sql_for_duckdb)
         return SqlOracleResult(
@@ -326,13 +337,24 @@ def execute_expected_sql(project_path: Path, sql: str) -> SqlOracleResult:
             rows=[[_jsonable(cell) for cell in row] for row in rows],
         )
     except Exception as exc:  # noqa: BLE001 - test result should capture failure
-        return SqlOracleResult(error=str(exc))
+        return SqlOracleResult(error=str(exc) + _not_attached_note(repl, sql))
     finally:
         if repl is not None:
             try:
                 repl.conn.close()
             except Exception:  # noqa: BLE001 - best-effort close on teardown
                 pass
+
+
+def _not_attached_note(repl: Any, sql: str) -> str:
+    """Say so when ``sql`` uses a catalog that the Atlas rule of this turn left out."""
+    from seeknal.cli.repl import ATLAS_NOT_ATTACHED
+    from seeknal.integrations.atlas_governance import referenced_tables
+
+    left_out = getattr(repl, "not_attached", set())
+    if any(table.split(".")[0].strip('"') in left_out for table in referenced_tables(sql)):
+        return f"\n\n{ATLAS_NOT_ATTACHED.removeprefix('REPL: ')}"
+    return ""
 
 
 def run_agent_answer(
@@ -346,18 +368,11 @@ def run_agent_answer(
     from seeknal.ask.agents.agent import ask as agent_ask
     from seeknal.ask.agents.agent import create_agent
     from seeknal.ask.agents.tools._context import (
-        get_tool_context,
         reset_report_approval,
         reset_turn_governor,
-        set_tool_context,
     )
 
-    try:
-        previous_context = get_tool_context()
-    except RuntimeError:
-        previous_context = None
-
-    try:
+    def answer() -> str:
         agent, deps, message_history, _cost_info = create_agent(
             project_path,
             provider=provider,
@@ -372,9 +387,10 @@ def run_agent_answer(
         reset_report_approval()
         reset_turn_governor(prompt)
         return agent_ask(agent, deps, message_history, prompt)
-    finally:
-        if previous_context is not None:
-            set_tool_context(previous_context)
+
+    # The tool context of this answer ends here, so it decides nothing for the
+    # expected SQL of the next test.
+    return contextvars.copy_context().run(answer)
 
 
 def check_answer(
@@ -518,23 +534,31 @@ def resolve_ask_sql_test_path(project_path: Path, name_or_path: str) -> Path | N
         if name_or_path in {case.name, case.file_path.stem, case.file_path.name, rel}:
             matches.append(case.file_path)
 
-    unique = sorted({path.resolve() for path in matches if not is_restricted_project_path(path, project_path)})
+    unique = sorted(
+        {
+            path.resolve()
+            for path in matches
+            if not is_restricted_project_path(path, project_path)
+            and not outside_governed_folder(path, project_path, *_TEST_FOLDERS)
+        }
+    )
     return unique[0] if len(unique) == 1 else None
 
 
 def discover_ask_sql_result_files(project_path: Path) -> list[Path]:
     """List saved Ask SQL test JSON result files, newest first."""
-    roots = [
-        project_path / "seeknal" / "tests" / "outputs",
-        project_path / "context" / "tests" / "outputs",
-        project_path / "tests" / "outputs",
-    ]
+    roots = [project_path / folder for folder in _RESULT_FOLDERS]
     files: list[Path] = []
     for root in roots:
         if root.exists():
             files.extend(root.glob("ask_sql_results_*.json"))
     return sorted(
-        {path.resolve() for path in files if not is_restricted_project_path(path, project_path)},
+        {
+            path.resolve()
+            for path in files
+            if not is_restricted_project_path(path, project_path)
+            and not outside_governed_folder(path, project_path, *_RESULT_FOLDERS)
+        },
         key=lambda p: p.stat().st_mtime,
         reverse=True,
     )
@@ -554,7 +578,12 @@ def resolve_ask_sql_result_path(
     direct = project_path / candidate
     if is_restricted_project_path(direct, project_path):
         return None
-    if direct.exists() and direct.is_file() and direct.suffix.lower() == ".json":
+    if (
+        direct.exists()
+        and direct.is_file()
+        and direct.suffix.lower() == ".json"
+        and not outside_governed_folder(direct, project_path, *_RESULT_FOLDERS)
+    ):
         return direct
     matches = []
     for path in discover_ask_sql_result_files(project_path):

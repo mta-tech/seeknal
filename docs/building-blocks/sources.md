@@ -84,6 +84,12 @@ S3 and OAuth2 credentials are read from environment variables:
 - `AWS_ENDPOINT_URL`, `AWS_REGION`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`
 - `KEYCLOAK_TOKEN_URL`, `KEYCLOAK_CLIENT_ID`, `KEYCLOAK_CLIENT_SECRET`
 
+If you also use Atlas on this machine, `seeknal run` reads an Iceberg source only when
+you list its catalog as your own with
+`seeknal auth config set --own-iceberg-catalog <address>`. See
+[Atlas datasets](../atlas-dataset-cli.md#use-a-governed-dataset-in-a-pipeline).
+Without an Atlas address or login nothing is needed.
+
 ### JSON / JSONL Sources
 
 Ingest data from JSON or JSONL files:

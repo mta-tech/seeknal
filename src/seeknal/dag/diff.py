@@ -143,10 +143,19 @@ def _classify_sql_change(old_sql: Optional[str], new_sql: Optional[str]) -> Chan
     return ChangeCategory.METADATA
 
 
+def _own_config(node: Node) -> dict[str, Any]:
+    """The node's config without a ``materializations`` list that only repeats
+    ``materialization``. Not every version stores that list."""
+    config = dict(node.config or {})
+    if config.get("materializations") == [config.get("materialization")]:
+        del config["materializations"]
+    return config
+
+
 def _classify_config_change(old_node: Node, new_node: Node) -> ChangeCategory:
     """Classify config-level changes."""
-    old_config = old_node.config or {}
-    new_config = new_node.config or {}
+    old_config = _own_config(old_node)
+    new_config = _own_config(new_node)
 
     category = ChangeCategory.METADATA
 
@@ -311,7 +320,7 @@ class ManifestDiff:
 
         # Compare basic fields
         fields_to_compare = [
-            "name", "node_type", "description", "owner", "tags", "config"
+            "name", "node_type", "description", "owner", "tags"
         ]
 
         for field_name in fields_to_compare:
@@ -319,6 +328,9 @@ class ManifestDiff:
             new_val = getattr(new, field_name, None)
             if old_val != new_val:
                 changed.append(field_name)
+
+        if _own_config(old) != _own_config(new):
+            changed.append("config")
 
         # Compare columns separately (dict comparison)
         if old.columns != new.columns:
@@ -461,8 +473,8 @@ class ManifestDiff:
                     parts.append("type changed")
                 details["columns"] = "; ".join(parts)
             elif field_name == "config":
-                old_cfg = old_node.config or {}
-                new_cfg = new_node.config or {}
+                old_cfg = _own_config(old_node)
+                new_cfg = _own_config(new_node)
                 changed_keys = {
                     k for k in set(old_cfg.keys()) | set(new_cfg.keys())
                     if old_cfg.get(k) != new_cfg.get(k)

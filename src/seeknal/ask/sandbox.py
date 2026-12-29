@@ -17,6 +17,9 @@ import sys
 from pathlib import Path
 from typing import Any, Optional
 
+from seeknal.ask.egress import atlas_rows_allowed
+from seeknal.integrations.atlas_config import withhold_atlas
+
 
 def _find_seeknal_src() -> str:
     """Find the seeknal source root for sys.path injection."""
@@ -42,6 +45,8 @@ def _strip_sensitive_env():
     """Remove secrets that imports/config loaders may have introduced."""
     for key in list(os.environ.keys()):
         key_lower = key.lower()
+        if key == "SEEKNAL_CREDENTIALS_PATH" and os.environ.get("SEEKNAL_ASK_ATLAS_WITHHELD"):
+            continue  # here it names a place without a login
         if any(
             marker in key_lower
             for marker in ("api_key", "secret", "token", "password", "credential")
@@ -60,7 +65,7 @@ def load_project_data(project_path: str):
         from seeknal.cli.repl import REPL
         from seeknal.ask.security import configure_safe_connection
 
-        repl = REPL(project_path=root, skip_history=True)
+        repl = REPL(project_path=root, skip_history=True, atlas_rows=atlas_rows)
         configure_safe_connection(repl.conn)
         return repl.conn
     except Exception:
@@ -178,6 +183,7 @@ def _capture_plots(plot_dir):
 # --- Main execution ---
 
 project_path = {project_path!r}
+atlas_rows = {atlas_rows!r}
 plot_dir = {plot_dir!r}
 os.makedirs(plot_dir, exist_ok=True)
 
@@ -316,6 +322,7 @@ def execute_in_sandbox(
     script_content = _RUNNER_TEMPLATE.format(
         seeknal_src=_find_seeknal_src(),
         project_path=str(project_path),
+        atlas_rows=atlas_rows_allowed(),
         plot_dir=plot_dir,
         agent_code=code,
     )
@@ -329,7 +336,7 @@ def execute_in_sandbox(
             capture_output=True,
             text=True,
             timeout=timeout,
-            env=_get_sandbox_env(),
+            env=_get_code_env(runner_dir),
         )
     except subprocess.TimeoutExpired:
         return f"Execution timed out after {timeout} seconds."
@@ -394,6 +401,10 @@ def _get_sandbox_env() -> dict[str, str]:
     env = os.environ.copy()
     # Remove sensitive variables the LLM code shouldn't access
     for key in list(env.keys()):
+        if key == "SEEKNAL_CREDENTIALS_PATH":
+            # A path, not a secret. A stored login decides which Iceberg catalogs the
+            # runner attaches. It drops the variable before the agent's code runs.
+            continue
         key_lower = key.lower()
         if any(s in key_lower for s in ("api_key", "secret", "token", "password", "credential")):
             del env[key]
@@ -402,6 +413,14 @@ def _get_sandbox_env() -> dict[str, str]:
 
     if set_by_project("PYTHONPATH"):
         env.pop("PYTHONPATH", None)
+    return env
+
+
+def _get_code_env(folder: Path) -> dict[str, str]:
+    """The sandbox environment, without Atlas when its rows may not reach the model."""
+    env = _get_sandbox_env()
+    if not atlas_rows_allowed():
+        withhold_atlas(env, folder)
     return env
 
 
@@ -444,13 +463,14 @@ async def async_execute_in_sandbox(
     script_content = _RUNNER_TEMPLATE.format(
         seeknal_src=_find_seeknal_src(),
         project_path=str(project_path),
+        atlas_rows=atlas_rows_allowed(),
         plot_dir=plot_dir,
         agent_code=code,
     )
     runner_path.write_text(script_content, encoding="utf-8")
 
     cmd = [sys.executable, str(runner_path)]
-    env = _get_sandbox_env()
+    env = _get_code_env(runner_dir)
 
     # Use auto-background if registry is available
     if registry is not None:

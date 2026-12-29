@@ -13,7 +13,9 @@ Keycloak URLs and persists them to `~/.config/seeknal/atlas.json`, so no per-she
 env vars are needed:
 
 ```bash
-seeknal auth config set --host atlas-dev-server   # api :8000 · portal :4200 · keycloak :8080/realms/atlas
+seeknal auth config set --host atlas.example.com  # api :8000 · portal :4200 · keycloak :8080/realms/atlas
+# with https: --host https://atlas.example.com keeps the api address as given and derives
+# https portal and keycloak addresses on ports 4200 and 8080
 seeknal auth login                                # sign in (Keycloak PKCE)
 seeknal dataset list                              # ready — no env vars
 ```
@@ -21,7 +23,7 @@ seeknal dataset list                              # ready — no env vars
 Or do both in one step, and inspect/override later:
 
 ```bash
-seeknal auth login --host atlas-dev-server   # configure + sign in together
+seeknal auth login --host atlas.example.com  # configure + sign in together
 seeknal auth config show                     # effective values + where each comes from (env/config/default)
 ```
 
@@ -33,14 +35,17 @@ over the config file (`ATLAS_API_URL`, `ATLAS_PORTAL_URL`, `KEYCLOAK_ISSUER`,
 With none of these set the whole group is inactive (commands exit with a hint) and
 `seeknal run` is ungoverned — full backward compatibility.
 
+Once an Atlas address is set, local runs no longer read Atlas tables, even without the
+opt-in below: see "Use a governed dataset in a pipeline".
+
 Runtime governance enforcement is **opt-in**. Connecting to Atlas enables the
 `seeknal dataset` catalog commands, but the Atlas rules for `seeknal run`, Ask
 `execute_sql`/`upload_to_s3` and source previews apply only once you opt in:
 
 ```bash
-seeknal auth config set --host atlas-dev --governance   # persist the opt-in
-export ATLAS_GOVERNANCE=enforce                          # or per shell / deployment
-seeknal atlas governance status                          # confirm it is active
+seeknal auth config set --host atlas.example.com --governance   # persist the opt-in
+export ATLAS_GOVERNANCE=enforce                                  # or per shell / deployment
+seeknal atlas governance status                                  # confirm it is active
 ```
 
 ## Discover → inspect
@@ -70,7 +75,7 @@ name: sales
 source: iceberg
 table: atlas.retail_demo.sales
 # catalog_uri + warehouse resolve from profiles.yml (materialization.catalog) or source_defaults.iceberg.
-# With Atlas rules on, `seeknal run` cannot read Atlas tables yet and leaves this source out.
+# Once an Atlas address is set, `seeknal run` cannot read Atlas tables yet and leaves this source out.
 ```
 
 Reference it in a transform with `ref('source.sales')` and run:
@@ -79,16 +84,20 @@ Reference it in a transform with `ref('source.sales')` and run:
 seeknal run
 ```
 
-With Atlas rules on, `seeknal run` does not read Atlas tables yet: Atlas decides
+Once an Atlas address is set (`ATLAS_API_URL`, `ATLAS_PORTAL_URL`,
+`SEEKNAL_API_URL`, `ATLAS_CATALOG_URL`, `seeknal auth config set` or `seeknal auth login`), `seeknal run` does not read Atlas tables, with Atlas rules on or
+off: Atlas decides
 access and masking where the rows come from, which a local run does not use. Each
 source that reads an Atlas table is refused with one sentence and left out with the
 steps after it; the rest of the run goes on and the run ends with exit code 1. Seeknal
 decides which sources are Atlas tables: every Iceberg source counts as one, because the
 Atlas catalog is often reached by an IP or an internal name, unless its catalog is one
 you listed as your own. A step that reads a stored copy of such a source is left out
-too. Files and your own databases are not sent to Atlas.
+too. Seeknal finds these steps by the references written in the project, so write the
+full name in Python steps, as in `ctx.ref("source.sales")`. Files and your own databases
+are not sent to Atlas.
 
-To run an Iceberg catalog of your own with the rules on, list it in your saved config
+To read an Iceberg catalog of your own once an Atlas address is set, list it in your saved config
 or your shell (a project's `.env` cannot set this):
 
 ```bash
@@ -98,10 +107,21 @@ export SEEKNAL_OWN_ICEBERG_CATALOGS=http://lake.mycompany.example:8181
 ```
 
 An entry matches the catalog's host name, and its port when the entry gives one.
-Without `--host`/`--api-url`, `config set` changes only this list.
+Without `--host`/`--api-url`, `config set` changes only this list, and it replaces the
+saved one: repeat `--own-iceberg-catalog` for every catalog of your own. When
+`SEEKNAL_OWN_ICEBERG_CATALOGS` is set, it is used instead of the saved list.
 `--clear-own-iceberg-catalogs` removes the list, and `seeknal auth config show` shows it.
 Do not list the Atlas catalog: listing a catalog exempts every warehouse on it.
-`seeknal env apply` works the same way.
+If you no longer use Atlas, delete the saved config file that `seeknal auth config show`
+names and run `seeknal auth logout`.
+`seeknal env apply` works the same way. `seeknal dry-run` does not read the catalog of
+such a source. For a source in YAML, rows that an earlier run stored in `target/` are still shown, for the
+source and for the steps after it; without them there is no preview. Other runs
+(heartbeat, Prefect flows, `seeknal env promote --rematerialize`) fail on it and on every
+step that reads a stored copy of it. The entity views in
+`target/feature_store/` leave out feature groups that read it when they are built again.
+Seeknal does not ask the catalog of such a source whether it has new data, so `seeknal run`
+and heartbeat refuse it also in a project that has not changed.
 
 ## Request access · annotate
 

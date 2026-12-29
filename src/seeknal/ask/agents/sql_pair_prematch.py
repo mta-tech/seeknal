@@ -7,7 +7,10 @@ from pathlib import Path
 
 import yaml
 
-from seeknal.ask.agents.tools._security import is_restricted_project_path
+from seeknal.ask.agents.tools._security import (
+    is_restricted_project_path,
+    outside_governed_folder,
+)
 from seeknal.ask.agents.tools.list_sql_pairs import (
     _SEARCH_STOP_WORDS,
     _normalize_search_text,
@@ -156,6 +159,8 @@ def _iter_pair_files(project_root: Path):
             if path.suffix.lower() not in _SUPPORTED_SUFFIXES or not path.is_file():
                 continue
             if path.is_symlink() or not path.resolve().is_relative_to(project_root):
+                continue
+            if outside_governed_folder(path, project_root, *SQL_PAIR_ROOTS):
                 continue
             if not is_restricted_project_path(path, project_root):
                 yield path

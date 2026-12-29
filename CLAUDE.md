@@ -362,10 +362,10 @@ materializations:
 
 **Python Stackable Decorators:**
 ```python
+@transform(name="my_transform")
 @materialize(type='postgresql', connection='local_pg',
              table='analytics.my_table', mode='full')
 @materialize(type='iceberg', table='atlas.ns.my_table')
-@transform(name="my_transform")
 def my_transform(ctx):
     ...
 ```

@@ -488,7 +488,7 @@ class TestIcebergCatalogFallback:
         catalog.warehouse = warehouse
         catalog.bearer_token = None
         catalog.interpolate_env_vars.return_value = catalog
-        config = MagicMock()
+        config = MagicMock(enabled=False)
         config.catalog = catalog
         config.when_matched_update_if = None
         config.compare_columns = []

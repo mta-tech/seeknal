@@ -268,7 +268,7 @@ def profile_show(
         else:
             loader = ProfileLoader()
 
-        config = loader.load_profile()
+        config = loader.load_profile(check_catalog=False)
 
         if not config.enabled:
             _echo_warning("Materialization is not enabled in the profile")

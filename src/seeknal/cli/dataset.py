@@ -558,7 +558,7 @@ def _render_iceberg_source(name: str, namespace: str, table: str) -> str:
                 f"table: atlas.{namespace}.{table}",
                 "# catalog_uri + warehouse resolve from profiles.yml "
                 "(materialization.catalog) or source_defaults.iceberg.",
-                "# With Atlas rules on, `seeknal run` cannot read Atlas tables yet and leaves this source out.",
+                "# Once an Atlas address is set, `seeknal run` cannot read Atlas tables yet and leaves this source out.",
             ]
         )
         + "\n"
@@ -578,8 +578,8 @@ def use_dataset(
     """Scaffold a governed seeknal source for a dataset, ready to use in a pipeline.
 
     Emits a ``kind: source`` (iceberg) node referencing the governed Lakekeeper
-    table. Drop it into your project (or use ``--write``). With Atlas rules on,
-    ``seeknal run`` cannot read Atlas tables yet and leaves such a source out.
+    table. Drop it into your project (or use ``--write``). Once an Atlas address is
+    set, ``seeknal run`` cannot read Atlas tables yet and leaves such a source out.
     """
 
     client = _require_catalog()
@@ -618,7 +618,7 @@ def use_dataset(
     typer.echo(snippet)
     echo_info(
         f"Save as seeknal/sources/{node_name}.yml (or re-run with --write); "
-        "with Atlas rules on, `seeknal run` cannot read it yet and leaves it out."
+        "once an Atlas address is set, `seeknal run` cannot read it yet and leaves it out."
     )
 
 

@@ -248,7 +248,7 @@ def test_source_test_uses_read_only_repl_discovery(runner, project_dir):
     class FakeRepl:
         attached = {"wh"}
 
-        def __init__(self, project_path=None, skip_history=False):
+        def __init__(self, project_path=None, skip_history=False, own_iceberg_only=False):
             self.project_path = project_path
             self.skip_history = skip_history
 
@@ -279,7 +279,7 @@ def test_source_test_fails_when_namespace_not_attached(runner, project_dir):
     class FakeRepl:
         attached = set()
 
-        def __init__(self, project_path=None, skip_history=False):
+        def __init__(self, project_path=None, skip_history=False, own_iceberg_only=False):
             pass
 
     Path("seeknal_agent.yml").write_text(

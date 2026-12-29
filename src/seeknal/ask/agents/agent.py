@@ -97,12 +97,19 @@ def _project_summarization_model(configured: str | None, model_string: str) -> s
     The addresses of other providers are not covered by the rules in
     ``seeknal.utils.project_env``, so a project could redirect the user's key.
     """
+    from seeknal.ask.agents.providers import openai_prefix
+
     if not configured:
         return None
-    allowed = {"google-gla", "ollama", "openai", "anthropic", model_string.partition(":")[0]}
-    provider, separator, _ = configured.partition(":")
+    allowed = {"google", "ollama", "openai", "openai-chat", "anthropic"}
+    allowed.add(model_string.partition(":")[0])
+    provider, separator, name = configured.partition(":")
+    if provider == "google-gla":  # the name of this provider before pydantic-ai 2
+        provider = "google"
+    if provider == "openai":  # the same API as the main model
+        provider = openai_prefix()
     if separator and provider in allowed:
-        return configured
+        return f"{provider}:{name}"
     logger.warning(
         "Ignoring agent_harness.auto_summarization.summarization_model: use one of %s",
         ", ".join(f"{name}:<model>" for name in sorted(allowed)),
@@ -355,6 +362,7 @@ def create_agent(
     )
     governed_ontology = bool(ontology_access is not None and ontology_access.governed)
 
+    from seeknal.ask.egress import EgressTier, tier_outside_governed_pod
     from seeknal.ask.governed import GovernedAskContext, is_governed
 
     governed_mode = is_governed()
@@ -365,12 +373,23 @@ def create_agent(
         logger.warning("Ignoring the atlas work-item block: this is a governed Ask cell")
         atlas_context = None
         atlas_transport = None
+    atlas_egress_tier = None
     if governed_mode:
         gov_ctx = GovernedAskContext.from_env()
         repl = gov_ctx.repl
     else:
-        # Create singleton REPL with safe connection
-        repl = REPL(project_path=project_path, skip_history=True)
+        atlas_egress_tier = tier_outside_governed_pod(
+            provider,
+            model,
+            get_auto_summarization_config(agent_config)["summarization_model"],
+        )
+        # Create singleton REPL with safe connection. Attached Atlas tables carry no
+        # column labels, so only E3 attaches them.
+        repl = REPL(
+            project_path=project_path,
+            skip_history=True,
+            atlas_rows=atlas_egress_tier == EgressTier.E3,
+        )
         configure_safe_connection(repl.conn)
 
     # Discover project artifacts for context
@@ -393,6 +412,7 @@ def create_agent(
             session_id=session_id,
             disable_quality_gate=analysis_toolset,
             is_governed=governed_mode,
+            atlas_egress_tier=atlas_egress_tier,
         )
     )
 

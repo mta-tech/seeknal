@@ -6,11 +6,14 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 from typing import Any
 
 from seeknal.ask.agents.tools._context import get_tool_context
+from seeknal.ask.egress import atlas_rows_allowed
+from seeknal.integrations.atlas_config import withhold_atlas
 
 
 def _find_seeknal_src() -> str:
@@ -68,7 +71,7 @@ def load_project_data(project_path: str):
             view = pq.stem.replace('"', '""')
             try:
                 conn.execute(
-                    f'CREATE VIEW "{{view}}" AS SELECT * FROM read_parquet(\'{{safe_path}}\')'
+                    f'''CREATE VIEW "{{view}}" AS SELECT * FROM read_parquet('{{safe_path}}')'''
                 )
             except Exception:
                 pass
@@ -223,14 +226,18 @@ async def execute_uv_script(code: str, deps: list[str] | None = None) -> str:
             )
         )
 
+        env = os.environ.copy()
+        if not atlas_rows_allowed():
+            withhold_atlas(env, script_path.parent)
         try:
             result = subprocess.run(
-                ["uv", "run", str(script_path)],
+                # Seeknal's own packages load only in the same Python version.
+                ["uv", "run", "--python", sys.executable, str(script_path)],
                 cwd=str(project_path),
                 capture_output=True,
                 text=True,
                 timeout=120,
-                env=os.environ.copy(),
+                env=env,
             )
         except subprocess.TimeoutExpired:
             return "Execution timed out after 120 seconds."

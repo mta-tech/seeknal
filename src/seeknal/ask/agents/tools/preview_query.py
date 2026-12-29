@@ -70,6 +70,8 @@ def preview_query(sql: str, run_hooks: bool = True) -> str:
             Use for known-small queries to save a round trip.
     """
     from seeknal.ask.agents.tools._context import get_tool_context
+    from seeknal.ask.egress import value_free_tier
+    from seeknal.ask.governed import error_text_for_model
 
     ctx = get_tool_context()
 
@@ -98,7 +100,9 @@ def preview_query(sql: str, run_hooks: bool = True) -> str:
     try:
         column_count = _describe_columns(ctx, trimmed)
     except Exception as exc:
-        notices.append(f"Column introspection failed: {exc}")
+        notices.append(
+            f"Column introspection failed: {error_text_for_model(ctx, exc, trimmed)}"
+        )
 
     if column_count is not None and column_count > _COLUMN_WARN_THRESHOLD:
         notices.append(
@@ -109,10 +113,15 @@ def preview_query(sql: str, run_hooks: bool = True) -> str:
         decision = _escalate(decision, "WARN")
 
     # ── Hook 1: row count pre-check ──
-    try:
-        total_rows = _count_rows(ctx, trimmed)
-    except Exception as exc:
-        notices.append(f"Row pre-check failed: {exc}")
+    tier = value_free_tier(ctx)
+    if tier is not None:
+        # The count can tell something about values this tier withholds.
+        notices.append(f"Row estimates are not available at egress tier {tier.value}.")
+    else:
+        try:
+            total_rows = _count_rows(ctx, trimmed)
+        except Exception as exc:
+            notices.append(f"Row pre-check failed: {exc}")
 
     if total_rows is not None:
         if total_rows >= _ROW_BLOCK_THRESHOLD:
@@ -200,6 +209,8 @@ def preview_query(sql: str, run_hooks: bool = True) -> str:
 
 def _dry_run_describe(ctx, sql: str) -> str | None:
     """Return an error string if the query doesn't describe, else None."""
+    from seeknal.ask.governed import error_text_for_model
+
     wrapped = f"DESCRIBE SELECT * FROM ({sql}) AS _seek_q"
     try:
         with ctx.db_lock:
@@ -212,7 +223,8 @@ def _dry_run_describe(ctx, sql: str) -> str | None:
             else ""
         )
         return (
-            f"The query references something DuckDB can't resolve: {exc}."
+            "The query references something DuckDB can't resolve: "
+            f"{error_text_for_model(ctx, exc, sql)}."
             + schema_hint
             + " Call `list_tables()` to see available tables/views."
         )
