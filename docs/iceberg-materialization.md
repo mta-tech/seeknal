@@ -206,6 +206,32 @@ export KEYCLOAK_CLIENT_ID=duckdb
 export KEYCLOAK_CLIENT_SECRET=your-client-secret
 ```
 
+### Required Settings
+
+Before it opens a connection, `seeknal run` checks that each Iceberg target has:
+
+- a catalog address: `catalog_uri` on the target, `materialization.catalog.uri` or
+  `source_defaults.iceberg.catalog_uri` in `profiles.yml`, or `LAKEKEEPER_URI` /
+  `LAKEKEEPER_URL`;
+- a warehouse: `warehouse` on the target, `materialization.catalog.warehouse` or
+  `source_defaults.iceberg.warehouse` in `profiles.yml`, or `LAKEKEEPER_WAREHOUSE`;
+- complete sign-in settings: a `bearer_token` in the profile, or all of
+  `KEYCLOAK_TOKEN_URL`, `KEYCLOAK_CLIENT_ID` and `KEYCLOAK_CLIENT_SECRET`. Leave all
+  three unset for a catalog that needs no sign-in.
+
+If a setting is missing, the node fails in every write mode, the error names each
+missing setting, and the run exits non-zero. There are no built-in values.
+
+A setting may refer to an environment variable as `${NAME}`, `${NAME:default}` or
+`$NAME`, on the target and in `profiles.yml`. A reference to an unset variable
+counts as a missing setting, and the error names the variable. When
+`materialization.catalog.uri` contains a `${...}` reference, the address is read from
+`LAKEKEEPER_URI` or `LAKEKEEPER_URL`.
+
+`AWS_ENDPOINT_URL` is optional. Without it, Seeknal leaves DuckDB's S3 settings alone.
+
+`IcebergMaterializationHelper` in Python reads the same settings.
+
 ### Per-Node Override
 
 Override global settings for specific nodes in YAML:
@@ -483,6 +509,8 @@ is set on the PostgreSQL target) makes the pipeline node fail and `seeknal run`
 (sequential and `--parallel`) exit non-zero. Note the asymmetry: Iceberg basic
 `append`/`overwrite` targets remain best-effort, whereas Iceberg advanced modes
 (`upsert`, `insert_overwrite`) and `postgresql` targets are required by default.
+Incomplete Iceberg settings fail the node in every mode; see
+[Required settings](#required-settings).
 When a node defines multiple `materializations:` targets, all targets still run
 in list order and targets that succeeded are not rolled back; per-target outcomes
 are recorded in the result metadata so partial success is visible.
@@ -1038,6 +1066,12 @@ curl -s -X POST "http://localhost:8181/management/v1/warehouse/{warehouse-uuid}/
 1. Verify catalog URI is accessible: `curl http://localhost:8181/health`
 2. Check environment variables: `env | grep LAKEKEEPER`
 3. Validate configuration: `seeknal iceberg validate-materialization --profile profiles.yml`
+
+### Missing Settings
+
+**Problem:** `Iceberg materialization needs these settings: ...`
+
+**Solution:** Set the settings that the error names. See [Required settings](#required-settings).
 
 ### OAuth2 Token Issues
 

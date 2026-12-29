@@ -29,12 +29,12 @@ def test_absent_config_is_empty(monkeypatch, tmp_path):
 
 def test_save_load_roundtrip_is_0600(monkeypatch, tmp_path):
     path = _point_at(monkeypatch, tmp_path)
-    save_atlas_config(derive_config(host="atlas-dev-server"))
+    save_atlas_config(derive_config(host="atlas.example.test"))
     assert oct(path.stat().st_mode & 0o777) == "0o600"
     loaded = atlas_config()
-    assert loaded.api_url == "http://atlas-dev-server:8000"
-    assert loaded.portal_url == "http://atlas-dev-server:4200"
-    assert loaded.keycloak_issuer == "http://atlas-dev-server:8080/realms/atlas"
+    assert loaded.api_url == "http://atlas.example.test:8000"
+    assert loaded.portal_url == "http://atlas.example.test:4200"
+    assert loaded.keycloak_issuer == "http://atlas.example.test:8080/realms/atlas"
     assert loaded.oidc_client_id == "seeknal-cli"
 
 

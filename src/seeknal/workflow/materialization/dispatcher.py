@@ -22,10 +22,18 @@ Usage::
 from __future__ import annotations
 
 import logging
+import os
 import re
 from dataclasses import asdict, dataclass, field, replace
 from typing import Any, Dict, List, Optional
 
+from seeknal.utils.lakekeeper import lakekeeper_uri_from_env
+from seeknal.workflow.materialization.config import (
+    CatalogConfig,
+    ConfigurationError,
+    CredentialError,
+    MaterializationError,
+)
 from seeknal.workflow.materialization.operations import WriteResult  # ty: ignore[unresolved-import]
 
 logger = logging.getLogger(__name__)
@@ -34,9 +42,9 @@ _URI_CREDENTIALS_RE = re.compile(
     r"([a-zA-Z][a-zA-Z0-9+.-]*://)([^/\s'\"]+)@"
 )
 _KV_CREDENTIALS_RE = re.compile(
-    r"(?i)\b(password|passwd|pwd|secret|token|auth_token|authtoken|api_key|apikey|"
-    r"access_key|secret_key|client_secret|bearer_token)(\s*[=:]\s*)"
-    r"('[^']*'|\"[^\"]*\"|[^\s&'\",;)]+)"
+    r"(?i)\b(\w*(?:password|passwd|pwd|secret|token|api_key|apikey|"
+    r"access_key|secret_key))(\s*[=:]\s*)"
+    r"('(?:[^']|'')*'|\"[^\"]*\"|[^\s&'\",;)]+)"
 )
 _SQL_QUOTED_SECRET_RE = re.compile(
     r"(?i)\b(TOKEN|SECRET)(\s+)('[^']*'|\"[^\"]*\")"
@@ -66,6 +74,126 @@ def target_is_required(target: Dict[str, Any]) -> bool:
     if target_type == "iceberg":
         return target.get("mode") not in (None, "append", "overwrite")
     return False
+
+
+_ADDRESS_VARIABLES = "LAKEKEEPER_URI or LAKEKEEPER_URL"
+_CATALOG_ADDRESS = (
+    f"the catalog address ({_ADDRESS_VARIABLES}, 'catalog_uri' of the target, or "
+    "materialization.catalog.uri or source_defaults.iceberg.catalog_uri in profiles.yml)"
+)
+_WAREHOUSE = (
+    "the warehouse (LAKEKEEPER_WAREHOUSE, 'warehouse' of the target, or "
+    "materialization.catalog.warehouse or source_defaults.iceberg.warehouse in profiles.yml)"
+)
+_SIGN_IN_VARIABLES = ("KEYCLOAK_TOKEN_URL", "KEYCLOAK_CLIENT_ID", "KEYCLOAK_CLIENT_SECRET")
+_REFERENCE_RE = re.compile(r"\$\{(\w+)\}|\$([A-Za-z_]\w*)")
+
+
+def _missing_iceberg_settings(uri: Any, warehouse: Any, bearer_token: Any) -> List[str]:
+    """Describe the empty settings. No sign-in setting at all means no sign-in."""
+    missing: List[str] = []
+    if not str(uri or "").strip():
+        missing.append(_CATALOG_ADDRESS)
+    if not str(warehouse or "").strip():
+        missing.append(_WAREHOUSE)
+    if not bearer_token and any(os.environ.get(name) for name in _SIGN_IN_VARIABLES):
+        missing.extend(
+            name for name in _SIGN_IN_VARIABLES if not os.environ.get(name, "").strip()
+        )
+    return missing
+
+
+def _settings_error(missing: List[str]) -> ConfigurationError:
+    return ConfigurationError(f"Iceberg materialization needs these settings: {'; '.join(missing)}")
+
+
+def _profile_error(loader: Any, target: Dict[str, Any], cause: Exception) -> ConfigurationError:
+    """Turn a profile that refers to unset variables into an error naming all of them."""
+
+    def section(*keys: str) -> Dict[str, Any]:
+        data = loader._profile_data
+        for key in keys:
+            data = data.get(key) if isinstance(data, dict) else None
+        return data if isinstance(data, dict) else {}
+
+    catalog = section("materialization", "catalog")
+    defaults = section("source_defaults", "iceberg")
+    no_address = isinstance(cause, CredentialError)
+    profile_uri, token = catalog.get("uri"), catalog.get("bearer_token")
+    # A token may contain a "$", so it is a reference only as a whole.
+    reference = token if _REFERENCE_RE.fullmatch(str(token)) else None
+    if "${" in str(profile_uri or ""):
+        # This address is read from the two variables, with its token.
+        profile_uri = _ADDRESS_VARIABLES
+        token, reference = os.environ.get("LAKEKEEPER_TOKEN"), None
+    uri = target.get("catalog_uri") or profile_uri
+    warehouse = target.get("warehouse") or catalog.get("warehouse")
+    read = [target.get("catalog_uri"), profile_uri, warehouse, catalog.get("warehouse"), reference]
+    if not uri or not warehouse:
+        read.extend(defaults.values())
+    names = [a or b for text in read for a, b in _REFERENCE_RE.findall(str(text or ""))]
+    unset = [name for name in dict.fromkeys(names) if not os.environ.get(name)]
+    if not unset and not no_address:
+        return ConfigurationError(f"Iceberg settings cannot be read: {cause}")
+    uri = uri or defaults.get("catalog_uri") or lakekeeper_uri_from_env()
+    warehouse = (
+        warehouse or defaults.get("warehouse") or os.environ.get("LAKEKEEPER_WAREHOUSE")
+    )
+    missing = _missing_iceberg_settings(uri, warehouse, token)
+    if no_address:
+        missing.insert(0, _ADDRESS_VARIABLES)
+    return _settings_error(list(dict.fromkeys([*missing, *unset])))
+
+
+def load_iceberg_profile(loader: Any, target: Dict[str, Any]) -> Any:
+    """Load the materialization profile; an error names the settings to add."""
+    try:
+        return loader.load_profile()
+    except Exception as exc:
+        raise _profile_error(loader, target, exc) from exc
+
+
+def resolve_iceberg_catalog(
+    loader: Any, profile_config: Any, target: Dict[str, Any], *, required: bool = True
+) -> tuple[CatalogConfig, str, str]:
+    """Return the profile's catalog and the address and warehouse to use for *target*.
+
+    Address and warehouse are looked up in this order:
+    1. the target itself (per-materialization YAML)
+    2. materialization.catalog in profiles.yml
+    3. source_defaults.iceberg in profiles.yml
+    4. environment variables (LAKEKEEPER_URI or LAKEKEEPER_URL, LAKEKEEPER_WAREHOUSE)
+
+    The first three may refer to an environment variable.
+
+    Raises:
+        ConfigurationError: naming each missing address, warehouse or sign-in setting,
+            unless *required* is False.
+    """
+    try:
+        catalog = profile_config.catalog.interpolate_env_vars()
+        own = CatalogConfig(
+            uri=target.get("catalog_uri") or "", warehouse=target.get("warehouse") or ""
+        ).interpolate_env_vars()
+        uri = own.uri or catalog.uri
+        warehouse = own.warehouse or catalog.warehouse
+        if not uri or not warehouse:
+            defaults = loader.load_source_defaults("iceberg")
+            uri = uri or defaults.get("catalog_uri", "")
+            warehouse = warehouse or defaults.get("warehouse", "")
+    except Exception as exc:
+        if not required:
+            return profile_config.catalog, "", ""
+        raise _profile_error(loader, target, exc) from exc
+
+    uri = str(uri or lakekeeper_uri_from_env())
+    warehouse = str(warehouse or os.environ.get("LAKEKEEPER_WAREHOUSE", ""))
+    # What is still a reference here is not an address or a name.
+    usable = ["" if "${" in value else value for value in (uri, warehouse)]
+    missing = _missing_iceberg_settings(*usable, catalog.bearer_token)
+    if missing and required:
+        raise _settings_error(missing)
+    return catalog, uri, warehouse
 
 
 def iceberg_commit_requires_reconciliation(metadata: Dict[str, Any]) -> bool:
@@ -211,7 +339,10 @@ class MaterializationDispatcher:
                 if isinstance(exc, GovernedConfigError):
                     raise
                 result.failed += 1
-                is_required = target_is_required(target)
+                # Incomplete settings can never write anything, whatever the mode.
+                is_required = target_is_required(target) or (
+                    target_type == "iceberg" and isinstance(exc, MaterializationError)
+                )
                 result.required_failed |= is_required
                 safe_error = scrub_secrets(str(exc))
                 failure_category = getattr(exc, "failure_category", None)
@@ -363,9 +494,6 @@ class MaterializationDispatcher:
         self, con: Any, view_name: str, target_config: Dict[str, Any]
     ) -> WriteResult:
         """Route to Iceberg materialization via operations module."""
-        import os
-
-        from seeknal.utils.lakekeeper import lakekeeper_uri_from_env
         from seeknal.workflow.materialization.operations import (  # ty: ignore[unresolved-import]
             DuckDBIcebergExtension,
             iceberg_catalog_alias,
@@ -379,7 +507,7 @@ class MaterializationDispatcher:
 
         # Load Iceberg profile config
         loader = self._profile_loader if self._profile_loader is not None else ProfileLoader()
-        profile_config = loader.load_profile()
+        profile_config = load_iceberg_profile(loader, target_config)
 
         mode = target_config.get("mode", profile_config.default_mode.value)
         target_config["mode"] = mode
@@ -411,39 +539,15 @@ class MaterializationDispatcher:
         if advanced:
             options.update(conditional_options)
 
+        # A governed catalog brings its own address and sign-in.
+        catalog, uri, warehouse_path = resolve_iceberg_catalog(
+            loader, profile_config, target_config, required=catalog_io is None
+        )
+
         # Get OAuth2 token from Keycloak
-        catalog = profile_config.catalog.interpolate_env_vars()
         token = catalog.bearer_token
         if not token:
             token = DuckDBIcebergExtension.get_oauth2_token()
-
-        # Resolve catalog URI and warehouse with fallback chain:
-        # 1. target_config overrides (per-materialization YAML) — highest priority
-        # 2. materialization.catalog section (from profile_config / profiles.yml)
-        # 3. source_defaults.iceberg section
-        # 4. environment variables (LAKEKEEPER_URI or LAKEKEEPER_URL, LAKEKEEPER_WAREHOUSE)
-        uri = target_config.get("catalog_uri", "")
-        warehouse_path = target_config.get("warehouse", "")
-
-        # Fall back to profile catalog config
-        if not uri:
-            uri = catalog.uri
-        if not warehouse_path:
-            warehouse_path = catalog.warehouse
-
-        # Fall back to source_defaults.iceberg
-        if not uri or not warehouse_path:
-            iceberg_defaults = loader.load_source_defaults("iceberg")
-            if not uri:
-                uri = iceberg_defaults.get("catalog_uri", "")
-            if not warehouse_path:
-                warehouse_path = iceberg_defaults.get("warehouse", "")
-
-        # Fall back to environment variables
-        if not uri:
-            uri = lakekeeper_uri_from_env()
-        if not warehouse_path:
-            warehouse_path = os.environ.get("LAKEKEEPER_WAREHOUSE", "")
 
         table_label = target_config.get("table", "")
         if advanced:

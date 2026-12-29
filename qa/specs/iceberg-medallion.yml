@@ -13,13 +13,11 @@ infrastructure:
 
 env:
   LAKEKEEPER_URI: "http://catalog.example.test:8181"
-  LAKEKEEPER_WAREHOUSE_ID: "c008ea5c-fb89-11f0-aa64-c32ca2f52144"
   LAKEKEEPER_WAREHOUSE: "seeknal-warehouse"
   KEYCLOAK_TOKEN_URL: "http://identity.example.test:8080/realms/atlas/protocol/openid-connect/token"
   KEYCLOAK_CLIENT_ID: "duckdb"
-  # Inherit KEYCLOAK_CLIENT_SECRET from the caller environment.
-  AWS_ACCESS_KEY_ID: "minioadmin"
-  AWS_SECRET_ACCESS_KEY: "CHANGE_THIS_STRONG_PASSWORD"
+  # Inherit KEYCLOAK_CLIENT_SECRET, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and
+  # LAKEKEEPER_WAREHOUSE_ID from the caller environment.
   AWS_ENDPOINT_URL: "http://storage.example.test:9000"
   AWS_REGION: "us-east-1"
   PG_PASSWORD: "seeknal_pass"

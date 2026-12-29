@@ -294,6 +294,13 @@ For dispatcher writes, catalog endpoint and warehouse resolution is:
 3. Profile `source_defaults.iceberg.catalog_uri` / `warehouse`.
 4. Environment fallback (`LAKEKEEPER_URI`, then `LAKEKEEPER_URL`; `LAKEKEEPER_WAREHOUSE`).
 
+A target without an address or a warehouse fails its node before Seeknal opens a
+connection. The same applies when only some of `KEYCLOAK_TOKEN_URL`,
+`KEYCLOAK_CLIENT_ID` and `KEYCLOAK_CLIENT_SECRET` are set and the profile has no
+`bearer_token`; with none of them, Seeknal connects without sign-in. The error
+names each missing setting. `${NAME}`, `${NAME:default}` and `$NAME` work on the
+target and in the profile; a reference to an unset variable is a missing setting.
+
 Write results expose `input_row_count` (before the conditional filter),
 `row_count` (accepted input), `inserted_row_count`, `updated_row_count`,
 `skipped_by_condition`, and `skipped_not_matched`. Accepted but identical rows

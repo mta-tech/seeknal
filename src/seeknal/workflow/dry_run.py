@@ -17,7 +17,12 @@ sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 from seeknal.ui.output import echo_success as _echo_success, echo_error as _echo_error, echo_warning as _echo_warning, echo_info as _echo_info
 from seeknal.workflow.validators import validate_yaml_syntax, validate_schema, validate_dependencies
 from seeknal.workflow.executor import execute_preview
-from seeknal.utils.sql_names import quote_identifier, quote_literal, quote_relation
+from seeknal.utils.sql_names import (
+    quote_identifier,
+    quote_literal,
+    quote_relation,
+    set_secret_setting,
+)
 
 # Default options
 DEFAULT_LIMIT = 10
@@ -611,9 +616,9 @@ def _load_iceberg_source(table: str, params: dict):
         if s3_region:
             con.execute(f"SET s3_region = {quote_literal(s3_region)}")
         if s3_key:
-            con.execute(f"SET s3_access_key_id = {quote_literal(s3_key)}")
+            set_secret_setting(con.execute, "s3_access_key_id", s3_key)
         if s3_secret:
-            con.execute(f"SET s3_secret_access_key = {quote_literal(s3_secret)}")
+            set_secret_setting(con.execute, "s3_secret_access_key", s3_secret)
 
         # Get OAuth2 token if Keycloak credentials are available
         bearer_token = None

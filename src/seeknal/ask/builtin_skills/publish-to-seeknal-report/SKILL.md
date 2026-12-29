@@ -74,7 +74,7 @@ Example `profiles.yml`:
 ```yaml
 publish:
   default:
-    server: http://172.19.0.9:8787
+    server: https://reports.example.test
     api_key: ${SEEKNAL_PUBLISH_TOKEN}
 ```
 

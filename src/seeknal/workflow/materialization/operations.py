@@ -56,6 +56,7 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional, Set
 
 
+from seeknal.utils.sql_names import set_secret_setting
 from seeknal.workflow.materialization.config import (
     ADVANCED_MODES,
     DEFAULT_MAX_BATCH_BYTES,
@@ -397,8 +398,8 @@ class DuckDBIcebergExtension:
             con.execute(f"SET s3_endpoint = '{_sql_str(endpoint)}'")
             con.execute("SET s3_url_style = 'path'")
             con.execute("SET s3_use_ssl = false")
-            con.execute(f"SET s3_access_key_id = '{_sql_str(s3_access_key)}'")
-            con.execute(f"SET s3_secret_access_key = '{_sql_str(s3_secret_key)}'")
+            set_secret_setting(con.execute, "s3_access_key_id", s3_access_key)
+            set_secret_setting(con.execute, "s3_secret_access_key", s3_secret_key)
             logger.debug(f"Configured S3 endpoint: {endpoint}")
 
     @staticmethod
