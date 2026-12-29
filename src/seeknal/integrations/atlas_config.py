@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -42,7 +43,7 @@ class AtlasConfig:
     oidc_client_id: str = ""
     #: Opt-in for runtime Atlas governance enforcement (``ATLAS_GOVERNANCE`` overrides).
     governance: bool = False
-    #: Iceberg catalogs the user runs themselves; with Atlas rules on, every other
+    #: Iceberg catalogs the user runs themselves; once an Atlas address is set, every other
     #: Iceberg catalog counts as Atlas (``SEEKNAL_OWN_ICEBERG_CATALOGS`` overrides).
     own_iceberg_catalogs: tuple[str, ...] = ()
 
@@ -123,8 +124,12 @@ _ADDRESS_VARIABLES = (
 )
 
 
+def _address_in_environment() -> bool:
+    return any(os.getenv(name, "").strip() for name in _ADDRESS_VARIABLES)
+
+
 def _address_given() -> bool:
-    if any(os.getenv(name, "").strip() for name in _ADDRESS_VARIABLES):
+    if _address_in_environment():
         return True
     saved = atlas_config()
     return bool(saved.api_url or saved.portal_url)
@@ -146,14 +151,32 @@ def atlas_address_configured() -> bool:
 def refusal_wording() -> tuple[str, str]:
     """Why a local run leaves an Atlas source out, and the way out, for messages."""
 
-    own = (
-        "If its catalog is your own, list it with "
-        "`seeknal auth config set --own-iceberg-catalog <address>`."
-    )
-    if _stored_login() and not _address_given():
-        return (
-            "while you are logged in to Atlas",
-            f"{own} If you no longer use Atlas, run `seeknal auth logout`.",
+    listed = atlas_config().own_iceberg_catalogs
+    command = "`seeknal auth config set --own-iceberg-catalog <address>"
+    if os.getenv("SEEKNAL_OWN_ICEBERG_CATALOGS", "").strip():
+        own = (
+            "If its catalog is your own, add it to SEEKNAL_OWN_ICEBERG_CATALOGS in your shell, "
+            "which is used instead of the saved list."
+        )
+    elif listed:
+        kept = "".join(f" --own-iceberg-catalog {shlex.quote(entry)}" for entry in listed)
+        own = (
+            f"If its catalog is your own, list it with {command}{kept}`, "
+            "which replaces the saved list."
+        )
+    else:
+        own = f"If its catalog is your own, list it with {command}`."
+    if not _address_given():
+        if _stored_login():
+            return (
+                "while you are logged in to Atlas",
+                f"{own} If you no longer use Atlas, run `seeknal auth logout`.",
+            )
+    elif not _address_in_environment():
+        logout = " and run `seeknal auth logout`" if _stored_login() else ""
+        own += (
+            f" The Atlas address is saved in {config_path()}. "
+            f"If you no longer use Atlas, delete that file{logout}."
         )
     return "once an Atlas address is set", own
 
@@ -201,18 +224,11 @@ def save_atlas_config(config: AtlasConfig) -> Path:
 
 
 def may_be_atlas_catalog(catalog: str) -> bool:
-    """Whether an Iceberg catalog may be Atlas's: Atlas is set up and the catalog is not
-    one the user listed as their own. Atlas is often reached by an IP or an internal
-    name, so its host name is not compared."""
+    """Whether an Iceberg catalog may be Atlas's: an Atlas address is set and the catalog
+    is not one the user listed as their own. Atlas is often reached by an IP or an
+    internal name, so its host name is not compared."""
 
-    config = atlas_config()
-    set_up = (
-        os.getenv("ATLAS_API_URL", "").strip()
-        or os.getenv("ATLAS_PORTAL_URL", "").strip()
-        or config.api_url
-        or config.portal_url
-    )
-    return bool(set_up) and not is_own_iceberg_catalog(catalog)
+    return atlas_address_configured() and not is_own_iceberg_catalog(catalog)
 
 
 def _host_of(value: str) -> str:

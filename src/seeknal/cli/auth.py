@@ -507,9 +507,9 @@ def config_set(
         None,
         "--own-iceberg-catalog",
         help="An Iceberg catalog you run yourself (URL or host[:port]); repeat for more. "
-        "With Atlas rules on, every other Iceberg catalog counts as Atlas. "
-        "Replaces the saved list; default: keep it. Without --host/--api-url only the "
-        "list changes.",
+        "Once an Atlas address is set, every other Iceberg catalog counts as Atlas. "
+        "Replaces the saved list; default: keep it. SEEKNAL_OWN_ICEBERG_CATALOGS in your "
+        "shell is used instead of the list. Without --host/--api-url only the list changes.",
     ),
     clear_own_iceberg_catalogs: bool = typer.Option(
         False,

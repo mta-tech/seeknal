@@ -32,9 +32,12 @@ USER_ONLY = frozenset(
         "SEEKNAL_CREDENTIALS_PATH",
         "ATLAS_API_TOKEN",
         "SEEKNAL_ATLAS_ASK_SESSION_TOKEN",
+        # Atlas sets these in its own governed runs
+        "ATLAS_ASK_MODE",
+        "ATLAS_RUNTIME_MODE",
         # turns "Atlas unreachable" into "allowed"
         "ATLAS_FAIL_OPEN",
-        # Iceberg catalogs that Atlas rules leave alone
+        # Iceberg catalogs that do not count as Atlas
         "SEEKNAL_OWN_ICEBERG_CATALOGS",
         # opt-in experimental remote-run client (must come from the user)
         "SEEKNAL_EXPERIMENTAL_REMOTE_RUN",

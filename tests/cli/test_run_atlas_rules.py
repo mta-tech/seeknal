@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import urllib.request
 from pathlib import Path
@@ -17,6 +18,7 @@ from seeknal.cli import main as main_module
 from seeknal.cli.main import app
 from seeknal.dag.manifest import NodeType
 from seeknal.integrations import atlas_governance
+from seeknal.integrations.atlas_config import refusal_wording
 from seeknal.integrations.atlas_governance import local_read_refused
 from seeknal.utils import project_env
 from seeknal.utils.project_env import load_project_env
@@ -430,3 +432,82 @@ def test_with_an_address_the_message_does_not_offer_logout(rules_off, capsys):
     message = " ".join((captured.out + captured.err).split())
     assert "once an Atlas address is set" in message
     assert "logout" not in message
+
+
+@pytest.mark.parametrize("name", ["ATLAS_ASK_MODE", "ATLAS_RUNTIME_MODE"])
+def test_a_project_env_file_does_not_turn_governed_mode_on(atlas, monkeypatch, tmp_path, name):
+    monkeypatch.setattr(project_env, "_ignored", set())
+    monkeypatch.setattr(project_env, "_from_project", set())
+    env_file = tmp_path / ".env"
+    env_file.write_text(f"{name}=governed\n")
+
+    load_project_env(env_file)
+
+    assert name not in os.environ
+    assert name in project_env.ignored_names()
+    assert local_read_refused(CATALOG) is True
+
+
+@pytest.mark.parametrize("name", ["ATLAS_ASK_MODE", "ATLAS_RUNTIME_MODE"])
+def test_governed_mode_from_the_process_environment_is_kept(atlas, monkeypatch, tmp_path, name):
+    monkeypatch.setenv(name, "governed")
+    env_file = tmp_path / ".env"
+    env_file.write_text(f"{name}=off\n")
+
+    load_project_env(env_file)
+
+    assert os.environ[name] == "governed"
+    assert local_read_refused(CATALOG) is False
+
+
+# -- the message names a way out that works -----------------------------------------
+
+
+def test_the_message_repeats_the_catalogs_already_listed(rules_off, tmp_path):
+    (tmp_path / "atlas.json").write_text(
+        json.dumps({"own_iceberg_catalogs": ["http://lake.mine.test:8181", "lake2.mine.test"]})
+    )
+
+    _, way_out = refusal_wording()
+
+    assert (
+        "`seeknal auth config set --own-iceberg-catalog <address> "
+        "--own-iceberg-catalog http://lake.mine.test:8181 "
+        "--own-iceberg-catalog lake2.mine.test`" in way_out
+    )
+    assert "replaces the saved list" in way_out
+
+
+def test_the_message_names_the_variable_when_it_decides(rules_off, monkeypatch, tmp_path):
+    (tmp_path / "atlas.json").write_text(json.dumps({"own_iceberg_catalogs": ["lake2.mine.test"]}))
+    monkeypatch.setenv("SEEKNAL_OWN_ICEBERG_CATALOGS", "lake.mine.test")
+
+    _, way_out = refusal_wording()
+
+    assert "add it to SEEKNAL_OWN_ICEBERG_CATALOGS" in way_out
+    assert "auth config set" not in way_out
+
+
+@pytest.mark.parametrize("logged_in", [False, True])
+def test_the_message_names_the_file_that_holds_a_saved_address(
+    rules_off, monkeypatch, tmp_path, logged_in
+):
+    monkeypatch.delenv("ATLAS_API_URL")
+    saved = tmp_path / "atlas.json"
+    saved.write_text(json.dumps({"portal_url": ATLAS}))
+    if logged_in:
+        (tmp_path / "no-login.json").write_text("{}")
+
+    reason, way_out = refusal_wording()
+
+    assert reason == "once an Atlas address is set"
+    assert str(saved) in way_out
+    assert "no longer use Atlas" in way_out
+    assert ("seeknal auth logout" in way_out) is logged_in
+
+
+def test_the_message_does_not_name_the_file_when_a_variable_sets_the_address(rules_off, tmp_path):
+    saved = tmp_path / "atlas.json"
+    saved.write_text(json.dumps({"portal_url": ATLAS}))
+
+    assert str(saved) not in refusal_wording()[1]

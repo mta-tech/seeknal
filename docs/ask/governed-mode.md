@@ -10,6 +10,8 @@ Governed mode is activated by setting:
 ATLAS_ASK_MODE=governed
 ```
 
+Atlas sets this in the process environment. A project's `.env` cannot set it.
+
 When `ATLAS_ASK_MODE` is not set, Seeknal Ask runs in standard mode, retaining full backward compatibility.
 
 ### Required Configuration
@@ -128,7 +130,7 @@ from Atlas tables to a model outside this machine:
 - With any other model the tier is `E0`. The Atlas catalog is not attached to the
   session and `query_atlas_table` runs no query. `describe_atlas_table` still shows
   columns and types.
-- Once an Atlas address is set, a project's Iceberg catalog counts as Atlas and is not
+- Once an Atlas address is set or a login is stored, a project's Iceberg catalog counts as Atlas and is not
   attached either, unless you list it as your own with
   `seeknal auth config set --own-iceberg-catalog <address>` or
   `SEEKNAL_OWN_ICEBERG_CATALOGS`.

@@ -154,6 +154,14 @@ class TestGetSandboxEnv:
             assert "GITHUB_TOKEN" not in env
             assert "PATH" in env
 
+    def test_keeps_the_place_of_the_login_but_not_for_the_agent_code(self, tmp_path):
+        """The session opened for the code counts a login at a custom path; the code does not see it."""
+        login = tmp_path / "login.json"
+        with patch.dict("os.environ", {"SEEKNAL_CREDENTIALS_PATH": str(login)}):
+            assert _get_sandbox_env()["SEEKNAL_CREDENTIALS_PATH"] == str(login)
+            code = "import os; os.environ.get('SEEKNAL_CREDENTIALS_PATH', 'not set')"
+            assert "not set" in execute_in_sandbox(code, tmp_path)
+
     def test_strips_secrets(self):
         with patch.dict("os.environ", {"DB_SECRET": "xyz", "TERM": "xterm"}):
             env = _get_sandbox_env()
