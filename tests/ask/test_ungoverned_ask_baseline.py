@@ -329,14 +329,27 @@ def test_gateway_work_item_without_atlas_block_gets_no_atlas_tools(
 
 def test_pre_run_enforcement_receives_no_gate(atlas_connected: None) -> None:
     import seeknal.cli.main as cli_main
+    from seeknal.dag.manifest import NodeType
 
     gate = cli_main.create_governance_gate_from_env()
     assert gate is None
 
+    def _source(config: dict) -> MagicMock:
+        return MagicMock(node_type=NodeType.SOURCE, config=config)
+
+    nodes = {
+        "source.orders": _source({"source": "csv", "table": "orders.csv"}),
+        "source.events": _source({"source": "iceberg", "table": "a.b.c"}),
+    }
     dag_builder = MagicMock()
-    cli_main._enforce_pre_run({"source.orders"}, dag_builder, gate)
-    # A None gate short-circuits before the DAG is even inspected.
-    dag_builder.nodes.get.assert_not_called()
+    dag_builder.nodes.get.side_effect = nodes.get
+    dag_builder.get_downstream_nodes.return_value = []
+    dag_builder.get_downstream.return_value = []
+
+    # No gate, so no access check. With an Atlas address set, only the Atlas
+    # Iceberg source is left out.
+    assert cli_main._enforce_pre_run({"source.orders"}, dag_builder, gate) == set()
+    assert cli_main._enforce_pre_run({"source.events"}, dag_builder, gate) == {"source.events"}
 
 
 def test_source_sync_preview_is_ungoverned(atlas_connected: None) -> None:

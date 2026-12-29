@@ -114,6 +114,64 @@ def own_iceberg_catalogs() -> tuple[str, ...]:
     return atlas_config().own_iceberg_catalogs
 
 
+#: Variables that tell Seeknal where Atlas is. A project's ``.env`` cannot set any of them.
+_ADDRESS_VARIABLES = (
+    "ATLAS_API_URL",
+    "ATLAS_PORTAL_URL",
+    "SEEKNAL_API_URL",
+    "ATLAS_CATALOG_URL",
+)
+
+
+def _address_given() -> bool:
+    if any(os.getenv(name, "").strip() for name in _ADDRESS_VARIABLES):
+        return True
+    saved = atlas_config()
+    return bool(saved.api_url or saved.portal_url)
+
+
+def _stored_login() -> bool:
+    from seeknal.integrations.atlas_governance import credentials_path
+
+    return credentials_path().is_file()
+
+
+def atlas_address_configured() -> bool:
+    """Whether the user set an Atlas address, in their shell or their saved config,
+    or has a stored Atlas login."""
+
+    return _address_given() or _stored_login()
+
+
+def refusal_wording() -> tuple[str, str]:
+    """Why a local run leaves an Atlas source out, and the way out, for messages."""
+
+    own = (
+        "If its catalog is your own, list it with "
+        "`seeknal auth config set --own-iceberg-catalog <address>`."
+    )
+    if _stored_login() and not _address_given():
+        return (
+            "while you are logged in to Atlas",
+            f"{own} If you no longer use Atlas, run `seeknal auth logout`.",
+        )
+    return "once an Atlas address is set", own
+
+
+def is_own_iceberg_catalog(catalog: str) -> bool:
+    """Whether the user listed ``catalog`` as an Iceberg catalog they run themselves.
+
+    An entry matches the catalog's host name, and its port when the entry gives one.
+    """
+
+    host, port = catalog_address(catalog, scheme_port=True)
+    for entry in own_iceberg_catalogs():
+        own_host, own_port = catalog_address(entry, scheme_port=False)
+        if host and own_host == host and (own_port is None or own_port == port):
+            return True
+    return False
+
+
 def save_atlas_config(config: AtlasConfig) -> Path:
     """Persist ``config`` atomically (mode 0600 from creation). Returns the path."""
 

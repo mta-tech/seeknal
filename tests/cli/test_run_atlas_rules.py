@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import os
+import urllib.request
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import duckdb
 import httpx
@@ -13,6 +17,12 @@ from seeknal.cli import main as main_module
 from seeknal.cli.main import app
 from seeknal.dag.manifest import NodeType
 from seeknal.integrations import atlas_governance
+from seeknal.integrations.atlas_governance import local_read_refused
+from seeknal.utils import project_env
+from seeknal.utils.project_env import load_project_env
+from seeknal.workflow.dry_run import _load_iceberg_source
+from seeknal.workflow.executors.base import ExecutorExecutionError
+from seeknal.workflow.executors.source_executor import SourceExecutor
 
 ATLAS = "https://atlas.example.test"
 
@@ -34,8 +44,11 @@ def atlas(tmp_path, monkeypatch):
     monkeypatch.setenv("SEEKNAL_ATLAS_CONFIG_PATH", str(tmp_path / "atlas.json"))
     monkeypatch.setenv("ATLAS_API_URL", ATLAS)
     monkeypatch.setenv("ATLAS_GOVERNANCE", "enforce")
+    monkeypatch.setenv("SEEKNAL_CREDENTIALS_PATH", str(tmp_path / "no-login.json"))
     for name in ("ATLAS_API_TOKEN", "ATLAS_RUNTIME_MODE", "ATLAS_ASK_MODE", "ATLAS_FAIL_OPEN",
-                 "LAKEKEEPER_URI", "LAKEKEEPER_URL", "SEEKNAL_OWN_ICEBERG_CATALOGS"):
+                 "LAKEKEEPER_URI", "LAKEKEEPER_URL", "SEEKNAL_OWN_ICEBERG_CATALOGS",
+                 "ATLAS_PORTAL_URL", "SEEKNAL_API_URL",
+                 "ATLAS_CATALOG_URL"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(atlas_governance, "_user_token_from_credentials", lambda: None)
     monkeypatch.setattr(atlas_governance, "user_token_from_credentials", lambda: None)
@@ -225,3 +238,195 @@ def test_a_governed_run_leaves_the_decision_to_the_catalog(atlas, monkeypatch):
     dag.nodes = nodes
 
     assert main_module._enforce_pre_run({"source.events"}, dag, object()) == set()
+
+
+# -- readers of a source that do not go through `seeknal run` ----------------
+
+CATALOG = "http://lake.other.test:8181"
+
+
+def _no_read(*_args, **_kwargs):
+    raise AssertionError("no credential or connection may be used")
+
+
+@pytest.fixture
+def credentials(monkeypatch):
+    monkeypatch.setenv("KEYCLOAK_TOKEN_URL", "https://sso.example.test/token")
+    monkeypatch.setenv("KEYCLOAK_CLIENT_ID", "svc")
+    monkeypatch.setenv("KEYCLOAK_CLIENT_SECRET", "not-a-real-secret")
+    monkeypatch.setattr(urllib.request, "urlopen", _no_read)
+
+
+def _load(con) -> None:
+    executor = SourceExecutor.__new__(SourceExecutor)
+    executor.node = SimpleNamespace(id="source.events")
+    executor._load_iceberg(con, "atlas.sales.events", {"catalog_uri": CATALOG})
+
+
+def test_the_source_executor_does_not_read_an_atlas_table(atlas, credentials):
+    con = MagicMock()
+
+    with pytest.raises(ExecutorExecutionError, match="may be an Atlas table"):
+        _load(con)
+
+    con.execute.assert_not_called()
+
+
+def test_the_preview_does_not_read_an_atlas_table(atlas, credentials, monkeypatch):
+    monkeypatch.setattr(duckdb, "connect", _no_read)
+
+    assert _load_iceberg_source("atlas.sales.events", {"catalog_uri": CATALOG}) is None
+
+
+@pytest.mark.parametrize(
+    "env, refused",
+    [
+        ({}, True),
+        ({"SEEKNAL_OWN_ICEBERG_CATALOGS": CATALOG}, False),
+        ({"ATLAS_GOVERNANCE": "off"}, True),  # an address is enough
+        ({"ATLAS_GOVERNANCE": "off", "SEEKNAL_OWN_ICEBERG_CATALOGS": CATALOG}, False),
+        ({"ATLAS_GOVERNANCE": "off", "ATLAS_API_URL": ""}, False),
+        ({"ATLAS_RUNTIME_MODE": "governed"}, False),
+        ({"ATLAS_API_URL": ""}, False),  # no address: unchanged
+    ],
+)
+def test_the_rule_of_seeknal_run_decides(atlas, monkeypatch, env, refused):
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+
+    assert local_read_refused(CATALOG) is refused
+
+
+def test_rules_on_with_only_a_project_address_refuse(atlas, monkeypatch):
+    monkeypatch.delenv("ATLAS_API_URL")
+    monkeypatch.setattr(
+        "seeknal.utils.project_env.ignored_names", lambda: ("ATLAS_API_URL",)
+    )
+
+    assert local_read_refused(CATALOG) is True
+
+
+# -- rules off: an Atlas address alone closes the service-account path ---------
+
+
+@pytest.fixture
+def rules_off(atlas, monkeypatch):
+    monkeypatch.delenv("ATLAS_GOVERNANCE")
+    return atlas
+
+
+def _sources():
+    node = SimpleNamespace(
+        node_type=NodeType.SOURCE,
+        config={"source": "iceberg", "table": "atlas.sales.events",
+                "params": {"catalog_uri": CATALOG}},
+    )
+    return SimpleNamespace(
+        nodes={"source.events": node},
+        get_upstream_nodes=lambda _: [],
+        get_downstream_nodes=lambda _: [],
+    )
+
+
+@pytest.mark.parametrize(
+    "env, saved, left_out",
+    [
+        ({}, "", {"source.events"}),
+        ({"ATLAS_API_URL": ""}, ATLAS, {"source.events"}),  # address from the saved config
+        ({"SEEKNAL_OWN_ICEBERG_CATALOGS": CATALOG}, "", set()),
+        ({"ATLAS_API_URL": ""}, "", set()),
+    ],
+)
+def test_a_run_with_the_rules_off(rules_off, monkeypatch, tmp_path, env, saved, left_out):
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    if saved:
+        (tmp_path / "atlas.json").write_text(f'{{"api_url": "{saved}"}}')
+
+    gate = main_module._governance_gate()
+
+    assert gate is None
+    assert main_module._enforce_pre_run({"source.events"}, _sources(), gate) == left_out
+
+
+def test_the_readers_with_the_rules_off(rules_off, credentials, monkeypatch):
+    monkeypatch.setattr(duckdb, "connect", _no_read)
+    con = MagicMock()
+
+    with pytest.raises(ExecutorExecutionError, match="may be an Atlas table"):
+        _load(con)
+    assert _load_iceberg_source("atlas.sales.events", {"catalog_uri": CATALOG}) is None
+    con.execute.assert_not_called()
+
+
+def test_without_an_address_the_readers_are_unchanged(rules_off, monkeypatch):
+    monkeypatch.delenv("ATLAS_API_URL")
+
+    assert local_read_refused(CATALOG) is False
+
+
+@pytest.mark.parametrize(
+    "variable, saved",
+    [
+        ("ATLAS_PORTAL_URL", None),
+        ("SEEKNAL_API_URL", None),
+        ("ATLAS_CATALOG_URL", None),
+        (None, "portal_url"),
+        (None, "api_url"),
+    ],
+)
+def test_any_way_of_setting_an_address_closes_the_path(
+    rules_off, monkeypatch, tmp_path, variable, saved
+):
+    monkeypatch.delenv("ATLAS_API_URL")
+    if variable:
+        monkeypatch.setenv(variable, ATLAS)
+    if saved:
+        (tmp_path / "atlas.json").write_text(f'{{"{saved}": "{ATLAS}"}}')
+
+    assert local_read_refused(CATALOG) is True
+    gate = main_module._governance_gate()
+    assert main_module._enforce_pre_run({"source.events"}, _sources(), gate) == {"source.events"}
+
+
+@pytest.mark.parametrize(
+    "name", ["ATLAS_PORTAL_URL", "ATLAS_API_URL", "SEEKNAL_API_URL", "ATLAS_CATALOG_URL"]
+)
+def test_a_project_env_file_does_not_set_an_address(rules_off, monkeypatch, tmp_path, name):
+    monkeypatch.delenv("ATLAS_API_URL")
+    monkeypatch.setattr(project_env, "_ignored", set())
+    monkeypatch.setattr(project_env, "_from_project", set())
+    env_file = tmp_path / ".env"
+    env_file.write_text(f"{name}={ATLAS}\n")
+
+    load_project_env(env_file)
+
+    assert name not in os.environ
+    assert local_read_refused(CATALOG) is False
+    assert main_module._enforce_pre_run({"source.events"}, _sources(), None) == set()
+
+
+def test_a_stored_login_alone_closes_the_path(rules_off, monkeypatch, tmp_path, capsys):
+    monkeypatch.delenv("ATLAS_API_URL")
+    assert local_read_refused(CATALOG) is False
+
+    login = tmp_path / "login.json"
+    login.write_text("{}")
+    monkeypatch.setenv("SEEKNAL_CREDENTIALS_PATH", str(login))
+
+    assert local_read_refused(CATALOG) is True
+    main_module._enforce_pre_run({"source.events"}, _sources(), None)
+    captured = capsys.readouterr()
+    message = " ".join((captured.out + captured.err).split())
+    assert "while you are logged in to Atlas" in message
+    assert "--own-iceberg-catalog" in message
+    assert "seeknal auth logout" in message
+    assert "address is set" not in message
+
+
+def test_with_an_address_the_message_does_not_offer_logout(rules_off, capsys):
+    main_module._enforce_pre_run({"source.events"}, _sources(), None)
+    captured = capsys.readouterr()
+    message = " ".join((captured.out + captured.err).split())
+    assert "once an Atlas address is set" in message
+    assert "logout" not in message
