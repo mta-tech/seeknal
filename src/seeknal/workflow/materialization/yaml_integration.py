@@ -458,7 +458,7 @@ class IcebergMaterializationHelper:
 
         loader = ProfileLoader(profile_path=profile_path)
         if mode is None:
-            mode = loader.load_profile().default_mode
+            mode = loader.load_profile(check_catalog=False).default_mode
         mode = MaterializationMode(mode)
         conditional = {
             key: value for key, value in {
@@ -695,7 +695,7 @@ class IcebergMaterializationHelper:
                 from seeknal.workflow.materialization.profile_loader import ProfileLoader
 
                 loader = ProfileLoader(profile_path=profile_path) if profile_path else ProfileLoader()
-                default_mode = loader.load_profile().default_mode
+                default_mode = loader.load_profile(check_catalog=False).default_mode
             if (
                 isinstance(mat_section, dict) and mat_section.get("enabled")
                 and mat_section.get("compare_columns")
@@ -704,7 +704,7 @@ class IcebergMaterializationHelper:
                 from seeknal.workflow.materialization.profile_loader import ProfileLoader
 
                 loader = ProfileLoader(profile_path=profile_path) if profile_path else ProfileLoader()
-                default_predicate = loader.load_profile().when_matched_update_if
+                default_predicate = loader.load_profile(check_catalog=False).when_matched_update_if
             mat_config = cls.extract_materialization_config(
                 node.config, default_mode=default_mode,
                 default_when_matched_update_if=default_predicate,

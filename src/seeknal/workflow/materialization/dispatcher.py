@@ -148,7 +148,7 @@ def _profile_error(loader: Any, target: Dict[str, Any], cause: Exception) -> Con
 def load_iceberg_profile(loader: Any, target: Dict[str, Any]) -> Any:
     """Load the materialization profile; an error names the settings to add."""
     try:
-        return loader.load_profile()
+        return loader.load_profile(check_catalog=False)
     except Exception as exc:
         raise _profile_error(loader, target, exc) from exc
 
@@ -168,7 +168,8 @@ def resolve_iceberg_catalog(
 
     Raises:
         ConfigurationError: naming each missing address, warehouse or sign-in setting,
-            unless *required* is False.
+            unless *required* is False. With ``enabled: true`` in the profile, also when
+            a resolved setting is invalid.
     """
     try:
         catalog = profile_config.catalog.interpolate_env_vars()
@@ -193,6 +194,8 @@ def resolve_iceberg_catalog(
     missing = _missing_iceberg_settings(*usable, catalog.bearer_token)
     if missing and required:
         raise _settings_error(missing)
+    if required and profile_config.enabled:
+        replace(catalog, uri=uri, warehouse=warehouse).validate()
     return catalog, uri, warehouse
 
 

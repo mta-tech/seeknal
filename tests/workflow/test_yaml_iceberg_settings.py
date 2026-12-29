@@ -163,3 +163,18 @@ def test_catalog_attached_to_another_warehouse_is_refused(services):
     with pytest.raises(yaml_io.IcebergMaterializationError, match="other-warehouse"):
         Helper.materialize_view("orders", "lake.sales.orders", mode="append", source_con=source)
     assert not any("INSERT" in sql or "CREATE TABLE" in sql for sql in _statements(source))
+
+
+@pytest.mark.parametrize("mode", [None, "append"])
+def test_an_enabled_profile_may_refer_to_variables(monkeypatch, services, tmp_path, mode):
+    profile = tmp_path / "profiles.yml"
+    profile.write_text(
+        "materialization:\n  enabled: true\n  catalog:\n    uri: $SALES_URI\n    warehouse: 12\n"
+    )
+    monkeypatch.setenv("SALES_URI", "https://profile.example.test")
+    source = MagicMock()
+    Helper.materialize_view(
+        "orders", "atlas.sales.orders", mode=mode, source_con=source, profile_path=profile
+    )
+    statements = [call.args[0] for call in source.execute.call_args_list]
+    assert any("https://profile.example.test/catalog" in sql and "'12'" in sql for sql in statements)

@@ -522,9 +522,13 @@ class MaterializationConfig:
             **conditional,
         )
 
-    def validate(self, *, require_fields: bool = True) -> None:
+    def validate(self, *, require_fields: bool = True, check_catalog: bool = True) -> None:
         """
         Validate the complete materialization configuration.
+
+        Args:
+            require_fields: Whether the fields that the mode needs must be set
+            check_catalog: False when the catalog settings are not resolved yet
 
         Raises:
             ConfigurationError: If configuration is invalid
@@ -545,7 +549,8 @@ class MaterializationConfig:
             return
 
         # Validate catalog config
-        self.catalog.validate()
+        if check_catalog:
+            self.catalog.validate()
 
         # Validate schema evolution config
         if self.schema_evolution.allow_column_drop:

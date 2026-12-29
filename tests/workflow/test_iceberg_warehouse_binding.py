@@ -195,7 +195,7 @@ def test_attach_still_raises_other_errors():
 
 def test_dispatcher_binds_each_target_to_its_own_warehouse_on_one_connection():
     loader = MagicMock()
-    profile = MagicMock()
+    profile = MagicMock(enabled=False)
     profile.default_mode.value = "append"
     profile.when_matched_update_if = None
     profile.compare_columns = []

@@ -19,6 +19,7 @@ SIGN_IN = {
     "KEYCLOAK_CLIENT_SECRET": "synthetic-test-value",
 }
 CATALOG = "https://catalog.example.test"
+ENABLED = "materialization:\n  enabled: true\n"
 
 
 @pytest.fixture(autouse=True)
@@ -198,6 +199,52 @@ def test_set_references_are_resolved_wherever_they_are(
     assert (kwargs["uri"], kwargs["warehouse_path"]) == (CATALOG, "sales")
 
 
+@pytest.mark.parametrize("mode", [{}, {"mode": "upsert", "unique_keys": ["id"]}])
+@pytest.mark.parametrize(("environment", "section", "uri", "warehouse"), [
+    ({"SALES_URI": CATALOG, "SALES_WH": "12"}, "materialization", "$SALES_URI", "${SALES_WH}"),
+    ({"LAKEKEEPER_URI": CATALOG}, "materialization", "${LAKEKEEPER_URI}", 12),
+    ({}, "source_defaults", CATALOG, 12),
+    ({"LAKEKEEPER_URI": CATALOG, "LAKEKEEPER_WAREHOUSE": "12"}, "", "", ""),
+])
+def test_an_enabled_profile_is_checked_after_its_settings_are_resolved(
+    tmp_path, catalog, monkeypatch, environment, section, uri, warehouse, mode
+):
+    for name, value in environment.items():
+        monkeypatch.setenv(name, value)
+    profile = _profile(section, uri, warehouse) if section else ""
+    if section == "materialization":
+        profile = profile.replace("materialization:\n", ENABLED)
+    else:
+        profile += ENABLED
+    result = _dispatch(tmp_path, profile, **mode)
+    assert result.all_succeeded, result.results
+    if mode.get("mode") == "upsert":
+        config = catalog.write.call_args.kwargs["catalog_config"]
+        assert (config.uri, config.warehouse) == (CATALOG, "12")
+    else:
+        kwargs = catalog.attach.call_args.kwargs
+        assert (kwargs["uri"], kwargs["warehouse_path"]) == (CATALOG, "12")
+
+
+@pytest.mark.parametrize(("uri", "warehouse", "message"), [
+    ("$SALES_URI", "sales", "must start with http"),
+    (CATALOG, "../sales", "cannot contain '..'"),
+])
+def test_an_enabled_profile_with_an_invalid_setting_is_refused(
+    tmp_path, catalog, monkeypatch, uri, warehouse, message
+):
+    monkeypatch.setenv("SALES_URI", "catalog.example.test")
+    profile = _profile("materialization", uri, warehouse)
+    result = _dispatch(tmp_path, profile.replace("materialization:\n", ENABLED))
+    _assert_refused(result, catalog, message)
+
+
+def test_an_enabled_profile_without_settings_names_them(tmp_path, catalog):
+    _assert_refused(
+        _dispatch(tmp_path, ENABLED), catalog, "LAKEKEEPER_URI", "LAKEKEEPER_WAREHOUSE"
+    )
+
+
 def test_one_unset_reference_on_the_target_is_named(tmp_path, catalog):
     result = _dispatch(tmp_path, catalog_uri=CATALOG, warehouse="${SALES_WAREHOUSE}")
     _assert_refused(result, catalog, "SALES_WAREHOUSE")
@@ -307,3 +354,33 @@ def test_run_fails_the_step_and_names_the_settings(
     assert state["nodes"]["transform.orders"]["status"] == "failed"
     catalog.attach.assert_not_called()
 
+
+
+def test_run_uses_the_defaults_of_an_enabled_profile(tmp_path, catalog, monkeypatch):
+    transforms = tmp_path / "seeknal" / "transforms"
+    transforms.mkdir(parents=True)
+    (transforms / "orders.yml").write_text(
+        "kind: transform\nname: orders\ntransform: SELECT 1 AS id\n"
+        "materialization: {enabled: true, table: lake.sales.orders}\n"
+    )
+    (tmp_path / "profiles.yml").write_text(ENABLED + _profile("source_defaults", "$SALES_URI", 12))
+    monkeypatch.setenv("SALES_URI", CATALOG)
+    monkeypatch.chdir(tmp_path)
+    result = CliRunner().invoke(app, ["run", "--profile", "profiles.yml"])
+    assert result.exit_code == 0, result.output
+    kwargs = catalog.attach.call_args.kwargs
+    assert (kwargs["uri"], kwargs["warehouse_path"]) == (CATALOG, "12")
+
+
+def test_the_iceberg_commands_read_an_enabled_profile_with_references(tmp_path, monkeypatch):
+    profile = tmp_path / "profiles.yml"
+    profile.write_text(
+        _profile("materialization", "$SALES_URI", 12).replace("materialization:\n", ENABLED)
+    )
+    monkeypatch.setenv("SALES_URI", CATALOG)
+    shown = CliRunner().invoke(app, ["iceberg", "profile-show", "--profile", str(profile)])
+    assert shown.exit_code == 0, shown.output
+    assert "$SALES_URI" in shown.output
+    with patch.object(ProfileLoader, "_validate_catalog_connection") as connection:
+        assert ProfileLoader(profile_path=profile).validate_materialization() is True
+    connection.assert_called_once()
