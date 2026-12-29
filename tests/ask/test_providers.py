@@ -238,10 +238,62 @@ def test_openai_with_a_custom_base_url_uses_chat_completions(monkeypatch, source
     assert model.base_url.rstrip("/") == url
 
 
+OPENAI_ADDRESSES = [
+    "https://api.openai.com/v1", "https://eu.api.openai.com/v1", " https://API.openai.com:443/v1/ "
+]
+
+
+@pytest.mark.parametrize("url", OPENAI_ADDRESSES)
+@pytest.mark.parametrize("source", ["argument", "SEEKNAL_ASK_OPENAI_BASE_URL", "OPENAI_BASE_URL"])
+def test_openai_at_its_own_address_keeps_the_responses_api(monkeypatch, source, url):
+    """OpenAI offers some models only through Responses. Nothing is sent."""
+    from pydantic_ai.models import infer_model
+
+    from seeknal.ask.agents.agent import _project_summarization_model
+
+    monkeypatch.setenv("OPENAI_API_KEY", "sk")
+    if source != "argument":
+        monkeypatch.setenv(source, url)
+    model_string = get_model_string(
+        provider="openai", model="some-model", base_url=url if source == "argument" else None
+    )
+    assert model_string == "openai:some-model"
+    assert type(infer_model(model_string)).__name__ == "OpenAIResponsesModel"
+    assert _project_summarization_model("openai:small", model_string) == "openai:small"
+
+
+@pytest.mark.parametrize(
+    "url", ["https://api.openai.com.example.test/v1", "https://notapi.openai.com/v1",
+            "https://proxy.example.test/api.openai.com/v1"]
+)
+def test_an_address_that_only_looks_like_openai_uses_chat_completions(monkeypatch, url):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk")
+    assert get_model_string(provider="openai", base_url=url) == "openai-chat:gpt-4o"
+
+
+@pytest.mark.parametrize(("used", "other", "expected"), [
+    ("https://api.openai.com/v1", "http://127.0.0.1:9/v1", "openai:gpt-4o"),
+    ("http://127.0.0.1:9/v1", "https://api.openai.com/v1", "openai-chat:gpt-4o"),
+])
+def test_the_api_follows_the_address_that_is_used(monkeypatch, used, other, expected):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk")
+    monkeypatch.setenv("OPENAI_BASE_URL", used)
+    monkeypatch.setenv("SEEKNAL_ASK_OPENAI_BASE_URL", other)
+    assert get_model_string(provider="openai") == expected
+    assert os.environ.get("OPENAI_BASE_URL") == used
+
+
 def test_a_blank_openai_base_url_counts_as_unset(monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "sk")
     monkeypatch.setenv("OPENAI_BASE_URL", " ")
     assert get_model_string(provider="openai") == "openai:gpt-4o"
+
+
+def test_a_blank_seeknal_openai_base_url_is_not_passed_on(monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk")
+    monkeypatch.setenv("SEEKNAL_ASK_OPENAI_BASE_URL", " ")
+    assert get_model_string(provider="openai") == "openai:gpt-4o"
+    assert os.environ.get("OPENAI_BASE_URL") is None
 
 
 @pytest.mark.parametrize("name", ["SEEKNAL_ASK_OPENAI_BASE_URL", "OPENAI_BASE_URL"])

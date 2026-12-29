@@ -11,6 +11,7 @@ create_deep_agent(). Configuration via environment variables.
 
 import os
 from typing import Optional
+from urllib.parse import urlsplit
 
 SUPPORTED_PROVIDERS = ("google", "ollama", "openai", "anthropic")
 
@@ -150,14 +151,18 @@ def openai_prefix(base_url: Optional[str] = None) -> str:
     """The pydantic-ai prefix for an OpenAI model.
 
     ``openai:`` uses the Responses API. A server at a custom base URL may offer only
-    Chat Completions, so that one gets ``openai-chat:``.
+    Chat Completions, so that one gets ``openai-chat:``. OpenAI's own addresses, also
+    the regional ones, are not custom.
     """
     urls = (
+        os.environ.get("OPENAI_BASE_URL"),  # the client uses this one when it is set
         base_url,
         os.environ.get("SEEKNAL_ASK_OPENAI_BASE_URL"),
-        os.environ.get("OPENAI_BASE_URL"),
     )
-    return "openai-chat" if any(url and url.strip() for url in urls) else "openai"
+    url = next((url.strip() for url in urls if url and url.strip()), None)
+    if url is None or f".{urlsplit(url).hostname}".endswith(".api.openai.com"):
+        return "openai"
+    return "openai-chat"
 
 
 def _openai_model_string(
@@ -165,7 +170,7 @@ def _openai_model_string(
     api_key: Optional[str],
     base_url: Optional[str],
 ) -> str:
-    """Build an ``openai:<model>`` string for native OpenAI, or
+    """Build an ``openai:<model>`` string for OpenAI itself, or
     ``openai-chat:<model>`` for any OpenAI-compatible endpoint (Azure OpenAI,
     Together AI, Groq, vLLM, LM Studio, self-hosted proxies, …).
     """
@@ -180,7 +185,7 @@ def _openai_model_string(
     # validate early so the error is actionable at config resolution time.
     os.environ.setdefault("OPENAI_API_KEY", api_key)
     # Bridge seeknal's custom-endpoint env var to the one pydantic-ai reads.
-    if base_url:
+    if base_url and base_url.strip():
         os.environ.setdefault("OPENAI_BASE_URL", base_url)
     return f"{openai_prefix(base_url)}:{model}"
 
