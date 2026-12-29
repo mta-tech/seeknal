@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 import seeknal.integrations.atlas_catalog as catalog_mod
 import seeknal.integrations.atlas_governance as gov_mod
 from seeknal.integrations.atlas_config import (
@@ -44,9 +46,25 @@ def test_derive_explicit_overrides_win():
 
 
 def test_derive_from_api_url_host():
-    cfg = derive_config(api_url="https://atlas.example:8000")
+    cfg = derive_config(api_url="http://atlas.example:8000")
     assert cfg.portal_url == "http://atlas.example:4200"
     assert cfg.keycloak_issuer == "http://atlas.example:8080/realms/atlas"
+
+
+@pytest.mark.parametrize(
+    "given, api_url",
+    [
+        ({"host": "https://atlas.example"}, "https://atlas.example"),
+        ({"host": "https://atlas.example:8443"}, "https://atlas.example:8443"),
+        ({"api_url": "https://atlas.example/seeknal"}, "https://atlas.example/seeknal"),
+        ({"host": "atlas.example", "api_url": "https://atlas.example"}, "https://atlas.example"),
+    ],
+)
+def test_derive_keeps_https(given, api_url):
+    cfg = derive_config(**given)
+    assert cfg.api_url == api_url
+    assert cfg.portal_url == "https://atlas.example:4200"
+    assert cfg.keycloak_issuer == "https://atlas.example:8080/realms/atlas"
 
 
 def test_derive_honors_explicit_host_port():

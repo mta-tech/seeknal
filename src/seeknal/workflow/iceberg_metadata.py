@@ -24,7 +24,7 @@ def get_current_snapshot_id(
 
     Returns:
         Tuple of (snapshot_id, snapshot_timestamp) as strings,
-        or (None, None) if unreachable or error.
+        or (None, None) if unreachable, refused by the Atlas source rule or error.
     """
     try:
         parts = table_ref.split(".")
@@ -38,6 +38,13 @@ def get_current_snapshot_id(
         warehouse = params.get("warehouse", os.getenv("LAKEKEEPER_WAREHOUSE", "seeknal-warehouse"))
 
         if not catalog_uri:
+            return (None, None)
+
+        # No request, also not for a token: the callers then select the source, and the
+        # run refuses it.
+        from seeknal.integrations.atlas_governance import local_read_refused
+
+        if local_read_refused(str(catalog_uri)):
             return (None, None)
 
         token_url = os.getenv("KEYCLOAK_TOKEN_URL", "")

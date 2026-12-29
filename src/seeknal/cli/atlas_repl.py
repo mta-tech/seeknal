@@ -17,6 +17,7 @@ from urllib.parse import urlparse
 from tabulate import tabulate
 
 from seeknal.integrations.atlas_query import (
+    ADDRESS_WITH_LOGIN,
     DEFAULT_MAX_ROWS,
     MAX_ROWS_CEILING,
     AtlasQueryClient,
@@ -57,6 +58,8 @@ def atlas_unavailable_reason() -> str:
         return "Atlas mode is for a person at a terminal, not for a governed Atlas job."
     if not atlas_query_url():
         return SETUP_HELP
+    if "@" in atlas_query_url():
+        return ADDRESS_WITH_LOGIN
     return ""
 
 

@@ -14,6 +14,7 @@ env vars are needed:
 
 ```bash
 seeknal auth config set --host atlas-dev-server   # api :8000 · portal :4200 · keycloak :8080/realms/atlas
+# with https: --host https://<atlas-host> gives https portal and keycloak addresses on the same ports
 seeknal auth login                                # sign in (Keycloak PKCE)
 seeknal dataset list                              # ready — no env vars
 ```
@@ -103,11 +104,19 @@ export SEEKNAL_OWN_ICEBERG_CATALOGS=http://lake.mycompany.example:8181
 ```
 
 An entry matches the catalog's host name, and its port when the entry gives one.
-Without `--host`/`--api-url`, `config set` changes only this list.
+Without `--host`/`--api-url`, `config set` changes only this list, and it replaces the
+saved one: repeat `--own-iceberg-catalog` for every catalog of your own. When
+`SEEKNAL_OWN_ICEBERG_CATALOGS` is set, it is used instead of the saved list.
 `--clear-own-iceberg-catalogs` removes the list, and `seeknal auth config show` shows it.
 Do not list the Atlas catalog: listing a catalog exempts every warehouse on it.
+If you no longer use Atlas, delete the saved config file that `seeknal auth config show`
+names and run `seeknal auth logout`.
 `seeknal env apply` works the same way. `seeknal dry-run` shows no preview of such a
-source, and other runs of a source (heartbeat, Prefect flows) fail on it.
+source. Other runs (heartbeat, Prefect flows, `seeknal env promote --rematerialize`) fail
+on it and on every step that reads a stored copy of it. The entity views in
+`target/feature_store/` leave out feature groups that read it when they are built again.
+Seeknal does not ask the catalog of such a source whether it has new data, so `seeknal run`
+and heartbeat refuse it also in a project that has not changed.
 
 ## Request access · annotate
 

@@ -398,6 +398,10 @@ def _get_sandbox_env() -> dict[str, str]:
     env = os.environ.copy()
     # Remove sensitive variables the LLM code shouldn't access
     for key in list(env.keys()):
+        if key == "SEEKNAL_CREDENTIALS_PATH":
+            # A path, not a secret. A stored login decides which Iceberg catalogs the
+            # runner attaches. It drops the variable before the agent's code runs.
+            continue
         key_lower = key.lower()
         if any(s in key_lower for s in ("api_key", "secret", "token", "password", "credential")):
             del env[key]

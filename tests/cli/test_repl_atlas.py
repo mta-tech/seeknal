@@ -450,3 +450,321 @@ def test_atlas_option_errors(args):
     result = CliRunner().invoke(app, ["repl", *args])
 
     assert result.exit_code == 1
+
+
+# -- Iceberg catalogs in local mode -------------------------------------------------
+
+LAKE = "http://lake.example.test:8181"
+
+
+@pytest.fixture
+def attached(isolated, monkeypatch):
+    """A project with an Iceberg catalog; records what is attached and every token request."""
+    from seeknal.workflow.materialization.operations import DuckDBIcebergExtension
+
+    (isolated / "seeknal_project.yml").write_text("name: shop\nversion: 1.0.0\n")
+    (isolated / "profiles.yml").write_text(
+        f"materialization:\n  catalog:\n    type: rest\n    uri: {LAKE}\n    warehouse: w\n"
+    )
+    monkeypatch.setenv("LAKEKEEPER_URI", LAKE)
+    calls: list = []
+    monkeypatch.setattr(REPL, "_load_extensions", lambda repl: None)
+    for name in ("load_extension", "configure_s3"):
+        monkeypatch.setattr(DuckDBIcebergExtension, name, lambda *a, **k: None)
+    monkeypatch.setattr(
+        DuckDBIcebergExtension, "get_oauth2_token", lambda: calls.append("token") or "t"
+    )
+    monkeypatch.setattr(
+        DuckDBIcebergExtension,
+        "attach_rest_catalog",
+        lambda *a, **k: calls.append(k["catalog_name"]),
+    )
+    return calls
+
+
+@pytest.mark.parametrize("args", [["-e", "SELECT 1 AS n"], ["--local", "-e", "SELECT 1 AS n"]])
+def test_exec_on_local_data_leaves_out_a_catalog_that_may_be_atlas(attached, monkeypatch, args):
+    monkeypatch.setenv("ATLAS_PORTAL_URL", ATLAS)
+
+    with pytest.warns(UserWarning, match="may be an Atlas catalog") as caught:
+        result = CliRunner().invoke(app, ["repl", *args])
+
+    assert result.exit_code == 0, result.output
+    assert attached == []
+    (message,) = [str(w.message) for w in caught if "Atlas catalog" in str(w.message)]
+    assert "lake.example.test:8181" in message
+    assert "seeknal repl --atlas" in message
+    assert "--own-iceberg-catalog" in message
+
+
+def test_the_interactive_local_mode_leaves_it_out_and_says_so_once(
+    attached, isolated, monkeypatch
+):
+    monkeypatch.setenv("ATLAS_PORTAL_URL", ATLAS)
+    modes = _Modes(monkeypatch, atlas=[True, True, False], local=[True, True])
+
+    with pytest.warns(UserWarning) as caught:
+        run_repl(project_path=isolated)
+
+    assert modes.opened == ["atlas", "local", "atlas", "local", "atlas"]
+    assert attached == []
+    assert len([w for w in caught if "Atlas catalog" in str(w.message)]) == 1
+
+
+@pytest.mark.parametrize("own", [False, True])
+def test_local_mode_attaches_a_catalog_that_is_not_atlas(attached, monkeypatch, own):
+    if own:
+        monkeypatch.setenv("ATLAS_PORTAL_URL", ATLAS)
+        monkeypatch.setenv("SEEKNAL_OWN_ICEBERG_CATALOGS", LAKE)
+
+    result = CliRunner().invoke(app, ["repl", "-e", "SELECT 1 AS n"])
+
+    assert result.exit_code == 0, result.output
+    assert attached == ["token", "iceberg"]
+
+
+@pytest.mark.parametrize("governance", [False, True])
+@pytest.mark.parametrize("command", ["sync", "test"])
+def test_source_commands_leave_out_a_catalog_that_may_be_atlas(
+    attached, isolated, monkeypatch, command, governance
+):
+    monkeypatch.setenv("ATLAS_API_URL", ATLAS)
+    if governance:
+        monkeypatch.setenv("ATLAS_GOVERNANCE", "enforce")
+    monkeypatch.setattr(
+        "seeknal.integrations.atlas_catalog.AtlasCatalogClient.list_datasets",
+        lambda self, **k: [],
+    )
+    (isolated / "seeknal_agent.yml").write_text(
+        "sources:\n  lake:\n    source_kind: connected\n    source_type: database\n"
+        "    connector: iceberg\n    namespace: iceberg\n    access: read_only\n"
+        "    role: business_source_of_truth\n    context_sync:\n      enabled: true\n"
+    )
+
+    with pytest.warns(UserWarning, match="may be an Atlas catalog") as caught:
+        CliRunner().invoke(app, ["source", command, "lake", "--project", str(isolated)])
+
+    assert attached == []
+    assert len([w for w in caught if "Atlas catalog" in str(w.message)]) == 1
+
+
+def test_document_leaves_out_a_catalog_that_may_be_atlas(attached, isolated, monkeypatch):
+    from seeknal.cli import document
+
+    monkeypatch.setenv("ATLAS_API_URL", ATLAS)
+    sources = isolated / "seeknal" / "sources"
+    sources.mkdir(parents=True)
+    (sources / "orders.yml").write_text("kind: source\nname: orders\nsource: csv\ntable: o.csv\n")
+
+    class Model:
+        def invoke(self, prompt):
+            return "{}"
+
+    monkeypatch.setattr("seeknal.ask.agents.providers.get_llm", lambda **kwargs: Model(), raising=False)
+
+    with pytest.warns(UserWarning, match="may be an Atlas catalog"):
+        document.generate_docs(project=str(isolated), dry_run=True)
+
+    assert attached == []
+
+
+# -- the address -------------------------------------------------------------------
+
+_UNENCRYPTED = "travel unencrypted"
+
+
+@pytest.mark.parametrize(
+    "address, warned",
+    [
+        ("http://atlas.example.test:4200", True),
+        ("HTTP://10.0.0.5:4200", True),
+        ("https://atlas.example.test", False),
+        ("http://localhost:4200", False),
+        ("http://127.0.0.1:4200", False),
+        ("http://[::1]:4200", False),
+    ],
+)
+def test_exec_atlas_warns_about_an_unencrypted_address(served, monkeypatch, address, warned):
+    monkeypatch.setenv("ATLAS_PORTAL_URL", address)
+
+    result = CliRunner().invoke(app, ["repl", "--atlas", "-e", "SELECT 1", "-f", "json"])
+
+    assert result.exit_code == 0, result.output
+    assert len(served) == 1
+    assert result.stderr.count(_UNENCRYPTED) == (1 if warned else 0)
+    assert _UNENCRYPTED not in result.stdout
+    assert ("ATLAS_PORTAL_URL" in result.stderr) is warned
+
+
+def test_the_interactive_atlas_mode_warns_once(isolated, monkeypatch, capsys):
+    (isolated / "atlas.json").write_text(json.dumps({"portal_url": "http://atlas.example.test"}))
+    modes = _Modes(monkeypatch, atlas=[True, False], local=[True])
+
+    run_repl()
+
+    assert modes.opened == ["atlas", "local", "atlas"]
+    captured = capsys.readouterr()
+    assert captured.err.count(_UNENCRYPTED) == 1
+    assert "seeknal auth config set --host" in captured.err
+
+
+def test_local_mode_does_not_warn_about_the_address(monkeypatch, capsys):
+    monkeypatch.setenv("ATLAS_PORTAL_URL", "http://atlas.example.test")
+    _Modes(monkeypatch)
+
+    run_repl(mode="local")
+
+    assert _UNENCRYPTED not in capsys.readouterr().err
+
+
+ADDRESS_WITH_PASSWORD = "https://bob:not-a-real-password@atlas.example.test"
+
+
+@pytest.mark.parametrize("args", [["--atlas"], ["--atlas", "-e", "SELECT 1"]])
+def test_an_address_with_a_password_is_refused_without_printing_it(served, monkeypatch, args):
+    monkeypatch.setenv("ATLAS_PORTAL_URL", ADDRESS_WITH_PASSWORD)
+
+    result = CliRunner().invoke(app, ["repl", *args])
+
+    assert result.exit_code == 1
+    assert served == []
+    assert "user name or password" in " ".join(result.output.split())
+    assert "not-a-real-password" not in result.output
+
+
+def test_the_default_mode_says_why_it_opens_local_data(monkeypatch, capsys):
+    monkeypatch.setenv("ATLAS_PORTAL_URL", ADDRESS_WITH_PASSWORD)
+    modes = _Modes(monkeypatch)
+
+    run_repl()
+
+    assert modes.opened == ["local"]
+    captured = capsys.readouterr()
+    assert "user name or password" in captured.err
+    assert "not-a-real-password" not in captured.out + captured.err
+
+
+def test_the_client_refuses_an_address_with_a_password():
+    with pytest.raises(AtlasQueryError, match="user name or password") as error:
+        AtlasQueryClient(ADDRESS_WITH_PASSWORD)
+
+    assert "not-a-real-password" not in str(error.value)
+
+
+# -- the answer ----------------------------------------------------------------------
+
+
+def _answer(body: str) -> httpx.Response:
+    return httpx.Response(200, content=body.encode())
+
+
+def _column(isolated, values: str, column_type: str = "") -> list:
+    """The values of a one-column answer whose cells are written as in ``values``."""
+    _sign_in(isolated)
+    rows = ",".join(f'{{"v":{value}}}' for value in values.split("|"))
+    body = f'{{"columns":[{{"name":"v","type":"{column_type}"}}],"rows":[{rows}]}}'
+    return [row[0] for row in _client(lambda request: _answer(body)).query("SELECT v").rows]
+
+
+@pytest.mark.parametrize(
+    "values, column_type, expected",
+    [
+        ("47.50|47.25|null|3", "DECIMAL(10,2)", ["47.50", "47.25", None, "3"]),
+        ("47.25|47.75", "decimal", ["47.25", "47.75"]),
+        # An unknown type: exact as soon as one value needs it.
+        ("47.50|47.25|3", "", ["47.50", "47.25", "3"]),
+        ("9007199254740993|0.5", "", ["9007199254740993", "0.5"]),
+    ],
+)
+def test_a_decimal_column_holds_exact_decimals_only(isolated, values, column_type, expected):
+    column = _column(isolated, values, column_type)
+
+    assert {type(value) for value in column if value is not None} == {Decimal}
+    assert [None if value is None else str(value) for value in column] == expected
+
+
+@pytest.mark.parametrize(
+    "values, column_type, expected",
+    [
+        ("47.50|1e-07|3", "DOUBLE", [47.5, 1e-07, 3.0]),
+        ("0.1|2|null", "", [0.1, 2.0, None]),
+        ("1.50|NaN", "", [1.5, None]),
+    ],
+)
+def test_a_float_column_holds_floats_only(isolated, values, column_type, expected):
+    column = _column(isolated, values, column_type)
+
+    assert {type(value) for value in column if value is not None} == {float}
+    assert [None if value != value else value for value in column] == expected
+
+
+def test_other_values_are_left_as_they_are(isolated):
+    assert _column(isolated, "1|2|null", "BIGINT") == [1, 2, None]
+    assert _column(isolated, 'true|false|"47.50"') == [True, False, "47.50"]
+    assert _column(isolated, '[47.50,47.25]|{"a":1,"b":2.5}') == [
+        [Decimal("47.50"), Decimal("47.25")],
+        {"a": 1, "b": Decimal("2.5")},
+    ]
+
+
+@pytest.fixture
+def amounts(isolated, monkeypatch):
+    """A signed-in user whose query returns 47.50 and 47.25."""
+    _sign_in(isolated)
+    monkeypatch.setenv("ATLAS_PORTAL_URL", ATLAS)
+    body = '{"columns":[{"name":"amount","type":"DECIMAL"}],"rows":[{"amount":47.50},{"amount":47.25}]}'
+    original = AtlasQueryClient.__init__
+    monkeypatch.setattr(
+        AtlasQueryClient,
+        "__init__",
+        lambda self, base_url: original(
+            self, base_url, transport=httpx.MockTransport(lambda request: _answer(body))
+        ),
+    )
+    return isolated
+
+
+def test_decimals_are_exported_to_parquet_and_json(amounts):
+    query = ["repl", "--atlas", "-e", "SELECT amount FROM t"]
+
+    saved = CliRunner().invoke(app, [*query, "-o", "out.parquet"])
+    printed = CliRunner().invoke(app, [*query, "-f", "json"])
+
+    assert saved.exit_code == 0, saved.output
+    import pyarrow.parquet as pq
+
+    assert pq.read_table(amounts / "out.parquet").column("amount").to_pylist() == [
+        Decimal("47.50"),
+        Decimal("47.25"),
+    ]
+    assert json.loads(printed.stdout) == [{"amount": "47.50"}, {"amount": "47.25"}]
+
+
+@pytest.mark.parametrize(
+    "columns, row, message",
+    [
+        (["id", "id"], {"id": 2}, "more than one column called 'id'"),
+        (["ID"], {"id": 2}, "no value for column 'ID'"),
+    ],
+)
+def test_a_result_that_cannot_be_shown_correctly_is_an_error(isolated, columns, row, message):
+    _sign_in(isolated)
+
+    with pytest.raises(AtlasQueryError, match=message):
+        _client(lambda request: _result(rows=[row], columns=columns)).query("SELECT 1")
+
+
+@pytest.mark.parametrize("space", ["\u00a0", "\u202f", "\u3000"])
+def test_table_output_shows_other_spaces_as_a_space(space):
+    assert "1 000" in format_table(["x"], [(f"1{space}000",)])
+
+
+@pytest.mark.parametrize("sql", ["", "  "])
+def test_exec_atlas_with_an_empty_statement_fails(served, monkeypatch, sql):
+    monkeypatch.setattr("builtins.input", lambda prompt: pytest.fail("no shell may open"))
+
+    result = CliRunner().invoke(app, ["repl", "--atlas", "-e", sql], input="SELECT 1\n")
+
+    assert result.exit_code == 1
+    assert "No SQL provided" in result.output
+    assert served == []

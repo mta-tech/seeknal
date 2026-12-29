@@ -38,7 +38,8 @@ the REPL automatically registers your pipeline data at startup:
 1. **Intermediate parquets** from `target/intermediate/` are registered as views
 2. **Consolidated entity parquets** from `target/feature_store/` as `entity_{name}` views
 3. **PostgreSQL connections** from `profiles.yml` are attached read-only
-4. **Iceberg catalogs** from `profiles.yml` are attached via REST API
+4. **Iceberg catalogs** from `profiles.yml` are attached via REST API, except one that
+   may be an [Atlas catalog](#atlas-catalog)
 
 Each phase runs independently — a PostgreSQL timeout won't prevent parquet
 files from being available. A startup banner shows registration counts and
@@ -183,12 +184,26 @@ seeknal repl --atlas -e "SELECT * FROM sales.orders" --format json
 
 "Set up" means a portal address in your own settings: `portal_url` saved by
 `seeknal auth config set`, or `ATLAS_PORTAL_URL` in your shell. An address in a
-project's `.env` is ignored. Without a portal, set `--portal-url` to the service
-that offers the BI query API.
+project's `.env` is ignored. Without a portal, give the address of the service that
+offers the BI query API. `--portal-url` needs `--host` or `--api-url` in the same command,
+and the command saves the sign-in settings again, so repeat a custom `--keycloak-issuer`
+or `--client-id`:
+
+```bash
+seeknal auth config set --host https://<atlas-host> --portal-url https://<address>
+```
+
+With `--host https://<atlas-host>` the derived addresses are https too. Atlas mode also
+works with an http address, but then your login and the rows travel unencrypted, and it
+says so on stderr (not for an address on this machine). An address that contains a user
+name or password is refused.
 
 - Read-only, in the SQL dialect of the Atlas query engine, which can differ from DuckDB.
 - 1,000 rows unless `--limit` asks for more; at most 10,000. The output says when
   Atlas cut a result off and which columns it masked.
+- The numbers of a column have one type: exact decimals for a decimal column, floats for a
+  float column. JSON output writes decimals as text, as in local mode.
+- Two result columns with the same name are an error. Give each its own name with `AS`.
 - `.tables` and `.schema <table>` show only what you may read.
 - Nothing is saved to disk unless you pass `--output`. History is kept apart from
   local history and only you can read it.
@@ -200,10 +215,21 @@ that offers the BI query API.
 `seeknal repl` no longer attaches the Atlas warehouse with the service account in
 your environment. Read Atlas tables in [Atlas mode](#atlas-mode).
 
-Seeknal Ask, `seeknal ask test`, `seeknal source` and `seeknal document` still
-attach the Atlas catalog when governance is opted in
-(`ATLAS_GOVERNANCE=enforce` or `seeknal auth config set --governance`). Merely
-configuring Atlas never makes them contact it.
+The same holds for the Iceberg catalog in the project's `profiles.yml`. Once an Atlas
+address is set or an Atlas login is stored, local mode attaches it only when you listed
+it as your own, and otherwise says so at startup:
+
+```bash
+seeknal auth config set --own-iceberg-catalog <address>
+```
+
+This is the rule of `seeknal run`; see [Atlas datasets](../atlas-dataset-cli.md).
+`seeknal source sync`, `seeknal source test` and `seeknal document` follow it too.
+
+Seeknal Ask and `seeknal ask test` attach the Atlas catalog when governance is opted in
+(`ATLAS_GOVERNANCE=enforce` or `seeknal auth config set --governance`) and the model may
+receive its values; see [governed mode](../ask/governed-mode.md#outside-a-governed-pod).
+Merely configuring Atlas never makes them contact it.
 
 ## REPL Commands
 

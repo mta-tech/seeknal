@@ -228,6 +228,26 @@ def test_an_iceberg_catalog_that_may_be_atlas_is_attached_only_when_rows_are_all
     assert bool(calls) is attached
 
 
+@pytest.mark.parametrize(
+    "way", ["ATLAS_PORTAL_URL", "SEEKNAL_API_URL", "ATLAS_CATALOG_URL", "saved", "login"]
+)
+def test_every_way_of_setting_an_atlas_address_counts(monkeypatch, tmp_path, way):
+    login = tmp_path / "login.json"
+    monkeypatch.setenv("SEEKNAL_CREDENTIALS_PATH", str(login))
+    assert not may_be_atlas_catalog(OWN)
+
+    if way == "saved":
+        (tmp_path / "atlas.json").write_text(f'{{"portal_url": "{ATLAS}"}}')
+    elif way == "login":
+        login.write_text("{}")
+    else:
+        monkeypatch.setenv(way, ATLAS)
+
+    assert may_be_atlas_catalog(OWN)
+    monkeypatch.setenv("SEEKNAL_OWN_ICEBERG_CATALOGS", OWN)
+    assert not may_be_atlas_catalog(OWN)
+
+
 def test_the_atlas_warehouse_is_not_attached_when_rows_are_refused(monkeypatch):
     from seeknal.workflow.materialization.operations import DuckDBIcebergExtension
 

@@ -16,9 +16,12 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import tempfile
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlparse, urlsplit
 
 #: Default config location (override with ``SEEKNAL_ATLAS_CONFIG_PATH``).
@@ -42,7 +45,7 @@ class AtlasConfig:
     oidc_client_id: str = ""
     #: Opt-in for runtime Atlas governance enforcement (``ATLAS_GOVERNANCE`` overrides).
     governance: bool = False
-    #: Iceberg catalogs the user runs themselves; with Atlas rules on, every other
+    #: Iceberg catalogs the user runs themselves; once an Atlas address is set, every other
     #: Iceberg catalog counts as Atlas (``SEEKNAL_OWN_ICEBERG_CATALOGS`` overrides).
     own_iceberg_catalogs: tuple[str, ...] = ()
 
@@ -123,8 +126,12 @@ _ADDRESS_VARIABLES = (
 )
 
 
+def _address_in_environment() -> bool:
+    return any(os.getenv(name, "").strip() for name in _ADDRESS_VARIABLES)
+
+
 def _address_given() -> bool:
-    if any(os.getenv(name, "").strip() for name in _ADDRESS_VARIABLES):
+    if _address_in_environment():
         return True
     saved = atlas_config()
     return bool(saved.api_url or saved.portal_url)
@@ -146,14 +153,35 @@ def atlas_address_configured() -> bool:
 def refusal_wording() -> tuple[str, str]:
     """Why a local run leaves an Atlas source out, and the way out, for messages."""
 
-    own = (
-        "If its catalog is your own, list it with "
-        "`seeknal auth config set --own-iceberg-catalog <address>`."
-    )
-    if _stored_login() and not _address_given():
-        return (
-            "while you are logged in to Atlas",
-            f"{own} If you no longer use Atlas, run `seeknal auth logout`.",
+    listed = atlas_config().own_iceberg_catalogs
+    command = "`seeknal auth config set --own-iceberg-catalog <address>"
+    if os.getenv("SEEKNAL_OWN_ICEBERG_CATALOGS", "").strip():
+        own = (
+            "If its catalog is your own, add it to SEEKNAL_OWN_ICEBERG_CATALOGS in your shell, "
+            "which is used instead of the saved list."
+        )
+    elif listed:
+        # Without a user name or password: an entry matches by host name and port only.
+        kept = "".join(
+            f" --own-iceberg-catalog {shlex.quote(entry.rpartition('@')[2])}" for entry in listed
+        )
+        own = (
+            f"If its catalog is your own, list it with {command}{kept}`, "
+            "which replaces the saved list."
+        )
+    else:
+        own = f"If its catalog is your own, list it with {command}`."
+    if not _address_given():
+        if _stored_login():
+            return (
+                "while you are logged in to Atlas",
+                f"{own} If you no longer use Atlas, run `seeknal auth logout`.",
+            )
+    elif not _address_in_environment():
+        logout = " and run `seeknal auth logout`" if _stored_login() else ""
+        own += (
+            f" The Atlas address is saved in {config_path()}. "
+            f"If you no longer use Atlas, delete that file{logout}."
         )
     return "once an Atlas address is set", own
 
@@ -170,6 +198,23 @@ def is_own_iceberg_catalog(catalog: str) -> bool:
         if host and own_host == host and (own_port is None or own_port == port):
             return True
     return False
+
+
+def iceberg_source_catalog(config: Mapping[str, Any]) -> str | None:
+    """The catalog address of an Iceberg source's config, ``""`` when none is set, and
+    ``None`` when the source is not an Iceberg source.
+
+    The address is ``params.catalog_uri``, which includes the profile's
+    ``source_defaults``, else ``LAKEKEEPER_URI``/``LAKEKEEPER_URL``.
+    """
+
+    from seeknal.utils.lakekeeper import lakekeeper_uri_from_env
+
+    if str(config.get("source", "")).strip().lower() != "iceberg":
+        return None
+    params = config.get("params")
+    catalog = params.get("catalog_uri") if isinstance(params, dict) else None
+    return str(catalog or lakekeeper_uri_from_env() or "").strip()
 
 
 def save_atlas_config(config: AtlasConfig) -> Path:
@@ -201,18 +246,11 @@ def save_atlas_config(config: AtlasConfig) -> Path:
 
 
 def may_be_atlas_catalog(catalog: str) -> bool:
-    """Whether an Iceberg catalog may be Atlas's: Atlas is set up and the catalog is not
-    one the user listed as their own. Atlas is often reached by an IP or an internal
-    name, so its host name is not compared."""
+    """Whether an Iceberg catalog may be Atlas's: an Atlas address is set and the catalog
+    is not one the user listed as their own. Atlas is often reached by an IP or an
+    internal name, so its host name is not compared."""
 
-    config = atlas_config()
-    set_up = (
-        os.getenv("ATLAS_API_URL", "").strip()
-        or os.getenv("ATLAS_PORTAL_URL", "").strip()
-        or config.api_url
-        or config.portal_url
-    )
-    return bool(set_up) and not is_own_iceberg_catalog(catalog)
+    return atlas_address_configured() and not is_own_iceberg_catalog(catalog)
 
 
 def _host_of(value: str) -> str:
@@ -258,16 +296,19 @@ def derive_config(
 
     Any explicit ``portal_url``/``keycloak_issuer`` wins; otherwise they are derived
     from the host using the standard ATLAS ports (api 8000, portal 4200, keycloak
-    8080 + realm). This is what powers ``seeknal auth config set --host atlas-dev``.
+    8080 + realm), with ``https`` when the given address has it. This is what powers
+    ``seeknal auth config set --host atlas-dev``.
     """
 
     base_host = _host_of(host or api_url)
+    typed = host if "://" in host else api_url
+    scheme = "https" if typed.lower().startswith("https://") else "http"
     resolved_api = api_url.rstrip("/") or _api_from_host(host)
     resolved_portal = portal_url.rstrip("/") or (
-        f"http://{base_host}:{_DEFAULT_PORTAL_PORT}" if base_host else ""
+        f"{scheme}://{base_host}:{_DEFAULT_PORTAL_PORT}" if base_host else ""
     )
     resolved_keycloak = keycloak_issuer.rstrip("/") or (
-        f"http://{base_host}:{_DEFAULT_KEYCLOAK_PORT}/realms/{realm or _DEFAULT_REALM}"
+        f"{scheme}://{base_host}:{_DEFAULT_KEYCLOAK_PORT}/realms/{realm or _DEFAULT_REALM}"
         if base_host
         else ""
     )

@@ -31,6 +31,11 @@ Only feature groups that are in the project and have a result are included. If a
 file cannot be read or a result is missing, `consolidate` names it and leaves
 the columns of that group out until you correct it and consolidate again.
 
+A feature group that reads a source which `seeknal run` refuses (see
+[Atlas datasets](../atlas-dataset-cli.md)) is left out too, and the command ends with
+exit code 1. The command reads no profile: when the address of a catalog of your own is
+only in a profile, `seeknal run --profile <file>` consolidates with it.
+
 ## Options
 
 | Option | Description |
@@ -80,7 +85,7 @@ seeknal consolidate --path /my/project
 | Code | Description |
 |------|-------------|
 | 0 | All entities consolidated, or none found |
-| 1 | The project could not be read, or an entity failed |
+| 1 | The project could not be read, an entity failed, or a feature group reads a refused source |
 
 ## See Also
 

@@ -12,13 +12,17 @@ never from a project's ``.env``.
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import time
+import unicodedata
 import uuid
+from collections.abc import Iterator
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, Optional
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -45,6 +49,12 @@ _MAX_RETRY_AFTER_SECONDS = 5.0
 _DATABASE_KINDS = ("database", "schema")
 
 SIGN_IN_HINT = "Run `seeknal auth login`"
+
+#: Such an address would replace the person's login and be printed in messages.
+ADDRESS_WITH_LOGIN = (
+    "The Atlas address contains a user name or password, so it is not used. Set the address "
+    f"without them, then sign in. {SIGN_IN_HINT}."
+)
 
 
 class AtlasQueryError(RuntimeError):
@@ -78,15 +88,91 @@ def atlas_query_url() -> str:
     return url.rstrip("/")
 
 
+def unencrypted_warning(url: str) -> str:
+    """What to tell the person when ``url`` is plain http to another machine, else ``""``."""
+    try:
+        parts = urlsplit(url)
+        host = (parts.hostname or "").lower()
+    except ValueError:
+        return ""
+    if parts.scheme != "http" or host == "localhost":
+        return ""
+    try:
+        if ipaddress.ip_address(host).is_loopback:
+            return ""
+    except ValueError:
+        pass
+    if os.getenv("ATLAS_PORTAL_URL", "").strip():
+        way_out = "set it in ATLAS_PORTAL_URL"
+    else:
+        way_out = (
+            "set it with `seeknal auth config set --host https://<atlas-host> "
+            "--portal-url https://<portal-address>`"
+        )
+    return (
+        "Warning: the Atlas address is http, so your login and the rows travel unencrypted. "
+        f"If your Atlas has an https address, {way_out}."
+    )
+
+
 def printable(text: str) -> str:
-    """Drop control characters so server text cannot drive the terminal."""
-    return "".join(ch for ch in text if ch.isprintable() or ch in "\n\t")
+    """Drop control characters so server text cannot drive the terminal.
+
+    Other spaces, such as the non-breaking one, become an ordinary space.
+    """
+    return "".join(
+        " " if unicodedata.category(ch) == "Zs" else ch
+        for ch in text
+        if ch.isprintable() or ch in "\n\t" or unicodedata.category(ch) == "Zs"
+    )
 
 
-def _exact_float(raw: str) -> Any:
-    """A float when it prints back as sent, otherwise the exact decimal."""
-    value = float(raw)
-    return value if repr(value) == raw else Decimal(raw)
+def _decimals(value: Any) -> Iterator[Decimal]:
+    """Every decimal in a cell, also inside lists and objects."""
+    if isinstance(value, Decimal):
+        yield value
+    elif isinstance(value, (list, dict)):
+        for item in value.values() if isinstance(value, dict) else value:
+            yield from _decimals(item)
+
+
+def _is_exact_float(number: Decimal) -> bool:
+    """Whether a float prints this number with the digits Atlas sent."""
+    return Decimal(repr(float(number))).as_tuple() == number.as_tuple()
+
+
+def _one_number_type(cells: list[Any], declared: str) -> list[Any]:
+    """The cells of one column with one type for its numbers: exact decimals or floats.
+
+    The declared type decides. When it says neither, the column holds decimals as soon as
+    one number needs them.
+    """
+    declared = declared.strip().lower()
+    if declared.startswith(("decimal", "numeric")):
+        exact = True
+    elif declared.startswith(("double", "float", "real")):
+        exact = False
+    else:
+        numbers = [number for cell in cells for number in _decimals(cell)]
+        if not numbers:
+            return cells
+        # Only a float column holds NaN or Infinity, which are parsed as floats.
+        exact = not any(isinstance(cell, float) for cell in cells) and (
+            any(not _is_exact_float(number) for number in numbers)
+            or any(type(cell) is int and abs(cell) > 2**53 for cell in cells)
+        )
+
+    def convert(value: Any) -> Any:
+        if isinstance(value, Decimal):
+            return value if exact else float(value)
+        if isinstance(value, list):
+            return [convert(item) for item in value]
+        if isinstance(value, dict):
+            return {key: convert(item) for key, item in value.items()}
+        return value
+
+    whole = Decimal if exact else float
+    return [whole(cell) if type(cell) is int else convert(cell) for cell in cells]
 
 
 class AtlasQueryClient:
@@ -95,6 +181,8 @@ class AtlasQueryClient:
     def __init__(self, base_url: str, *, transport: Optional[httpx.BaseTransport] = None) -> None:
         if not base_url:
             raise AtlasQueryError("No Atlas address is set.")
+        if "@" in base_url:
+            raise AtlasQueryError(ADDRESS_WITH_LOGIN)
         self.base_url = base_url.rstrip("/")
         self._transport = transport
 
@@ -169,7 +257,7 @@ class AtlasQueryClient:
         if response.status_code != 200:
             raise _refusal(response, request_id)
         try:
-            data = json.loads(response.content, parse_float=_exact_float)
+            data = json.loads(response.content, parse_float=Decimal)
         except ValueError:
             data = None
         if not isinstance(data, dict):
@@ -194,7 +282,27 @@ class AtlasQueryClient:
         )
         try:
             names = [str(column["name"]) for column in data["columns"]]
-            rows = [tuple(row.get(name) for name in names) for row in data["rows"]]
+            types = [str(column.get("type") or "") for column in data["columns"]]
+            # A row is an object, so it holds one value for each name.
+            for name in names:
+                if names.count(name) > 1:
+                    raise AtlasQueryError(
+                        f"The result has more than one column called '{printable(name)}'. "
+                        "Give each column its own name with AS.",
+                        status=200,
+                        request_id=request_id,
+                    )
+                if any(name not in row for row in data["rows"]):
+                    raise AtlasQueryError(
+                        f"Atlas sent a row with no value for column '{printable(name)}'.",
+                        status=200,
+                        request_id=request_id,
+                    )
+            cells = [
+                _one_number_type([row[name] for row in data["rows"]], declared)
+                for name, declared in zip(names, types)
+            ]
+            rows = list(zip(*cells)) if names else [() for _ in data["rows"]]
         except (KeyError, TypeError, AttributeError):
             raise AtlasQueryError(
                 "Atlas sent a result in an unknown form.", status=200, request_id=request_id
