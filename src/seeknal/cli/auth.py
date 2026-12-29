@@ -379,6 +379,12 @@ def login(
         )
 
     issuer = _issuer()
+    if "@" in issuer:
+        echo_error(
+            "The sign-in address (KEYCLOAK_ISSUER, else keycloak_issuer in the saved config) "
+            "contains a user name or password. Give the address without them."
+        )
+        raise typer.Exit(1)
     client_id = _client_id()
     port = _redirect_port()
     redirect_uri = _redirect_uri(port)
