@@ -99,10 +99,12 @@ def _project_summarization_model(configured: str | None, model_string: str) -> s
     """
     if not configured:
         return None
-    allowed = {"google-gla", "ollama", "openai", "anthropic", model_string.partition(":")[0]}
-    provider, separator, _ = configured.partition(":")
+    allowed = {"google", "ollama", "openai", "anthropic", model_string.partition(":")[0]}
+    provider, separator, name = configured.partition(":")
+    if provider == "google-gla":  # the name of this provider before pydantic-ai 2
+        provider = "google"
     if separator and provider in allowed:
-        return configured
+        return f"{provider}:{name}"
     logger.warning(
         "Ignoring agent_harness.auto_summarization.summarization_model: use one of %s",
         ", ".join(f"{name}:<model>" for name in sorted(allowed)),
