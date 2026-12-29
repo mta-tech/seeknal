@@ -116,7 +116,7 @@ The Catalog's Ask query response labels each column with `classification` (`"phi
 2. **Tool layer filtering:** In governed mode, every data tool output that goes to the model passes through `filter_result` before formatting: `execute_sql`, `preview_query`, `visualize_chart`, and `describe_table` / `list_tables` values. Schema itself is allowed in every tier.
 3. **Withholding notifications:** When columns are dropped by the active tier, the tool output explicitly reports which columns were withheld and why (e.g., `column `email` withheld: classified pii, egress tier E1`).
 4. **Visualization and SQL cache:** The structured SQL cache and UI visualization payloads store and emit only filtered data.
-5. **Errors and row counts:** At `E0` and `E1` a failed query gives the model a fixed message with the kind of error and an error code, not the engine's own text, which can quote values. An unknown table or column is named when the query itself uses that name. The row count of a result that is withheld entirely is left out as well. `E2` and `E3` show the engine's text and the count. A denial by Catalog policy is shown in every tier. Whether a query succeeds, and an aggregate that the Catalog leaves unclassified, can still depend on values the tier withholds; limit those with a Catalog rule.
+5. **Errors and row counts:** At `E0` and `E1` a failed query gives the model a fixed message with the kind of error and an error code, not the engine's own text, which can quote values. An unknown table or column is named when the query itself uses that name. The row count of a result that is withheld entirely is left out as well. `E2` and `E3` show the engine's text and the count. A denial by Catalog policy is shown in every tier. The tier filters results by the labels the Catalog returns; where a column must not be used in queries at all, limit it with a Catalog rule.
 6. **Instruction-like text detection:** Any string cell matching common prompt-injection phrasing (`(?i)ignore (all|any|previous|prior) instructions`, `(?i)you are now`, `(?i)system prompt`, `(?i)call the .* tool`) is flagged in the tool result footer as `possible instruction-like text in data; treated as data`.
 
 ## Outside a governed pod
@@ -150,13 +150,13 @@ from Atlas tables to a model outside this machine:
   not find the saved ones. With Atlas governance on, a `seeknal` command in that code
   that needs an Atlas decision stops.
 
-**Limit:** that code runs as you, with your own rights. It is not confined: it can open
-any file you can open, including the file that holds your Atlas login, and use the
-network. The same is true of pipelines that Ask runs. Where that is not acceptable,
-use a governed pod: Ask has no Python or pipeline tools there.
+**Limit:** that code, and pipelines that Ask runs, run with your own rights and are not in
+a sandbox. Where that is not acceptable, use a governed pod: Ask has no Python or
+pipeline tools there.
 
-This is a default, not a lock: you control the machine, and the rule covers the tools
-of Ask, not code you run yourself or results already stored in the project.
+The tier is a default that you control. It covers Atlas tables that the tools of Ask read
+from Atlas, not code you run yourself. Results already stored in the project stay
+available to Ask; remove those built from Atlas tables if the model may not receive them.
 
 ## What is Deferred
 

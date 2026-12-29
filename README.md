@@ -17,11 +17,11 @@
 Seeknal is an all-in-one platform for data and AI/ML engineering. Define pipelines in YAML or Python, run them through a safe `draft → dry-run → apply` workflow, and materialize outputs to PostgreSQL and Apache Iceberg simultaneously. Python 3.11.5+ required.
 
 **Seeknal 2.17.0** queries Atlas tables in `seeknal repl` as the signed-in user, sends no
-values from Atlas tables to an AI model outside your machine by default, and fails an
-Iceberg step whose settings are incomplete. Once an Atlas address is set, local runs and
-the local REPL read only Iceberg catalogs you list as your own. Seeknal Ask starts again
-with its default Google provider. If you use neither Atlas nor Iceberg, your projects need
-no change ([2.17.0 release notes](docs/releases/2.17.0.md)).
+values that Seeknal Ask reads from Atlas tables to an AI model outside your machine by
+default, and fails an Iceberg step whose settings are incomplete. Once an Atlas address is
+set, local runs and the local REPL read only Iceberg catalogs you list as your own.
+Seeknal Ask starts again with its default Google provider. If you use neither Atlas nor
+Iceberg, your projects need no change ([2.17.0 release notes](docs/releases/2.17.0.md)).
 
 **Seeknal 2.16.1** moves dependencies to versions with fixes for published
 security advisories ([2.16.1 release notes](docs/releases/2.16.1.md)).
@@ -199,8 +199,9 @@ Supports Google Gemini (default), OpenAI-compatible providers, Anthropic-compati
 - **Breaking:** once an Atlas address is set or an Atlas login is stored, local runs read
   only Iceberg catalogs you list with `seeknal auth config set --own-iceberg-catalog`.
 - **Breaking:** Iceberg steps with incomplete settings fail and name what is missing.
-- **Breaking:** the tools of Seeknal Ask send no values from Atlas tables to a model
-  outside your machine unless `ATLAS_ASK_EGRESS_TIER` allows it.
+- **Breaking:** the tools of Seeknal Ask send no values that they read from Atlas
+  tables to a model outside your machine unless `ATLAS_ASK_EGRESS_TIER` allows it.
+  Results already stored in the project are not covered.
 - Seeknal Ask starts again with its default Google provider, and custom
   OpenAI-compatible endpoints use Chat Completions again. See the
   [2.17.0 release notes](docs/releases/2.17.0.md) for every change that can affect a

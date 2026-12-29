@@ -159,9 +159,11 @@ names and catalog names are never modified.
 ## Iceberg Sources and Atlas
 
 Once an Atlas address is set or an Atlas login is stored, `env apply` leaves out Iceberg
-sources in the same way as [`seeknal run`](run.md#iceberg-sources-and-atlas) and ends
-with exit code 1. `env promote --rematerialize` fails on such a source and on the steps
-that read it.
+sources, and the steps that read them, by the same rule as
+[`seeknal run`](run.md#iceberg-sources-and-atlas). It ends with exit code 1 when its plan
+includes one of these steps, and with 0 when the plan has nothing to run.
+`env promote --rematerialize` fails on such a source and on the steps that read it. It
+reports each failed step and a warning, and its exit code stays 0.
 
 ## Environment Cleanup
 

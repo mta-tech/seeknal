@@ -113,9 +113,15 @@ yet. Read them with `seeknal repl --atlas` or `seeknal dataset query`.
     `E1` and `E2` filter the results of `query_atlas_table` by column labels and attach no
     tables. See [governed mode](../ask/governed-mode.md#outside-a-governed-pod).
 
+- The tier covers Atlas tables that Ask reads from Atlas. Results already stored in the
+  project stay available to Ask. Remove those built from Atlas tables if the model may not
+  receive them.
+
 - Python code that Ask runs needs the same `E3` to reach Atlas or your Lakekeeper
-  catalog. For a catalog you run yourself, listing it with `--own-iceberg-catalog` is
-  enough. Otherwise run that code yourself.
+  catalog. For a catalog you run yourself, listing it with `--own-iceberg-catalog` keeps
+  its settings for that code. At every tier, `execute_python` gets no variables from your
+  shell whose names contain `secret`, `token` or `password`. Run code that needs them
+  yourself.
 
 ### You configured Atlas
 
