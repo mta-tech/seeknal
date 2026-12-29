@@ -248,7 +248,7 @@ def generate_docs(
     conn = None
     try:
         from seeknal.cli.repl import REPL
-        repl = REPL(project_path=project_path, skip_history=True)
+        repl = REPL(project_path=project_path, skip_history=True, own_iceberg_only=True)
         conn = repl.conn
     except Exception as e:
         warnings.warn(f"Could not create REPL connection for schema lookup: {e}")

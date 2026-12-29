@@ -450,3 +450,119 @@ def test_atlas_option_errors(args):
     result = CliRunner().invoke(app, ["repl", *args])
 
     assert result.exit_code == 1
+
+
+# -- Iceberg catalogs in local mode -------------------------------------------------
+
+LAKE = "http://lake.example.test:8181"
+
+
+@pytest.fixture
+def attached(isolated, monkeypatch):
+    """A project with an Iceberg catalog; records what is attached and every token request."""
+    from seeknal.workflow.materialization.operations import DuckDBIcebergExtension
+
+    (isolated / "seeknal_project.yml").write_text("name: shop\nversion: 1.0.0\n")
+    (isolated / "profiles.yml").write_text(
+        f"materialization:\n  catalog:\n    type: rest\n    uri: {LAKE}\n    warehouse: w\n"
+    )
+    monkeypatch.setenv("LAKEKEEPER_URI", LAKE)
+    calls: list = []
+    monkeypatch.setattr(REPL, "_load_extensions", lambda repl: None)
+    for name in ("load_extension", "configure_s3"):
+        monkeypatch.setattr(DuckDBIcebergExtension, name, lambda *a, **k: None)
+    monkeypatch.setattr(
+        DuckDBIcebergExtension, "get_oauth2_token", lambda: calls.append("token") or "t"
+    )
+    monkeypatch.setattr(
+        DuckDBIcebergExtension,
+        "attach_rest_catalog",
+        lambda *a, **k: calls.append(k["catalog_name"]),
+    )
+    return calls
+
+
+@pytest.mark.parametrize("args", [["-e", "SELECT 1 AS n"], ["--local", "-e", "SELECT 1 AS n"]])
+def test_exec_on_local_data_leaves_out_a_catalog_that_may_be_atlas(attached, monkeypatch, args):
+    monkeypatch.setenv("ATLAS_PORTAL_URL", ATLAS)
+
+    with pytest.warns(UserWarning, match="may be an Atlas catalog") as caught:
+        result = CliRunner().invoke(app, ["repl", *args])
+
+    assert result.exit_code == 0, result.output
+    assert attached == []
+    (message,) = [str(w.message) for w in caught if "Atlas catalog" in str(w.message)]
+    assert "lake.example.test:8181" in message
+    assert "seeknal repl --atlas" in message
+    assert "--own-iceberg-catalog" in message
+
+
+def test_the_interactive_local_mode_leaves_it_out_and_says_so_once(
+    attached, isolated, monkeypatch
+):
+    monkeypatch.setenv("ATLAS_PORTAL_URL", ATLAS)
+    modes = _Modes(monkeypatch, atlas=[True, True, False], local=[True, True])
+
+    with pytest.warns(UserWarning) as caught:
+        run_repl(project_path=isolated)
+
+    assert modes.opened == ["atlas", "local", "atlas", "local", "atlas"]
+    assert attached == []
+    assert len([w for w in caught if "Atlas catalog" in str(w.message)]) == 1
+
+
+@pytest.mark.parametrize("own", [False, True])
+def test_local_mode_attaches_a_catalog_that_is_not_atlas(attached, monkeypatch, own):
+    if own:
+        monkeypatch.setenv("ATLAS_PORTAL_URL", ATLAS)
+        monkeypatch.setenv("SEEKNAL_OWN_ICEBERG_CATALOGS", LAKE)
+
+    result = CliRunner().invoke(app, ["repl", "-e", "SELECT 1 AS n"])
+
+    assert result.exit_code == 0, result.output
+    assert attached == ["token", "iceberg"]
+
+
+@pytest.mark.parametrize("governance", [False, True])
+@pytest.mark.parametrize("command", ["sync", "test"])
+def test_source_commands_leave_out_a_catalog_that_may_be_atlas(
+    attached, isolated, monkeypatch, command, governance
+):
+    monkeypatch.setenv("ATLAS_API_URL", ATLAS)
+    if governance:
+        monkeypatch.setenv("ATLAS_GOVERNANCE", "enforce")
+    monkeypatch.setattr(
+        "seeknal.integrations.atlas_catalog.AtlasCatalogClient.list_datasets",
+        lambda self, **k: [],
+    )
+    (isolated / "seeknal_agent.yml").write_text(
+        "sources:\n  lake:\n    source_kind: connected\n    source_type: database\n"
+        "    connector: iceberg\n    namespace: iceberg\n    access: read_only\n"
+        "    role: business_source_of_truth\n    context_sync:\n      enabled: true\n"
+    )
+
+    with pytest.warns(UserWarning, match="may be an Atlas catalog") as caught:
+        CliRunner().invoke(app, ["source", command, "lake", "--project", str(isolated)])
+
+    assert attached == []
+    assert len([w for w in caught if "Atlas catalog" in str(w.message)]) == 1
+
+
+def test_document_leaves_out_a_catalog_that_may_be_atlas(attached, isolated, monkeypatch):
+    from seeknal.cli import document
+
+    monkeypatch.setenv("ATLAS_API_URL", ATLAS)
+    sources = isolated / "seeknal" / "sources"
+    sources.mkdir(parents=True)
+    (sources / "orders.yml").write_text("kind: source\nname: orders\nsource: csv\ntable: o.csv\n")
+
+    class Model:
+        def invoke(self, prompt):
+            return "{}"
+
+    monkeypatch.setattr("seeknal.ask.agents.providers.get_llm", lambda **kwargs: Model(), raising=False)
+
+    with pytest.warns(UserWarning, match="may be an Atlas catalog"):
+        document.generate_docs(project=str(isolated), dry_run=True)
+
+    assert attached == []

@@ -38,7 +38,8 @@ the REPL automatically registers your pipeline data at startup:
 1. **Intermediate parquets** from `target/intermediate/` are registered as views
 2. **Consolidated entity parquets** from `target/feature_store/` as `entity_{name}` views
 3. **PostgreSQL connections** from `profiles.yml` are attached read-only
-4. **Iceberg catalogs** from `profiles.yml` are attached via REST API
+4. **Iceberg catalogs** from `profiles.yml` are attached via REST API, except one that
+   may be an [Atlas catalog](#atlas-catalog)
 
 Each phase runs independently — a PostgreSQL timeout won't prevent parquet
 files from being available. A startup banner shows registration counts and
@@ -200,10 +201,21 @@ that offers the BI query API.
 `seeknal repl` no longer attaches the Atlas warehouse with the service account in
 your environment. Read Atlas tables in [Atlas mode](#atlas-mode).
 
-Seeknal Ask, `seeknal ask test`, `seeknal source` and `seeknal document` still
-attach the Atlas catalog when governance is opted in
-(`ATLAS_GOVERNANCE=enforce` or `seeknal auth config set --governance`). Merely
-configuring Atlas never makes them contact it.
+The same holds for the Iceberg catalog in the project's `profiles.yml`. Once an Atlas
+address is set or an Atlas login is stored, local mode attaches it only when you listed
+it as your own, and otherwise says so at startup:
+
+```bash
+seeknal auth config set --own-iceberg-catalog <address>
+```
+
+This is the rule of `seeknal run`; see [Atlas datasets](../atlas-dataset-cli.md).
+`seeknal source sync`, `seeknal source test` and `seeknal document` follow it too.
+
+Seeknal Ask and `seeknal ask test` attach the Atlas catalog when governance is opted in
+(`ATLAS_GOVERNANCE=enforce` or `seeknal auth config set --governance`) and the model may
+receive its values; see [governed mode](../ask/governed-mode.md#outside-a-governed-pod).
+Merely configuring Atlas never makes them contact it.
 
 ## REPL Commands
 

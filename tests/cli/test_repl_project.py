@@ -44,6 +44,7 @@ def test_repl_command_detects_project(tmp_path):
                 profile_path=None,
                 env_name=None,
                 attach_atlas_catalog=False,
+                own_iceberg_only=True,
             )
 
 
@@ -61,6 +62,7 @@ def test_repl_command_no_project(tmp_path):
                 profile_path=None,
                 env_name=None,
                 attach_atlas_catalog=False,
+                own_iceberg_only=True,
             )
 
 

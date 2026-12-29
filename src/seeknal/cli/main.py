@@ -5117,6 +5117,7 @@ def repl(
             skip_history=True,
             # Atlas tables are read with --atlas, as the signed-in user.
             attach_atlas_catalog=False,
+            own_iceberg_only=True,
         )
 
         try:
