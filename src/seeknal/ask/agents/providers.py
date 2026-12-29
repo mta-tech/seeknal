@@ -85,7 +85,8 @@ def get_model_string(
 
     Returns:
         A pydantic-ai model string (e.g. "google:gemini-2.5-flash",
-        "openai:gpt-4o", "anthropic:claude-sonnet-4-6").
+        "openai:gpt-4o", "anthropic:claude-sonnet-4-6"). OpenAI at a custom
+        base URL gives "openai-chat:<model>".
 
     Raises:
         ValueError: If provider is unsupported or required config is missing.
@@ -145,14 +146,28 @@ def _ollama_model_string(
     return f"ollama:{model}"
 
 
+def openai_prefix(base_url: Optional[str] = None) -> str:
+    """The pydantic-ai prefix for an OpenAI model.
+
+    ``openai:`` uses the Responses API. A server at a custom base URL may offer only
+    Chat Completions, so that one gets ``openai-chat:``.
+    """
+    urls = (
+        base_url,
+        os.environ.get("SEEKNAL_ASK_OPENAI_BASE_URL"),
+        os.environ.get("OPENAI_BASE_URL"),
+    )
+    return "openai-chat" if any(url and url.strip() for url in urls) else "openai"
+
+
 def _openai_model_string(
     model: Optional[str],
     api_key: Optional[str],
     base_url: Optional[str],
 ) -> str:
-    """Build an ``openai:<model>`` string for native OpenAI or any
-    OpenAI-compatible endpoint (Azure OpenAI, Together AI, Groq, vLLM,
-    LM Studio, self-hosted proxies, …).
+    """Build an ``openai:<model>`` string for native OpenAI, or
+    ``openai-chat:<model>`` for any OpenAI-compatible endpoint (Azure OpenAI,
+    Together AI, Groq, vLLM, LM Studio, self-hosted proxies, …).
     """
     model = model or os.environ.get("SEEKNAL_ASK_MODEL", "gpt-4o")
     api_key = api_key or os.environ.get("OPENAI_API_KEY")
@@ -167,7 +182,7 @@ def _openai_model_string(
     # Bridge seeknal's custom-endpoint env var to the one pydantic-ai reads.
     if base_url:
         os.environ.setdefault("OPENAI_BASE_URL", base_url)
-    return f"openai:{model}"
+    return f"{openai_prefix(base_url)}:{model}"
 
 
 def _anthropic_model_string(

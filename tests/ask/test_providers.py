@@ -28,7 +28,9 @@ def clean_env(monkeypatch):
         "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "SEEKNAL_ASK_ANTHROPIC_BASE_URL",
         "SEEKNAL_ASK_OLLAMA_URL", "OLLAMA_BASE_URL",
     ):
-        monkeypatch.delenv(key, raising=False)
+        # Set first, so that a value the code under test sets is removed again.
+        monkeypatch.setenv(key, "")
+        monkeypatch.delenv(key)
 
 
 # ---------------------------------------------------------------------------
@@ -170,6 +172,7 @@ def test_pydantic_ai_builds_the_model_of_each_provider(monkeypatch, provider):
         ("google-gla:gemini-2.5-flash", "google:gemini-2.5-flash"),
         ("google:gemini-2.5-flash", "google:gemini-2.5-flash"),
         ("openai:gpt-4o-mini", "openai:gpt-4o-mini"),
+        ("openai-chat:gpt-4o-mini", "openai-chat:gpt-4o-mini"),
         ("ollama:llama3.1", "ollama:llama3.1"),
         ("bedrock:model", None),
         ("gemini-2.5-flash", None),
@@ -215,6 +218,40 @@ def test_openai_bridges_base_url(monkeypatch):
     assert os.environ.get("OPENAI_BASE_URL") == (
         "https://azure-openai.example/openai/deployments/x"
     )
+
+
+@pytest.mark.parametrize("source", ["argument", "SEEKNAL_ASK_OPENAI_BASE_URL", "OPENAI_BASE_URL"])
+def test_openai_with_a_custom_base_url_uses_chat_completions(monkeypatch, source):
+    """OpenAI-compatible servers may offer only Chat Completions. Nothing is sent."""
+    from pydantic_ai.models import infer_model
+
+    url = "http://127.0.0.1:9/v1"
+    monkeypatch.setenv("OPENAI_API_KEY", "sk")
+    if source != "argument":
+        monkeypatch.setenv(source, url)
+    model_string = get_model_string(
+        provider="openai", model="some-model", base_url=url if source == "argument" else None
+    )
+    assert model_string == "openai-chat:some-model"
+    model = infer_model(model_string)
+    assert type(model).__name__ == "OpenAIChatModel"
+    assert model.base_url.rstrip("/") == url
+
+
+def test_a_blank_openai_base_url_counts_as_unset(monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk")
+    monkeypatch.setenv("OPENAI_BASE_URL", " ")
+    assert get_model_string(provider="openai") == "openai:gpt-4o"
+
+
+@pytest.mark.parametrize("name", ["SEEKNAL_ASK_OPENAI_BASE_URL", "OPENAI_BASE_URL"])
+@pytest.mark.parametrize("main", ["openai-chat:some-model", "google:gemini-2.5-flash"])
+@pytest.mark.parametrize("configured", ["openai:small-model", "openai-chat:small-model"])
+def test_summarization_model_follows_the_custom_base_url(monkeypatch, name, main, configured):
+    from seeknal.ask.agents.agent import _project_summarization_model
+
+    monkeypatch.setenv(name, "http://127.0.0.1:9/v1")
+    assert _project_summarization_model(configured, main) == "openai-chat:small-model"
 
 
 def test_anthropic_model_string_requires_api_key():

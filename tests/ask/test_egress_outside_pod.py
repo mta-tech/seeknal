@@ -93,6 +93,12 @@ def test_ollama_at_a_loopback_address_is_on_this_machine(monkeypatch, url):
             {"provider": "ollama", "summarization_model": "openai:gpt-4o"},
             {"OLLAMA_BASE_URL": "http://localhost:11434"},
         ),
+        (
+            {"provider": "ollama", "summarization_model": "openai-chat:gpt-4o"},
+            {"OLLAMA_BASE_URL": "http://localhost:11434",
+             "OPENAI_BASE_URL": "http://localhost:4000"},
+        ),
+        ({"provider": "openai"}, {"OPENAI_BASE_URL": "http://localhost:4000"}),
     ],
 )
 def test_other_models_are_outside(monkeypatch, kwargs, env):

@@ -97,12 +97,17 @@ def _project_summarization_model(configured: str | None, model_string: str) -> s
     The addresses of other providers are not covered by the rules in
     ``seeknal.utils.project_env``, so a project could redirect the user's key.
     """
+    from seeknal.ask.agents.providers import openai_prefix
+
     if not configured:
         return None
-    allowed = {"google", "ollama", "openai", "anthropic", model_string.partition(":")[0]}
+    allowed = {"google", "ollama", "openai", "openai-chat", "anthropic"}
+    allowed.add(model_string.partition(":")[0])
     provider, separator, name = configured.partition(":")
     if provider == "google-gla":  # the name of this provider before pydantic-ai 2
         provider = "google"
+    if provider == "openai":  # the same API as the main model
+        provider = openai_prefix()
     if separator and provider in allowed:
         return f"{provider}:{name}"
     logger.warning(
