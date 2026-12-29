@@ -2383,7 +2383,7 @@ def _govern_step_loop(project_path: Path, project_name: Optional[str] = None) ->
         click_ctx.call_on_close(flush_governed_lineage)
 
 
-def _consolidate_entities(target_path, manifest_nodes, nodes_to_run, run_state) -> None:
+def _consolidate_entities(target_path, manifest, nodes_to_run, run_state) -> None:
     """Build the per-entity feature store after a run (best-effort)."""
     try:
         # Check if any FG nodes succeeded
@@ -2398,10 +2398,11 @@ def _consolidate_entities(target_path, manifest_nodes, nodes_to_run, run_state) 
 
         if changed_fgs:
             from seeknal.workflow.consolidation.consolidator import EntityConsolidator
+            from seeknal.workflow.runner import nodes_to_consolidate
 
             consolidator = EntityConsolidator(target_path)
             results = consolidator.consolidate_all(
-                manifest_nodes,
+                nodes_to_consolidate(manifest),
                 changed_fgs=changed_fgs,
             )
             for result in results:
@@ -2896,7 +2897,7 @@ def _run_yaml_pipeline(
 
         if not dry_run:
             _consolidate_entities(
-                target_path, _manifest.nodes, nodes_to_run, _runner.run_state
+                target_path, _manifest, nodes_to_run, _runner.run_state
             )
 
         if parallel_summary.failed_nodes > 0 or left_out:
@@ -3240,7 +3241,7 @@ def _run_yaml_pipeline(
 
     # Step 6b: Entity consolidation (best-effort)
     if not dry_run:
-        _consolidate_entities(target_path, manifest.nodes, nodes_to_run, run_state)
+        _consolidate_entities(target_path, manifest, nodes_to_run, run_state)
 
     # Step 7: Print summary
     total_duration = time.time() - start_time
@@ -7697,6 +7698,7 @@ def consolidate(
     """
     from seeknal.workflow.dag import DAGBuilder, CycleDetectedError, MissingDependencyError
     from seeknal.workflow.consolidation.consolidator import EntityConsolidator
+    from seeknal.workflow.runner import refused_reads
 
     if project is None:
         project = path.resolve().name
@@ -7712,9 +7714,19 @@ def consolidate(
 
     target_path = path / "target"
     consolidator = EntityConsolidator(target_path)
-    entities = consolidator.discover_feature_groups(manifest.nodes)
+    refused = refused_reads(manifest)
+    refused_groups = [node_id for node_id in refused if node_id.startswith("feature_group.")]
+    for node_id in refused_groups:
+        _echo_error(refused[node_id])
+    if refused_groups:
+        _echo_info(
+            "This command reads no profile. If the catalog address is in one, "
+            "'seeknal run --profile <file>' consolidates with it."
+        )
+    nodes = {node_id: node for node_id, node in manifest.nodes.items() if node_id not in refused}
+    entities = consolidator.discover_feature_groups(nodes)
 
-    for node_id, node_obj in manifest.nodes.items():
+    for node_id, node_obj in nodes.items():
         result_file = target_path / "intermediate" / f"feature_group_{node_obj.name}.parquet"
         if node_id.startswith("feature_group.") and not result_file.exists():
             _echo_warning(
@@ -7723,6 +7735,8 @@ def consolidate(
             )
 
     if not entities:
+        if refused_groups:
+            raise typer.Exit(code=1)
         _echo_info("No feature groups with an entity and results found. Run 'seeknal run' first.")
         return
 
@@ -7747,6 +7761,8 @@ def consolidate(
         _echo_error(f"Consolidated {success_count} of {len(entities)} entities")
         raise typer.Exit(code=1)
     _echo_success(f"Consolidation complete: {success_count}/{len(entities)} entities")
+    if refused_groups:
+        raise typer.Exit(code=1)
 
 
 def main():

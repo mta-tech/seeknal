@@ -113,9 +113,10 @@ If you no longer use Atlas, delete the saved config file that `seeknal auth conf
 names and run `seeknal auth logout`.
 `seeknal env apply` works the same way. `seeknal dry-run` shows no preview of such a
 source. Other runs (heartbeat, Prefect flows, `seeknal env promote --rematerialize`) fail
-on it and on every step that reads a stored copy of it. Seeknal does not ask the catalog
-of such a source whether it has new data, so `seeknal run` and heartbeat refuse it also in
-a project that has not changed.
+on it and on every step that reads a stored copy of it. The entity views in
+`target/feature_store/` leave out feature groups that read it when they are built again.
+Seeknal does not ask the catalog of such a source whether it has new data, so `seeknal run`
+and heartbeat refuse it also in a project that has not changed.
 
 ## Request access · annotate
 

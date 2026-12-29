@@ -710,3 +710,104 @@ def test_a_heartbeat_does_not_export_the_stored_copy(
     assert bool(list(project.rglob("out.csv"))) is not refused
     if refused:
         assert "may be an Atlas table" in exposure.error
+
+
+# -- the entity view holds no stored copy of a refused source --------------------------
+
+
+def _write_group(project: Path, name: str, source: str, value: str) -> None:
+    write(project / "seeknal" / "feature_groups" / f"{name}.yml",
+          f"kind: feature_group\nname: {name}\n"
+          "entity:\n  name: customer\n  join_keys: [customer_id]\n"
+          "materialization:\n  event_time_col: event_time\n"
+          f"inputs:\n  - ref: source.{source}\n"
+          "transform: |\n  SELECT 'C1' AS customer_id, TIMESTAMP '2026-01-01' AS event_time, "
+          f"{value} AS v FROM source.{source}\n")
+
+
+@pytest.fixture
+def two_groups(requests_sent, project, monkeypatch):
+    """One entity with a feature group on a CSV and one on the Iceberg source, both run."""
+    _write_group(project, "own", "orders", "SUM(amount)")
+    _write_group(project, "at", "events", "MAX(id)")
+    with monkeypatch.context() as before:
+        before.setattr(SourceExecutor, "_load_iceberg", _load_events)
+        assert invoke("run").exit_code == 0
+        assert _dag_runner(project).run(full=True).failed_nodes == 0
+    assert _entity_groups(project) == {"own", "at"}
+    requests_sent.clear()
+    return project
+
+
+def _entity_groups(project: Path) -> set[str]:
+    folder = project / "target" / "feature_store" / "customer"
+    with duckdb.connect() as con:
+        rows = con.execute(f"DESCRIBE SELECT * FROM '{folder / 'features.parquet'}'").fetchall()
+    groups = {row[0] for row in rows} - {"customer_id", "event_time"}
+    assert set(json.loads((folder / "_entity_catalog.json").read_text())["feature_groups"]) == groups
+    return groups
+
+
+def _consolidate_with(project: Path, way: str) -> str:
+    """Build the entity again as ``way`` does; returns the output of a command."""
+    if way == "dag_runner":
+        _dag_runner(project).run(continue_on_error=True)
+    elif way == "prefect":
+        from seeknal.workflow.prefect_integration import PrefectNodeResult, _run_consolidation
+
+        results = [PrefectNodeResult("feature_group.own", "success")]
+        _run_consolidation(_dag_runner(project), results, MagicMock())
+    else:
+        return " ".join(invoke(*way.split()).output.split())
+    return ""
+
+
+WAYS = ["run", "run --parallel", "run --nodes feature_group.own", "dag_runner", "prefect",
+        "consolidate"]
+
+
+@pytest.mark.parametrize("way", WAYS)
+def test_the_entity_leaves_out_a_group_that_reads_a_refused_source(
+    two_groups, requests_sent, monkeypatch, way
+):
+    monkeypatch.setenv("ATLAS_API_URL", ATLAS)
+    _write_group(two_groups, "own", "orders", "SUM(amount) + 1")
+
+    _consolidate_with(two_groups, way)
+
+    assert _entity_groups(two_groups) == {"own"}
+    assert requests_sent == []
+
+
+@pytest.mark.parametrize("way", WAYS)
+def test_the_entity_keeps_a_group_on_a_catalog_of_your_own(two_groups, monkeypatch, way):
+    monkeypatch.setenv("ATLAS_API_URL", ATLAS)
+    monkeypatch.setenv("SEEKNAL_OWN_ICEBERG_CATALOGS", CATALOG)
+    _write_group(two_groups, "own", "orders", "SUM(amount) + 1")
+
+    _consolidate_with(two_groups, way)
+
+    assert _entity_groups(two_groups) == {"own", "at"}
+
+
+def test_consolidate_names_the_group_it_leaves_out(two_groups, monkeypatch):
+    monkeypatch.setenv("ATLAS_API_URL", ATLAS)
+
+    result = invoke("consolidate")
+
+    output = " ".join(result.output.split())
+    assert result.exit_code == 1, result.output
+    assert "feature_group.at does not use its stored copy" in output
+    assert "--own-iceberg-catalog" in output
+    assert "customer: 1 FGs" in output
+
+
+def test_consolidate_with_only_refused_groups_does_not_suggest_a_run(two_groups, monkeypatch):
+    monkeypatch.setenv("ATLAS_API_URL", ATLAS)
+    (two_groups / "seeknal" / "feature_groups" / "own.yml").unlink()
+
+    result = invoke("consolidate")
+
+    assert result.exit_code == 1, result.output
+    assert "feature_group.at does not use its stored copy" in " ".join(result.output.split())
+    assert "Run 'seeknal run' first" not in result.output

@@ -148,6 +148,15 @@ def refused_reads(manifest: Any) -> Dict[str, str]:
     return refused
 
 
+def nodes_to_consolidate(manifest: Any) -> Dict[str, Any]:
+    """The nodes whose stored results may go into the entity views: all but ``refused_reads``."""
+    refused = refused_reads(manifest)
+    for node_id, message in refused.items():
+        if node_id.startswith("feature_group."):
+            logger.warning(message)
+    return {node_id: node for node_id, node in manifest.nodes.items() if node_id not in refused}
+
+
 class DAGRunner:
     """
     Main orchestrator for DAG execution.
@@ -1115,7 +1124,7 @@ class DAGRunner:
 
             consolidator = EntityConsolidator(self.target_path)
             results = consolidator.consolidate_all(
-                self.manifest.nodes,
+                nodes_to_consolidate(self.manifest),
                 changed_fgs=changed_fgs,
             )
 
