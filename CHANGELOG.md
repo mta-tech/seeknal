@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.17.0]
+
+See the [2.17.0 release notes](docs/releases/2.17.0.md).
+
+### Added
+- `seeknal repl` Atlas mode (`--atlas`, `.atlas`, `.local`): query Atlas tables as the signed-in user through the BI query API, with access rules and masking applied by Atlas. It is the default for the interactive REPL once a portal address is set; `--local` keeps local data.
+
+### Changed
+- **Breaking:** `seeknal repl` no longer attaches the Atlas warehouse as `atlas.<namespace>.<table>` with a service account. Use Atlas mode, which reads as the signed-in user.
+- **Breaking:** once an Atlas address is set (`ATLAS_API_URL`, `ATLAS_PORTAL_URL`, `SEEKNAL_API_URL`, `ATLAS_CATALOG_URL`, `seeknal auth config set` or `seeknal auth login`), `seeknal run`, `seeknal env apply`, `seeknal dry-run` previews and other local reads of a source no longer read an Iceberg catalog with local or service-account credentials, also with Atlas rules off. List a catalog you run yourself with `seeknal auth config set --own-iceberg-catalog <address>` or `SEEKNAL_OWN_ICEBERG_CATALOGS` in your shell. Without an Atlas address nothing changes.
+- With Atlas rules on, the same Iceberg sources are also not read by `seeknal dry-run` previews or by runs that do not go through `seeknal run`, such as heartbeat runs and Prefect flows.
+- **Breaking:** Seeknal Ask sends no values from Atlas tables to a model outside this machine unless `ATLAS_ASK_EGRESS_TIER`, set in your own environment (a project `.env` cannot set it), allows it. A local model behind a proxy counts as outside. With such a model Ask does not attach the Atlas catalog (nor, once an Atlas address is set, an Iceberg catalog you have not listed with `--own-iceberg-catalog`) and `query_atlas_table` runs no query. See [governed mode](docs/ask/governed-mode.md#outside-a-governed-pod).
+- **Breaking:** Iceberg materialization has no built-in catalog address or sign-in settings any more. It reads them from the configuration and stops with an error that names the missing setting before it opens a connection.
+
 ## [2.16.1]
 
 See the [2.16.1 release notes](docs/releases/2.16.1.md).
