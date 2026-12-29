@@ -537,6 +537,20 @@ def _resolve_mode(
             "labels": raw_labels,
             "dropped": dropped,
         }
+    else:
+        # The same Atlas access check and masking as execute_sql.
+        from seeknal.integrations.atlas_client import AtlasPolicyDenied
+        from seeknal.integrations.atlas_governance import (
+            create_governance_gate_from_env,
+            govern_query,
+        )
+
+        try:
+            sql_rows = govern_query(
+                create_governance_gate_from_env(), sql=sql, columns=sql_columns, rows=sql_rows
+            )
+        except AtlasPolicyDenied as denial:
+            return f"Access denied by Atlas governance policy: {denial}"
 
     return list(sql_columns), [list(row) for row in sql_rows], sql, dropped
 
