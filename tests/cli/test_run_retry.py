@@ -9,6 +9,8 @@ from typer.testing import CliRunner
 from seeknal.cli.main import app
 from seeknal.dag.manifest import Manifest, Node, NodeType
 from seeknal.workflow.executors.base import ExecutionStatus, ExecutorExecutionError, ExecutorResult
+from seeknal.workflow.materialization.dispatcher import MaterializationDispatcher
+from seeknal.workflow.materialization.operations import WriteResult
 from seeknal.workflow.runner import DAGRunner
 
 runner = CliRunner()
@@ -196,6 +198,44 @@ def test_retry_suppressed_when_iceberg_commit_requires_reconciliation(sql_projec
     assert calls["broken"] == 1
     assert "reconciliation" in result.output.lower()
     assert "Retry 1/2..." not in result.output
+
+
+def _two_iceberg_targets(project: Path, first_mode: str):
+    (project / "seeknal" / "transforms" / "broken.yml").write_text(
+        "kind: transform\nname: broken\ninputs:\n  - ref: source.orders\n"
+        "transform: SELECT * FROM source.orders\n"
+        "materializations:\n"
+        f"  - {{type: iceberg, table: lake.sales.first, mode: {first_mode}}}\n"
+        "  - {type: iceberg, table: lake.sales.second, mode: append}\n"
+    )
+    writes = []
+
+    def write(self, con, view_name, target):
+        writes.append(target["table"])
+        if target["table"].endswith("second"):
+            raise RuntimeError("catalog unreachable")
+        return WriteResult(success=True, row_count=2)
+
+    return writes, patch.object(MaterializationDispatcher, "_materialize_iceberg", write)
+
+
+def test_retry_does_not_append_rows_a_second_time(sql_project: Path):
+    writes, patched = _two_iceberg_targets(sql_project, "append")
+    with patched:
+        result = runner.invoke(app, ["run", "--retry", "2"])
+
+    assert result.exit_code != 0
+    assert writes == ["lake.sales.first", "lake.sales.second"]
+    assert "appended" in result.output
+
+
+def test_retry_repeats_a_step_that_replaces_its_rows(sql_project: Path):
+    writes, patched = _two_iceberg_targets(sql_project, "overwrite")
+    with patched:
+        result = runner.invoke(app, ["run", "--retry", "2"])
+
+    assert result.exit_code != 0
+    assert writes.count("lake.sales.first") == 3
 
 
 def test_dag_runner_retries_without_continue_on_error(tmp_path: Path):

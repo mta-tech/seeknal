@@ -206,6 +206,32 @@ export KEYCLOAK_CLIENT_ID=duckdb
 export KEYCLOAK_CLIENT_SECRET=your-client-secret
 ```
 
+### Required Settings
+
+Before it opens a connection, `seeknal run` checks that each Iceberg target has:
+
+- a catalog address: `catalog_uri` on the target, `materialization.catalog.uri` or
+  `source_defaults.iceberg.catalog_uri` in `profiles.yml`, or `LAKEKEEPER_URI` /
+  `LAKEKEEPER_URL`;
+- a warehouse: `warehouse` on the target, `materialization.catalog.warehouse` or
+  `source_defaults.iceberg.warehouse` in `profiles.yml`, or `LAKEKEEPER_WAREHOUSE`;
+- complete sign-in settings: a `bearer_token` in the profile, or all of
+  `KEYCLOAK_TOKEN_URL`, `KEYCLOAK_CLIENT_ID` and `KEYCLOAK_CLIENT_SECRET`. Leave all
+  three unset for a catalog that needs no sign-in.
+
+If a setting is missing, the node fails in every write mode, the error names each
+missing setting, and the run exits non-zero. There are no built-in values.
+
+A setting may refer to an environment variable as `${NAME}`, `${NAME:default}` or
+`$NAME`, on the target and in `profiles.yml`. A reference to an unset variable
+counts as a missing setting, and the error names the variable. When
+`materialization.catalog.uri` contains a `${...}` reference, the address is read from
+`LAKEKEEPER_URI` or `LAKEKEEPER_URL`.
+
+`AWS_ENDPOINT_URL` is optional. Without it, Seeknal leaves DuckDB's S3 settings alone.
+
+`IcebergMaterializationHelper` in Python reads the same settings.
+
 ### Per-Node Override
 
 Override global settings for specific nodes in YAML:
@@ -475,14 +501,19 @@ unknown. Reconcile the target snapshot and data before rerunning such a batch.
 An identical successful upsert can be rerun without creating duplicate logical
 rows, but this is not an exactly-once scheduling guarantee.
 
+### Failed Writes
+
 Failures expose a `failure_category` through `WriteError` and per-target dispatch
 results: `preflight_failed`, `conflict`, or `commit_unknown` (and `write_failed` /
-`preflight_failed` for PostgreSQL targets). An Iceberg advanced-mode failure or a
-PostgreSQL target failure (which is required by default unless `required: false`
-is set on the PostgreSQL target) makes the pipeline node fail and `seeknal run`
-(sequential and `--parallel`) exit non-zero. Note the asymmetry: Iceberg basic
-`append`/`overwrite` targets remain best-effort, whereas Iceberg advanced modes
-(`upsert`, `insert_overwrite`) and `postgresql` targets are required by default.
+`preflight_failed` for PostgreSQL targets). A failed Iceberg target, in every mode, or
+a failed PostgreSQL target (unless `required: false` is set on it) makes the pipeline
+node fail and `seeknal run` (sequential and `--parallel`) exit non-zero. For incomplete
+Iceberg settings, see [Required settings](#required-settings).
+
+With `commit_unknown` the rows may have been written although the step failed. Check the
+table's current snapshot before you run the step again, above all with `mode: append`.
+`seeknal run --retry` does not repeat such a step, and neither one where another target
+already has its rows appended.
 When a node defines multiple `materializations:` targets, all targets still run
 in list order and targets that succeeded are not rolled back; per-target outcomes
 are recorded in the result metadata so partial success is visible.
@@ -640,8 +671,8 @@ materialization:
 
 | Field | Type | Required | Default | Description |
 |-------|------|----------|---------|-------------|
-| `enabled` | boolean | Yes | `false` | Enable materialization for this node |
-| `table` | string | When enabled | - | Fully qualified table name (`catalog.namespace.table`) |
+| `enabled` | boolean | No | `true` when `table` is set (YAML), `false` (Python decorator) | Write this node to the table. Set `false`, without quotes, to turn it off |
+| `table` | string | When enabled | - | Fully qualified table name (`catalog.namespace.table`). A block without `type` and `table` writes nothing |
 | `mode` | string | No | `append` | `append`, `overwrite`, `upsert`, or `insert_overwrite` |
 | `create_table` | boolean | No | `true` | Auto-create table if it doesn't exist |
 | `unique_keys` | list[string] | For `upsert` | - | Stable source/target key columns |
@@ -1038,6 +1069,12 @@ curl -s -X POST "http://localhost:8181/management/v1/warehouse/{warehouse-uuid}/
 1. Verify catalog URI is accessible: `curl http://localhost:8181/health`
 2. Check environment variables: `env | grep LAKEKEEPER`
 3. Validate configuration: `seeknal iceberg validate-materialization --profile profiles.yml`
+
+### Missing Settings
+
+**Problem:** `Iceberg materialization needs these settings: ...`
+
+**Solution:** Set the settings that the error names. See [Required settings](#required-settings).
 
 ### OAuth2 Token Issues
 

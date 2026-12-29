@@ -511,9 +511,13 @@ class ProfileLoader:
                 profile[key] = "\x00" * len(profile[key])
                 del profile[key]
 
-    def load_profile(self) -> MaterializationConfig:
+    def load_profile(self, *, check_catalog: bool = True) -> MaterializationConfig:
         """
         Load materialization profile from profiles.yml.
+
+        Args:
+            check_catalog: False when the caller resolves and checks the catalog
+                settings itself, or does not use them
 
         Returns:
             MaterializationConfig with profile settings
@@ -573,7 +577,7 @@ class ProfileLoader:
         )
 
         # Validate config
-        config.validate(require_fields=False)
+        config.validate(require_fields=False, check_catalog=check_catalog)
 
         return config
 
@@ -775,7 +779,7 @@ class ProfileLoader:
             ConfigurationError: If configuration is invalid
             CredentialError: If credentials cannot be loaded
         """
-        config = self.load_profile()
+        config = self.load_profile(check_catalog=False)
 
         if config.enabled:
             # Validate catalog connectivity
@@ -803,7 +807,7 @@ class ProfileLoader:
         if catalog.type == CatalogType.REST:
             try:
                 import requests  # ty: ignore[unresolved-import]
-                from urllib3.exceptions import RequestException  # ty: ignore[unresolved-import]
+                from requests.exceptions import RequestException  # ty: ignore[unresolved-import]
 
                 # Test connection with timeout
                 response = requests.get(

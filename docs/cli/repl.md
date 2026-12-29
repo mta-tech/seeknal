@@ -38,7 +38,8 @@ the REPL automatically registers your pipeline data at startup:
 1. **Intermediate parquets** from `target/intermediate/` are registered as views
 2. **Consolidated entity parquets** from `target/feature_store/` as `entity_{name}` views
 3. **PostgreSQL connections** from `profiles.yml` are attached read-only
-4. **Iceberg catalogs** from `profiles.yml` are attached via REST API
+4. **Iceberg catalogs** from `profiles.yml` are attached via REST API, except one that
+   may be an [Atlas catalog](#atlas-catalog)
 
 Each phase runs independently — a PostgreSQL timeout won't prevent parquet
 files from being available. A startup banner shows registration counts and
@@ -54,6 +55,8 @@ last pipeline run date.
 | `--format`, `-f` | TEXT | `table` | Output format for `--exec`: `table`, `json`, `csv` |
 | `--output`, `-o` | PATH | None | Export `--exec` results to file (.csv, .json, .parquet) |
 | `--limit` | INT | None | Limit number of result rows for `--exec` |
+| `--atlas` | FLAG | off | Query Atlas as the signed-in user ([Atlas mode](#atlas-mode)) |
+| `--local`, `--lokal` | FLAG | off | Query local data even when Atlas is set up |
 
 ## Examples
 
@@ -156,19 +159,80 @@ project root or the default location (`~/.seeknal/profiles.yml`):
 seeknal repl --profile ./profiles-dev.yml
 ```
 
+## Atlas mode
+
+In Atlas mode each statement runs in Atlas as you: Atlas checks your access,
+masks and filters rows on the server, limits how many it returns and records the
+query. It uses the login from `seeknal auth login`, through the same API that BI
+tools use. Your Atlas administrator must allow the `seeknal-cli` client for that API.
+
+```bash
+seeknal auth config set --host <atlas-host>   # once
+seeknal auth login
+seeknal repl                                  # opens in Atlas mode
+seeknal repl --atlas -e "SELECT * FROM sales.orders" --format json
+```
+
+| Situation | What `seeknal repl` does |
+|-----------|--------------------------|
+| Atlas not set up | Local data, as without Atlas |
+| Set up and signed in | Atlas mode. `.local` (or `.lokal`) switches to local data, `.atlas` back |
+| Set up, not signed in or login expired | Says to run `seeknal auth login`; `.local` still works |
+| Atlas unreachable or refuses | The query fails. It is not run on local data |
+| `--env`, `--profile` or input from a pipe | Local data, unless `--atlas` is given |
+| `--exec` | Local data, unless `--atlas` is given |
+
+"Set up" means a portal address in your own settings: `portal_url` saved by
+`seeknal auth config set`, or `ATLAS_PORTAL_URL` in your shell. An address in a
+project's `.env` is ignored. Without a portal, give the address of the service that
+offers the BI query API. `--portal-url` needs `--host` or `--api-url` in the same command,
+and the command saves the sign-in settings again, so repeat a custom `--keycloak-issuer`
+or `--client-id`:
+
+```bash
+seeknal auth config set --host https://<atlas-host> --portal-url https://<address>
+```
+
+With `--host https://<atlas-host>` the derived addresses are https too. Atlas mode also
+works with an http address, but then your login and the rows travel unencrypted, and it
+says so on stderr (not for an address on this machine). An address that contains a user
+name or password is refused.
+
+- Read-only, in the SQL dialect of the Atlas query engine, which can differ from DuckDB.
+- 1,000 rows unless `--limit` asks for more; at most 10,000. The output says when
+  Atlas cut a result off and which columns it masked.
+- The numbers of a column have one type: exact decimals for a decimal column, floats for a
+  float column. JSON output writes decimals as text, as in local mode.
+- Two result columns with the same name are an error. Give each its own name with `AS`.
+- `.tables` and `.schema <table>` show only what you may read.
+- Nothing is saved to disk unless you pass `--output`. History is kept apart from
+  local history and only you can read it.
+- Press Ctrl+C to cancel a running query.
+- Seeknal Ask has no tool for Atlas mode, and code it runs gets no Atlas address or
+  login unless Atlas rows are allowed for the model (see the limit in
+  [Outside a governed pod](../ask/governed-mode.md#outside-a-governed-pod)).
+- One query cannot join Atlas and local data.
+
 ## Atlas Catalog
 
-When Atlas is connected (`ATLAS_API_URL` or `seeknal auth login`),
-`seeknal repl` (interactive and `-e`) lists the Atlas governed catalog and, when
-`LAKEKEEPER_URI` is configured, attaches it so datasets are queryable as
-`atlas.<namespace>.<table>`. Attaching is best-effort: an unreachable Atlas
-prints a warning and the rest of the REPL still works.
+`seeknal repl` no longer attaches the Atlas warehouse with the service account in
+your environment. Read Atlas tables in [Atlas mode](#atlas-mode).
 
-Other commands that build the same DuckDB session programmatically (Seeknal
-Ask, `seeknal ask test`, `seeknal source`, `seeknal document`) attach the Atlas
-catalog only when governance is opted in (`ATLAS_GOVERNANCE=enforce` or
-`seeknal auth config set --governance`). Merely configuring Atlas never makes
-them contact it.
+The same holds for the Iceberg catalog in the project's `profiles.yml`. Once an Atlas
+address is set or an Atlas login is stored, local mode attaches it only when you listed
+it as your own, and otherwise says so at startup:
+
+```bash
+seeknal auth config set --own-iceberg-catalog <address>
+```
+
+This is the rule of `seeknal run`; see [Atlas datasets](../atlas-dataset-cli.md).
+`seeknal source sync` and `seeknal source test` follow it too.
+
+Seeknal Ask and `seeknal ask test` attach the Atlas catalog when governance is opted in
+(`ATLAS_GOVERNANCE=enforce` or `seeknal auth config set --governance`) and the model may
+receive its values; see [governed mode](../ask/governed-mode.md#outside-a-governed-pod).
+Merely configuring Atlas never makes them contact it.
 
 ## REPL Commands
 
@@ -179,6 +243,7 @@ them contact it.
 | `.sources` | List registered pipeline sources |
 | `.schema <table>` | Show table column details |
 | `.duckdb` | Switch back to DuckDB query mode |
+| `.atlas` | Switch to Atlas mode |
 | `.quit` | Exit the REPL |
 | `.help` | Show available commands |
 

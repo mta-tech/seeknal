@@ -323,6 +323,18 @@ def _capture_authorization_code(port: int, *, timeout: float = _CALLBACK_TIMEOUT
     return result
 
 
+def _refuse_login_in_address(**addresses: Optional[str]) -> None:
+    """Exit when an address contains a user name or password, without printing it."""
+
+    for option, address in addresses.items():
+        if address and "@" in address:
+            echo_error(
+                f"--{option.replace('_', '-')} contains a user name or password. Give the "
+                "address without them, then sign in with `seeknal auth login`."
+            )
+            raise typer.Exit(1)
+
+
 @auth_app.command("login")
 def login(
     no_browser: bool = typer.Option(
@@ -352,6 +364,7 @@ def login(
     success; exits with code 1 on any failure.
     """
 
+    _refuse_login_in_address(host=host, api_url=api_url)
     if host or api_url:
         current = atlas_config()
         cfg = replace(
@@ -366,6 +379,12 @@ def login(
         )
 
     issuer = _issuer()
+    if "@" in issuer:
+        echo_error(
+            "The sign-in address (KEYCLOAK_ISSUER, else keycloak_issuer in the saved config) "
+            "contains a user name or password. Give the address without them."
+        )
+        raise typer.Exit(1)
     client_id = _client_id()
     port = _redirect_port()
     redirect_uri = _redirect_uri(port)
@@ -485,7 +504,8 @@ def config_set(
     host: Optional[str] = typer.Option(
         None,
         "--host",
-        help="Atlas host; derives api :8000, portal :4200, keycloak :8080/realms/<realm>.",
+        help="Atlas host; derives api :8000, portal :4200, keycloak :8080/realms/<realm>. "
+        "With https://<host> the derived addresses are https too.",
     ),
     api_url: Optional[str] = typer.Option(
         None, "--api-url", help="Atlas API URL (derives portal/keycloak from its host)."
@@ -507,9 +527,9 @@ def config_set(
         None,
         "--own-iceberg-catalog",
         help="An Iceberg catalog you run yourself (URL or host[:port]); repeat for more. "
-        "With Atlas rules on, every other Iceberg catalog counts as Atlas. "
-        "Replaces the saved list; default: keep it. Without --host/--api-url only the "
-        "list changes.",
+        "Once an Atlas address is set, every other Iceberg catalog counts as Atlas. "
+        "Replaces the saved list; default: keep it. SEEKNAL_OWN_ICEBERG_CATALOGS in your "
+        "shell is used instead of the list. Without --host/--api-url only the list changes.",
     ),
     clear_own_iceberg_catalogs: bool = typer.Option(
         False,
@@ -525,6 +545,9 @@ def config_set(
     unless ``--governance`` is given (or ``ATLAS_GOVERNANCE=enforce`` is set).
     """
 
+    _refuse_login_in_address(
+        host=host, api_url=api_url, portal_url=portal_url, keycloak_issuer=keycloak_issuer
+    )
     current = atlas_config()
     if own_iceberg_catalog and clear_own_iceberg_catalogs:
         echo_error("Give --own-iceberg-catalog or --clear-own-iceberg-catalogs, not both.")
@@ -594,6 +617,8 @@ def config_show() -> None:
             value, source = file_value, "config"
         else:
             value, source = "(unset)", "default"
+        if "@" in value:
+            value = "(contains a user name or password; not shown)"
         typer.echo(f"  {label:16}: {value}  [{source}]")
     env_gov = os.getenv("ATLAS_GOVERNANCE", "").strip()
     if env_gov:

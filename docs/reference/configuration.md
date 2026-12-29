@@ -294,6 +294,16 @@ For dispatcher writes, catalog endpoint and warehouse resolution is:
 3. Profile `source_defaults.iceberg.catalog_uri` / `warehouse`.
 4. Environment fallback (`LAKEKEEPER_URI`, then `LAKEKEEPER_URL`; `LAKEKEEPER_WAREHOUSE`).
 
+A target without an address or a warehouse fails its node before Seeknal opens a
+connection. The same applies when only some of `KEYCLOAK_TOKEN_URL`,
+`KEYCLOAK_CLIENT_ID` and `KEYCLOAK_CLIENT_SECRET` are set and the profile has no
+`bearer_token`; with none of them, Seeknal connects without sign-in. The error
+names each missing setting. `${NAME}`, `${NAME:default}` and `$NAME` work on the
+target and in the profile; a reference to an unset variable is a missing setting.
+One exception: when `materialization.catalog.uri` contains a `${...}` reference, the
+address is read from `LAKEKEEPER_URI` or `LAKEKEEPER_URL`, whatever name or default
+the reference gives. `$NAME` works there as described.
+
 Write results expose `input_row_count` (before the conditional filter),
 `row_count` (accepted input), `inserted_row_count`, `updated_row_count`,
 `skipped_by_condition`, and `skipped_not_matched`. Accepted but identical rows
@@ -345,6 +355,16 @@ catalogs: align the values before upgrading. Explicit per-source/per-target or
 profile endpoints still take precedence over environment fallback. Catalog URI
 lookup accepts the two names above; arbitrary `${VAR}` placeholders elsewhere
 in a profile still resolve the variable they name.
+
+### Atlas
+
+Set these in your own shell. A project's `.env` cannot set them.
+
+| Variable | Description | Usage |
+|----------|-------------|-------|
+| `ATLAS_API_URL`, `ATLAS_PORTAL_URL`, `SEEKNAL_API_URL`, `ATLAS_CATALOG_URL` | Addresses of Atlas services | Once one of them is set, local runs read an Iceberg source only from a catalog you list as your own. An address saved with `seeknal auth config set` and a stored `seeknal auth login` count too |
+| `SEEKNAL_OWN_ICEBERG_CATALOGS` | Iceberg catalogs you run yourself, separated by commas | URL or `host[:port]`. Used instead of the list saved with `seeknal auth config set --own-iceberg-catalog`. See [Atlas datasets](../atlas-dataset-cli.md#use-a-governed-dataset-in-a-pipeline) |
+| `ATLAS_ASK_EGRESS_TIER` | How much of the data in Atlas tables Seeknal Ask may send to its model: `E0`, `E1`, `E2` or `E3` | Default outside Atlas: `E3` for a model on this machine, `E0` for any other. See [governed mode](../ask/governed-mode.md#outside-a-governed-pod) |
 
 ### Application Configuration Overrides
 

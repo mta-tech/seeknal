@@ -150,6 +150,8 @@ def test_dispatcher_iceberg_write_ungoverned_skips_check_write(monkeypatch):
         "type": "iceberg",
         "table": "warehouse.analytics.monthly_revenue",
         "mode": "append",
+        "catalog_uri": "https://catalog.example.test",
+        "warehouse": "sales",
     }
 
     with patch("seeknal.workflow.materialization.operations.write_to_iceberg") as mock_write:

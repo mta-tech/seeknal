@@ -24,6 +24,7 @@ from seeknal.ask.atlas_governed import (
     parse_atlas_block,
     redact_ask_session,
 )
+from seeknal.ask.egress import EgressTier
 from seeknal.cli.gateway import _process_http_work_item
 
 ASK_SESSION_SENTINEL = "ask_sess_eyJhbGciOiJFUzI1NiJ9.worker_test_sentinel_7744"
@@ -139,6 +140,8 @@ def _set_fake_tool_ctx(
         project_path=tmp_path,
         atlas_context=atlas_ctx,
         atlas_transport=transport,
+        # These tests are about the catalog calls; see test_egress_outside_pod.py.
+        atlas_egress_tier=EgressTier.E3,
     )
     set_tool_context(ctx)
     return ctx

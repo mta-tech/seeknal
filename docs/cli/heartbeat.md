@@ -78,6 +78,10 @@ The losing tick is recorded as `{status: "skipped", reason: "tick-in-flight"}`.
 | ExposureExecutor failure | `exposure[].status = failed`. Daemon continues. |
 | Classifier LLM outage (v0.5) | Fallback to deterministic `ingested.<stem>` with a warning. |
 
+Once an Atlas address is set or an Atlas login is stored, a tick fails on an Iceberg
+source whose catalog you have not listed as your own, and on every step and exposure
+that reads it. See [`seeknal run`](run.md#iceberg-sources-and-atlas).
+
 ## Run record schema (AC4)
 
 ```json

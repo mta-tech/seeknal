@@ -96,6 +96,23 @@ def is_restricted_project_path(path: Path, project_root: Path) -> bool:
     )
 
 
+def outside_governed_folder(path: Path, project_root: Path, *folders: str) -> bool:
+    """Whether a governed session must leave ``path`` out: its real place is in none of
+    ``folders``. Outside governed mode the answer is always False.
+    """
+    from seeknal.ask.agents.tools._context import get_tool_context
+    from seeknal.ask.governed import is_governed
+
+    if not is_governed():
+        try:
+            if getattr(get_tool_context(), "is_governed", False) is not True:
+                return False
+        except RuntimeError:
+            return False
+    root, target = project_root.resolve(), path.resolve()
+    return not any(target.is_relative_to(root / folder) for folder in folders)
+
+
 def validate_project_path(path: str, project_path: Path) -> Path:
     """Validate and resolve a file path with defense-in-depth.
 

@@ -147,6 +147,23 @@ class TestManifestDiff:
 
         assert "2" in summary or "added" in summary.lower()
 
+    @pytest.mark.parametrize("new_config, changed", [
+        ({"materialization": {"offline": True}}, False),
+        ({"materialization": {"offline": False}}, True),
+        ({"materialization": {"offline": True}, "materializations": [{"table": "a.b.c"}]}, True),
+    ])
+    def test_diff_ignores_a_list_that_repeats_materialization(self, new_config, changed):
+        """Older versions stored every materialization block a second time as a list."""
+        block = {"offline": True}
+        manifests = []
+        for config in ({"materialization": block, "materializations": [block]}, new_config):
+            manifest = Manifest(project="test")
+            manifest.add_node(
+                Node(id="source.a", name="a", node_type=NodeType.SOURCE, config=config)
+            )
+            manifests.append(manifest)
+        assert ManifestDiff.compare(*manifests).has_changes() is changed
+
 
 class TestSQLAwareChangeCategorization:
     """Test SQL-aware change categorization."""

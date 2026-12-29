@@ -503,7 +503,11 @@ def _resolve_mode(
             ctx, sql, limit=CHART_MAX_ROWS
         )
     except Exception as exc:
-        return format_tool_error(classify_duckdb_error(str(exc)), str(exc))
+        from seeknal.ask.governed import error_text_for_model
+
+        return format_tool_error(
+            classify_duckdb_error(str(exc)), error_text_for_model(ctx, exc, sql)
+        )
 
     dropped = []
     from seeknal.ask.governed import is_governed
@@ -533,6 +537,20 @@ def _resolve_mode(
             "labels": raw_labels,
             "dropped": dropped,
         }
+    else:
+        # The same Atlas access check and masking as execute_sql.
+        from seeknal.integrations.atlas_client import AtlasPolicyDenied
+        from seeknal.integrations.atlas_governance import (
+            create_governance_gate_from_env,
+            govern_query,
+        )
+
+        try:
+            sql_rows = govern_query(
+                create_governance_gate_from_env(), sql=sql, columns=sql_columns, rows=sql_rows
+            )
+        except AtlasPolicyDenied as denial:
+            return f"Access denied by Atlas governance policy: {denial}"
 
     return list(sql_columns), [list(row) for row in sql_rows], sql, dropped
 

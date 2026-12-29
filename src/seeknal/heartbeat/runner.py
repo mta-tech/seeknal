@@ -349,6 +349,7 @@ class HeartbeatRunner:
                 ExposureExecutor,
             )
             from seeknal.workflow.manifest_builder import build_manifest_from_dag
+            from seeknal.workflow.runner import refused_reads
             from seeknal.dag.manifest import NodeType
         except Exception as exc:  # noqa: BLE001
             errors.append(f"Exposure imports failed: {exc}")
@@ -378,10 +379,19 @@ class HeartbeatRunner:
         exposures = [
             n for n in manifest.nodes.values() if n.node_type == NodeType.EXPOSURE
         ]
+        refused = refused_reads(manifest)
         for node in exposures:
             target = str(node.config.get("target", "?")) if node.config else "?"
             raw_type = node.config.get("type") if node.config else None
             exposure_type = raw_type.strip().lower() if isinstance(raw_type, str) else ""
+            if node.id in refused:
+                errors.append(f"Exposure {node.id} failed: {refused[node.id]}")
+                results.append(
+                    ExposureResult(
+                        node=node.id, target=target, status="failed", error=refused[node.id]
+                    )
+                )
+                continue
             try:
                 executor = ExposureExecutor(node, exec_context)
                 exec_result = executor.run()

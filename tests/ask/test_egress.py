@@ -451,7 +451,7 @@ def test_governed_execute_sql_all_columns_withheld_renders_short_message(
     assert "|  |" not in result
     assert "Acme Corp" not in result
     assert "All result columns were withheld by egress tier E1: `id` (phi), `customer` (phi)." in result
-    assert "2 rows" in result
+    assert "2 rows" not in result
     assert "Ask an administrator about the egress policy if you need these values." in result
 
 
@@ -501,8 +501,83 @@ def test_governed_visualize_chart_all_columns_withheld_returns_message_no_chart(
 
     # Returns withheld message instead of error or chart
     assert "All result columns were withheld by egress tier E1: `patient` (phi), `diagnosis` (phi)." in result
-    assert "3 rows" in result
+    assert "3 rows" not in result
     assert "Ask an administrator about the egress policy if you need these values." in result
     # No chart payload is registered
     assert ctx.pending_visualization is None
 
+
+
+# ---------------------------------------------------------------------------
+# 9. Duplicate column names
+# ---------------------------------------------------------------------------
+
+_PHI = {"name": "x", "classification": "phi", "masked": False}
+_MASKED = {"name": "x", "classification": "phi", "masked": True}
+_FREE = {"name": "x", "classification": None, "masked": False}
+_OTHER = {"name": "y", "classification": None, "masked": False}
+
+
+@pytest.mark.parametrize(
+    "tier, labels, kept",
+    [
+        ("E1", [_PHI, _FREE], (1,)),
+        ("E1", [_FREE, _PHI], (0,)),
+        ("E1", [_FREE, _FREE], (0, 1)),
+        ("E2", [_PHI, _MASKED], (1,)),
+        ("E2", [_MASKED, _PHI], (0,)),
+        ("E2", [_PHI, _FREE], (1,)),
+    ],
+)
+def test_duplicate_names_are_matched_by_position(tier, labels, kept):
+    row = ("first", "second")
+    columns, rows, dropped = filter_result(["x", "x"], [row], labels, tier)
+    assert columns == ["x"] * len(kept)
+    assert rows == [tuple(row[i] for i in kept)]
+    assert len(dropped) == 2 - len(kept)
+
+
+@pytest.mark.parametrize(
+    "tier, labels",
+    [
+        ("E1", [_OTHER, _PHI, _FREE]),
+        ("E1", [_OTHER, _FREE, _PHI]),
+        ("E2", [_OTHER, _PHI, _MASKED]),
+        ("E2", [_OTHER, _MASKED, _PHI]),
+        # Fewer labels than columns of that name: one column has no label.
+        ("E1", [_OTHER, _FREE]),
+        ("E1", {"x": _FREE, "y": _OTHER}),
+    ],
+)
+def test_duplicate_names_out_of_order_get_the_strictest_label(tier, labels):
+    columns, rows, _ = filter_result(["x", "x", "y"], [("a", "b", "c")], labels, tier)
+    assert columns == ["y"]
+    assert rows == [("c",)]
+
+
+@pytest.mark.parametrize("labels", [[_PHI, _FREE], [_FREE, _PHI]])
+def test_rows_as_objects_cannot_tell_duplicate_names_apart(labels):
+    columns, rows, _ = filter_result(["x", "x"], [{"x": "a"}], labels, "E1")
+    assert columns == []
+    assert rows == [{}]
+
+
+@pytest.mark.parametrize("labels", [[_PHI, _FREE], [_FREE, _PHI]])
+def test_catalog_rows_as_objects_with_duplicate_names_are_withheld(
+    tmp_path: Path, token_file: Path, monkeypatch: pytest.MonkeyPatch, labels
+):
+    monkeypatch.setenv("ATLAS_ASK_MODE", "governed")
+    monkeypatch.setenv("ATLAS_ASK_EGRESS_TIER", "E1")
+    transport = httpx.MockTransport(
+        lambda request: httpx.Response(200, json={"columns": labels, "rows": [{"x": "CELL-VALUE"}]})
+    )
+    client = AskCatalogClient("https://catalog.atlas.local", token_file, transport=transport)
+    set_tool_context(
+        ToolContext(
+            repl=GovernedRepl(client),
+            artifact_discovery=MagicMock(),
+            project_path=tmp_path,
+            is_governed=True,
+        )
+    )
+    assert "CELL-VALUE" not in execute_sql("SELECT a AS x, b AS x FROM t")

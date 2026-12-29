@@ -566,6 +566,9 @@ table: atlas.events.signals
 4. Attaches the Lakekeeper REST catalog: `ATTACH '...' AS atlas (TYPE ICEBERG, ENDPOINT '...', TOKEN '...')`
 5. Creates a view: `SELECT * FROM atlas.events.signals`
 
+!!! note "If you also use Atlas"
+    Once an Atlas address is set or an Atlas login is stored, `seeknal run` reads an Iceberg source only when you list its catalog as your own with `seeknal auth config set --own-iceberg-catalog <address>`. See [Atlas datasets](../../atlas-dataset-cli.md#use-a-governed-dataset-in-a-pipeline).
+
 !!! warning "DuckDB HUGEINT for Iceberg"
     DuckDB's `COUNT(*)` and `SUM()` return `HUGEINT`, which Iceberg doesn't support. If you write transforms that materialize to Iceberg, always cast:
 

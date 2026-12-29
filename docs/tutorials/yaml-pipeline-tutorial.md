@@ -1429,6 +1429,7 @@ Set these environment variables for Seeknal to connect to Lakekeeper and MinIO:
 ```bash
 # Lakekeeper REST Catalog
 export LAKEKEEPER_URI="http://localhost:8181"
+export LAKEKEEPER_WAREHOUSE="seeknal-warehouse"
 
 # MinIO/S3 credentials
 export AWS_ACCESS_KEY_ID="minioadmin"
@@ -1447,6 +1448,7 @@ Or set them in a `.env` file:
 cat > .env << 'EOF'
 # Lakekeeper configuration
 LAKEKEEPER_URI=http://localhost:8181
+LAKEKEEPER_WAREHOUSE=seeknal-warehouse
 
 # MinIO credentials
 AWS_ACCESS_KEY_ID=minioadmin

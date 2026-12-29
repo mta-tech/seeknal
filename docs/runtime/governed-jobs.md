@@ -27,7 +27,7 @@ When `ATLAS_RUNTIME_MODE=governed`, **every** setting listed below is required. 
 
 | Environment Variable | Description | Security Requirements |
 |---|---|---|
-| `ATLAS_RUNTIME_MODE` | Runtime mode selector. Must be exactly `"governed"`. | Required. |
+| `ATLAS_RUNTIME_MODE` | Runtime mode selector. Must be exactly `"governed"`. | Required. Set it in the process environment: a project's `.env` cannot set it. |
 | `ATLAS_RUN_GRANT_FILE` | Absolute path to the run grant token (compact JWS). | Mode 0600 (no group/world read). |
 | `ATLAS_RUN_GRANT_JWKS_FILE` | Absolute path to the JWKS JSON containing the catalog public key(s). | Mode 0600 (no group/world read). |
 | `ATLAS_LAKEKEEPER_TOKEN_FILE` | Absolute path to the short-lived Lakekeeper bearer token. | Mode 0600 (re-read on each attach). |

@@ -4,7 +4,7 @@ Tests that multiple users can query the gateway simultaneously
 without cross-contamination or errors.
 
 Usage:
-    python scripts/test_concurrency.py --url http://172.19.0.9:8000 --concurrency 5
+    python scripts/test_concurrency.py --url http://gateway.example.test:8000 --concurrency 5
     python scripts/test_concurrency.py --url http://localhost:8000 --scenario a
     python scripts/test_concurrency.py --url http://localhost:8000 --scenario all
 """

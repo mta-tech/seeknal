@@ -116,8 +116,9 @@ seeknal run --retry 2
 
 Retries a failing step up to the given number of times, whether it returns a
 failed result or raises an exception (such as a SQL error), even without
-`--continue-on-error`. Iceberg commits that require reconciliation are not
-retried. Note that `--parallel` does not retry failed nodes.
+`--continue-on-error`. A step is not retried when that could write rows twice:
+after an Iceberg commit that conflicts or has an unknown outcome, or when another target of the step
+already has its rows appended. Note that `--parallel` does not retry failed nodes.
 
 ### Run in parallel
 
@@ -209,6 +210,16 @@ not run. Edits to code the file imports from elsewhere do not count; use
 `seeknal run --full` after changing such code. Expect a one-time rerun of Python
 steps after upgrading to 2.16.0, and after changing the Python version Seeknal
 runs on.
+
+## Iceberg sources and Atlas
+
+Once an Atlas address is set or an Atlas login is stored, `seeknal run` leaves out each
+Iceberg source whose catalog you have not listed as your own, together with the steps
+that read it. It names each one, runs the rest and ends with exit code 1, also when the
+project has not changed. List a catalog you run yourself with
+`seeknal auth config set --own-iceberg-catalog <address>`; see
+[Atlas datasets](../atlas-dataset-cli.md#use-a-governed-dataset-in-a-pipeline).
+Without an Atlas address or login, and for other kinds of sources, nothing changes.
 
 ## Empty SQL outputs and materialization
 

@@ -33,7 +33,7 @@ def _make_urlopen_side_effect(token_resp, config_resp, table_resp):
 
 
 TOKEN_RESP = {"access_token": EXPECTED_TOKEN}
-CONFIG_RESP = {"overrides": {"prefix": "c008ea5c-fb89-11f0-aa64-c32ca2f52144"}}
+CONFIG_RESP = {"overrides": {"prefix": "00000000-0000-0000-0000-000000000001"}}
 TABLE_RESP = {
     "metadata": {
         "current-snapshot-id": int(SNAPSHOT_ID),

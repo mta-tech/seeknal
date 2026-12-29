@@ -290,7 +290,7 @@ def sync_sources(
             try:
                 from seeknal.cli.repl import REPL
 
-                repl = REPL(project_path=project_path, skip_history=True)
+                repl = REPL(project_path=project_path, skip_history=True, own_iceberg_only=True)
             except Exception:
                 repl = None
         results = write_source_context(
@@ -334,7 +334,7 @@ def test_source(
     try:
         from seeknal.cli.repl import REPL
 
-        repl = REPL(project_path=project_path, skip_history=True)
+        repl = REPL(project_path=project_path, skip_history=True, own_iceberg_only=True)
         if source.namespace not in getattr(repl, "attached", set()):
             typer.echo(
                 f"Source '{source.name}' was not attached as namespace "

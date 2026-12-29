@@ -409,10 +409,10 @@ class TestDualTargetExecutionOrderAndFailureSemantics:
         assert mat_meta["results"][1]["required"] is False
         assert "PostgreSQL connection refused" in mat_meta["results"][1]["error"]
 
-    def test_postgresql_success_and_iceberg_append_failure_behaves_as_before(
+    def test_postgresql_success_and_iceberg_append_failure_fails_the_node(
         self, tmp_path: Path
     ):
-        """Iceberg append/overwrite failures remain best-effort when PostgreSQL succeeds."""
+        """A failed Iceberg append fails the node, also when PostgreSQL succeeds."""
         ctx = _make_exec_context(tmp_path)
         node = Node(
             id="transform.curated_orders",
@@ -453,11 +453,10 @@ class TestDualTargetExecutionOrderAndFailureSemantics:
             executor = TransformExecutor(node, ctx)
             result = executor.run()
 
-        assert result.status == ExecutionStatus.SUCCESS
-        assert result.is_success() is True
-        assert result.error_message is None
+        assert result.status == ExecutionStatus.FAILED
+        assert "Iceberg catalog unreachable" in result.error_message
         mat_meta = result.metadata["materialization"]
-        assert mat_meta["required_failed"] is False
+        assert mat_meta["required_failed"] is True
         assert mat_meta["succeeded"] == 1
         assert mat_meta["failed"] == 1
         assert mat_meta["results"][0]["type"] == "iceberg"
