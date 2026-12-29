@@ -29,7 +29,7 @@ Atlas commands enable advanced data platform features including:
 Runtime governance enforcement is **opt-in** (since 2.15.0). Connecting to
 Atlas does not enforce anything by itself; set `ATLAS_GOVERNANCE=enforce` or run
 `seeknal auth config set --governance`. With the rules on or off, once an Atlas
-address is set `seeknal run` leaves out Iceberg sources unless you list their catalog
+address is set or an Atlas login is stored, `seeknal run` leaves out Iceberg sources unless you list their catalog
 as your own with `--own-iceberg-catalog`; see [Atlas datasets](../atlas-dataset-cli.md).
 `atlas governance status` reports
 whether enforcement is active; `atlas governance check` works whenever Atlas is
@@ -65,8 +65,8 @@ seeknal atlas governance status
 To turn enforcement on for this machine or deployment:
 
 ```bash
-seeknal auth config set --host atlas-dev --governance   # persisted
-export ATLAS_GOVERNANCE=enforce                          # or per shell
+seeknal auth config set --host atlas.example.com --governance   # persisted
+export ATLAS_GOVERNANCE=enforce                                  # or per shell
 ```
 
 ### View governance statistics

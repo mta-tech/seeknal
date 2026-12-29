@@ -13,8 +13,9 @@ Keycloak URLs and persists them to `~/.config/seeknal/atlas.json`, so no per-she
 env vars are needed:
 
 ```bash
-seeknal auth config set --host atlas-dev-server   # api :8000 · portal :4200 · keycloak :8080/realms/atlas
-# with https: --host https://<atlas-host> gives https portal and keycloak addresses on the same ports
+seeknal auth config set --host atlas.example.com  # api :8000 · portal :4200 · keycloak :8080/realms/atlas
+# with https: --host https://atlas.example.com keeps the api address as given and derives
+# https portal and keycloak addresses on ports 4200 and 8080
 seeknal auth login                                # sign in (Keycloak PKCE)
 seeknal dataset list                              # ready — no env vars
 ```
@@ -22,7 +23,7 @@ seeknal dataset list                              # ready — no env vars
 Or do both in one step, and inspect/override later:
 
 ```bash
-seeknal auth login --host atlas-dev-server   # configure + sign in together
+seeknal auth login --host atlas.example.com  # configure + sign in together
 seeknal auth config show                     # effective values + where each comes from (env/config/default)
 ```
 
@@ -42,9 +43,9 @@ Runtime governance enforcement is **opt-in**. Connecting to Atlas enables the
 `execute_sql`/`upload_to_s3` and source previews apply only once you opt in:
 
 ```bash
-seeknal auth config set --host atlas-dev --governance   # persist the opt-in
-export ATLAS_GOVERNANCE=enforce                          # or per shell / deployment
-seeknal atlas governance status                          # confirm it is active
+seeknal auth config set --host atlas.example.com --governance   # persist the opt-in
+export ATLAS_GOVERNANCE=enforce                                  # or per shell / deployment
+seeknal atlas governance status                                  # confirm it is active
 ```
 
 ## Discover → inspect

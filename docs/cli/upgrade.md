@@ -1,13 +1,156 @@
 ---
-summary: Upgrade to Seeknal 2.16.1 and migrate existing pipeline configuration
-read_when: You are upgrading a 2.16.0, 2.15.5, 2.15.4, 2.15.3, 2.15.2, 2.15.1, 2.15.0, 2.14.0, 2.13.0 or 2.12.1 project, configuring report-server API keys, checking Atlas governance opt-in, or checking conditional Iceberg backfill behavior
+summary: Upgrade to Seeknal 2.17.0 and migrate existing pipeline configuration
+read_when: You are upgrading a 2.16.1, 2.16.0, 2.15.5, 2.15.4, 2.15.3, 2.15.2, 2.15.1, 2.15.0, 2.14.0, 2.13.0 or 2.12.1 project, configuring report-server API keys, listing your own Iceberg catalogs, checking Atlas governance opt-in, or checking conditional Iceberg backfill behavior
 related:
   - run
   - iceberg-upsert
   - docs
 ---
 
-# Upgrading to 2.16.1
+# Upgrading to 2.17.0
+
+## Upgrading from 2.16.1 to 2.17.0
+
+No database, catalog or project-file migration is required, and the Python and
+dependency requirements are those of 2.16.1.
+
+```bash
+pip install --upgrade seeknal
+seeknal --version
+```
+
+Find your case first. Two commands show whether this machine has an Atlas address or
+login; also check your shell for `ATLAS_API_URL`, `ATLAS_PORTAL_URL`, `SEEKNAL_API_URL`
+and `ATLAS_CATALOG_URL`:
+
+```bash
+seeknal auth config show
+seeknal auth status
+```
+
+| Your setup | What to do |
+|---|---|
+| No Atlas and no Iceberg | Nothing. `seeknal run` and your data stay as they are. Seeknal Ask starts again with its default Google provider and uses Chat Completions for custom OpenAI-compatible endpoints; saved model names that start with `google-gla:` need no change |
+| You write to Iceberg | [Check the Iceberg settings](#you-write-to-iceberg) |
+| You use Atlas, or used it before on this machine, and read an Iceberg catalog | [List your own catalogs](#you-read-iceberg-and-have-an-atlas-address-or-login) |
+| You query Atlas tables in `seeknal repl` or Seeknal Ask | [Use Atlas mode and choose a tier](#you-query-atlas-tables-in-the-repl-or-in-ask) |
+| You configured Atlas with an https address, or set Atlas variables in a project's `.env` | [Update the Atlas settings](#you-configured-atlas) |
+| You run governed Ask pods | [Move project files](#you-run-governed-ask) |
+
+### You write to Iceberg
+
+**What you see:** a step fails with
+`Iceberg materialization needs these settings: ...` and `seeknal run` exits with code 1.
+In 2.16.1 an `append` or `overwrite` step with incomplete settings could end as
+successful without writing, so also check that the tables of such steps have the rows
+you expect.
+
+**What to do** before you upgrade:
+
+1. Give every Iceberg target a catalog address and a warehouse: `catalog_uri` and
+   `warehouse` on the target, `materialization.catalog` or `source_defaults.iceberg` in
+   `profiles.yml`, or `LAKEKEEPER_URI` and `LAKEKEEPER_WAREHOUSE`. There are no built-in
+   values.
+2. Set every variable that these settings refer to.
+3. Set all three of `KEYCLOAK_TOKEN_URL`, `KEYCLOAK_CLIENT_ID` and
+   `KEYCLOAK_CLIENT_SECRET`, or none of them for a catalog without sign-in. With only some of them set, a step
+   that wrote before now fails. A
+   `bearer_token` in the profile replaces them.
+
+An `append` or `overwrite` target with complete settings that cannot be reached is still
+best effort: the step ends as successful, and the failure is in the run log. See
+[required settings](../iceberg-materialization.md#required-settings).
+
+### You read Iceberg and have an Atlas address or login
+
+**What you see:** `seeknal run` says that a source "may be an Atlas table", leaves it
+out with the steps that read it, and exits with code 1. Heartbeat runs and Prefect flows
+fail on these steps, and the local REPL and `seeknal source sync` do not attach the
+catalog. In 2.16 this happened only in runs with Atlas rules on.
+
+**What to do** if the catalog is your own, before the next run: list it. The command
+replaces the saved list, so repeat every address:
+
+```bash
+seeknal auth config set \
+  --own-iceberg-catalog http://lakekeeper.example.com:8181 \
+  --own-iceberg-catalog https://lakehouse.example.com
+```
+
+When `SEEKNAL_OWN_ICEBERG_CATALOGS` is set in your shell, it is used instead of the saved
+list; add the address there, separated by commas. Until the catalog is listed, feature
+groups that read it are also missing from entity views that are built again. List it,
+then run `seeknal run`. `seeknal consolidate` reads no profile: if the address is only in
+a profile, use `seeknal run --profile <file>`.
+
+If you no longer use Atlas, delete the config file that `seeknal auth config show` names,
+run `seeknal auth logout` and unset the address variables.
+
+If the catalog belongs to Atlas, do not list it. A local run cannot read Atlas tables
+yet. Read them with `seeknal repl --atlas` or `seeknal dataset query`.
+
+### You query Atlas tables in the REPL or in Ask
+
+- `seeknal repl` opens in Atlas mode once a portal address is set, and
+  `atlas.<namespace>.<table>` is not available in local mode. Sign in, and change scripts
+  to `--atlas` with `<database>.<table>`:
+
+    ```bash
+    seeknal auth login
+    seeknal repl --atlas -e "SELECT * FROM sales.orders" --format csv
+    ```
+
+    Use `seeknal repl --local` for local data. Your Atlas administrator must allow the
+    `seeknal-cli` client for the BI query API.
+
+- Seeknal Ask with a model outside your machine says that Atlas tables are not attached.
+  To allow their values to go to the model, set the tier in your own shell (a project's
+  `.env` cannot set it):
+
+    ```bash
+    export ATLAS_ASK_EGRESS_TIER=E3
+    ```
+
+    `E1` and `E2` filter the results of `query_atlas_table` by column labels and attach no
+    tables. See [governed mode](../ask/governed-mode.md#outside-a-governed-pod).
+
+- The tier covers Atlas tables that Ask reads from Atlas. Results already stored in the
+  project stay available to Ask. Remove those built from Atlas tables if the model may not
+  receive them.
+
+- Python code that Ask runs needs the same `E3` to reach Atlas or your Lakekeeper
+  catalog. For a catalog you run yourself, listing it with `--own-iceberg-catalog` keeps
+  its settings for that code. At every tier, `execute_python` gets no variables from your
+  shell whose names contain `secret`, `token` or `password`. Run code that needs them
+  yourself.
+
+### You configured Atlas
+
+- Addresses that an earlier version saved for an https host may be http for the portal
+  and the sign-in. Save them again. The command also saves the sign-in settings again, so
+  repeat a custom `--realm`, `--keycloak-issuer` or `--client-id`:
+
+    ```bash
+    seeknal auth config set --host https://atlas.example.com
+    seeknal auth config show
+    ```
+
+    If your Atlas serves the portal or the sign-in elsewhere or over http, add
+    `--portal-url` and `--keycloak-issuer`.
+
+- Remove user names and passwords from Atlas addresses, and sign in with
+  `seeknal auth login`.
+- Move `ATLAS_ASK_MODE`, `ATLAS_RUNTIME_MODE` and `ATLAS_CATALOG_URL` from a project's
+  `.env` to the process environment.
+
+### You run governed Ask
+
+This applies only with `ATLAS_ASK_MODE=governed`. Keep SQL pairs in `seeknal/sql_pairs/`
+or `context/sql_pairs/`, Ask tests in `seeknal/tests/`, `context/tests/` or `tests/`, and
+context files in `context/`. Files elsewhere, and links that lead out of these folders,
+are not found.
+
+See the [2.17.0 release notes](../releases/2.17.0.md).
 
 ## Upgrading from 2.16.0 to 2.16.1
 

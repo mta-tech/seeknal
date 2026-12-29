@@ -356,6 +356,16 @@ profile endpoints still take precedence over environment fallback. Catalog URI
 lookup accepts the two names above; arbitrary `${VAR}` placeholders elsewhere
 in a profile still resolve the variable they name.
 
+### Atlas
+
+Set these in your own shell. A project's `.env` cannot set them.
+
+| Variable | Description | Usage |
+|----------|-------------|-------|
+| `ATLAS_API_URL`, `ATLAS_PORTAL_URL`, `SEEKNAL_API_URL`, `ATLAS_CATALOG_URL` | Addresses of Atlas services | Once one of them is set, local runs read an Iceberg source only from a catalog you list as your own. An address saved with `seeknal auth config set` and a stored `seeknal auth login` count too |
+| `SEEKNAL_OWN_ICEBERG_CATALOGS` | Iceberg catalogs you run yourself, separated by commas | URL or `host[:port]`. Used instead of the list saved with `seeknal auth config set --own-iceberg-catalog`. See [Atlas datasets](../atlas-dataset-cli.md#use-a-governed-dataset-in-a-pipeline) |
+| `ATLAS_ASK_EGRESS_TIER` | How much of the data in Atlas tables Seeknal Ask may send to its model: `E0`, `E1`, `E2` or `E3` | Default outside Atlas: `E3` for a model on this machine, `E0` for any other. See [governed mode](../ask/governed-mode.md#outside-a-governed-pod) |
+
 ### Application Configuration Overrides
 
 Use the pattern `SEEKNAL__SECTION__KEY` to override TOML configuration:

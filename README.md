@@ -16,6 +16,13 @@
 
 Seeknal is an all-in-one platform for data and AI/ML engineering. Define pipelines in YAML or Python, run them through a safe `draft → dry-run → apply` workflow, and materialize outputs to PostgreSQL and Apache Iceberg simultaneously. Python 3.11.5+ required.
 
+**Seeknal 2.17.0** queries Atlas tables in `seeknal repl` as the signed-in user, sends no
+values that Seeknal Ask reads from Atlas tables to an AI model outside your machine by
+default, and fails an Iceberg step whose settings are incomplete. Once an Atlas address is
+set, local runs and the local REPL read only Iceberg catalogs you list as your own.
+Seeknal Ask starts again with its default Google provider. If you use neither Atlas nor
+Iceberg, your projects need no change ([2.17.0 release notes](docs/releases/2.17.0.md)).
+
 **Seeknal 2.16.1** moves dependencies to versions with fixes for published
 security advisories ([2.16.1 release notes](docs/releases/2.16.1.md)).
 
@@ -179,11 +186,26 @@ Supports Google Gemini (default), OpenAI-compatible providers, Anthropic-compati
 | **[CLI Docs Search](docs/cli/docs.md)** | Search documentation from the terminal (`seeknal docs`) |
 | **Tutorials** | [YAML Pipelines](docs/tutorials/yaml-pipeline-tutorial.md) · [Python Pipelines](docs/tutorials/python-pipelines-tutorial.md) · [Mixed](docs/tutorials/mixed-yaml-python-pipelines.md) · [Seeknal Ask Agent](docs/tutorials/seeknal-ask-agent.md) · [Report Exposures](docs/tutorials/report-exposures.md) |
 | **Guides** | [Python Pipelines](docs/guides/python-pipelines.md) · [Testing & Audits](docs/guides/testing-and-audits.md) · [Iceberg Materialization](docs/iceberg-materialization.md) · [Training to Serving](docs/guides/training-to-serving.md) |
-| **Releases** | [2.16.1 release notes](docs/releases/2.16.1.md) · [2.16.0 release notes](docs/releases/2.16.0.md) · [2.15.5 release notes](docs/releases/2.15.5.md) · [2.15.4 release notes](docs/releases/2.15.4.md) · [2.15.3 release notes](docs/releases/2.15.3.md) · [2.15.2 release notes](docs/releases/2.15.2.md) · [2.15.1 release notes](docs/releases/2.15.1.md) · [2.15.0 release notes](docs/releases/2.15.0.md) · [2.14.0 release notes](docs/releases/2.14.0.md) · [2.13.0 release notes](docs/releases/2.13.0.md) · [Upgrade guidance](docs/cli/upgrade.md) · [Conditional Iceberg upsert](docs/cli/iceberg-upsert.md) |
+| **Releases** | [2.17.0 release notes](docs/releases/2.17.0.md) · [2.16.1 release notes](docs/releases/2.16.1.md) · [2.16.0 release notes](docs/releases/2.16.0.md) · [2.15.5 release notes](docs/releases/2.15.5.md) · [2.15.4 release notes](docs/releases/2.15.4.md) · [2.15.3 release notes](docs/releases/2.15.3.md) · [2.15.2 release notes](docs/releases/2.15.2.md) · [2.15.1 release notes](docs/releases/2.15.1.md) · [2.15.0 release notes](docs/releases/2.15.0.md) · [2.14.0 release notes](docs/releases/2.14.0.md) · [2.13.0 release notes](docs/releases/2.13.0.md) · [Upgrade guidance](docs/cli/upgrade.md) · [Conditional Iceberg upsert](docs/cli/iceberg-upsert.md) |
 | **Servers** | [Gateway Server](docs/cli/gateway.md) · [Report Server](docs/cli/report-server.md) |
 | **Concepts** | [Point-in-Time Joins](docs/concepts/point-in-time-joins.md) · [Virtual Environments](docs/concepts/virtual-environments.md) · [Exposures](docs/concepts/exposures.md) · [Glossary](docs/concepts/glossary.md) |
 
 ## Changelog
+
+### 2.17.0 (December 2026)
+
+- `seeknal repl` has an Atlas mode that runs each query in Atlas as the signed-in user.
+  It is the default for the interactive REPL once an Atlas portal address is set.
+- **Breaking:** once an Atlas address is set or an Atlas login is stored, local runs read
+  only Iceberg catalogs you list with `seeknal auth config set --own-iceberg-catalog`.
+- **Breaking:** Iceberg steps with incomplete settings fail and name what is missing.
+- **Breaking:** the tools of Seeknal Ask send no values that they read from Atlas
+  tables to a model outside your machine unless `ATLAS_ASK_EGRESS_TIER` allows it.
+  Results already stored in the project are not covered.
+- Seeknal Ask starts again with its default Google provider, and custom
+  OpenAI-compatible endpoints use Chat Completions again. See the
+  [2.17.0 release notes](docs/releases/2.17.0.md) for every change that can affect a
+  project, and the [upgrade guide](docs/cli/upgrade.md).
 
 ### 2.16.1 (December 2026)
 

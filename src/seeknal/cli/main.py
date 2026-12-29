@@ -1765,12 +1765,12 @@ def _is_atlas_table(node: Any) -> bool:
 def _enforce_pre_run(nodes_to_run: set, dag_builder: Any, gate: Any) -> set:
     """With an Atlas address set, leave out the sources that read Atlas tables.
 
-    A local run cannot read Atlas tables, with Atlas rules on or off: Atlas decides
-    access and masking where the rows come from, which a local run does not use yet,
-    and reading them with a service account would pass both by. Each such source in the run or upstream of it (a stored copy counts too) is refused with one
-    sentence, and every step of the run that reads it, directly or later, is left out;
-    the caller runs the rest and ends the run with exit code 1. Other sources are not
-    sent to Atlas.
+    A local run reads only catalogs the user listed as their own, with Atlas rules on
+    or off: Atlas decides access and masking where the rows come from, which a local
+    run does not use yet. Each other Iceberg source in the run or upstream of it (a
+    stored copy counts too) is refused with one sentence, and every step of the run that
+    reads it, directly or later, is left out; the caller runs the rest and ends the run
+    with exit code 1. Other sources are not sent to Atlas.
 
     Args:
         nodes_to_run: Set of node ids selected for execution.
