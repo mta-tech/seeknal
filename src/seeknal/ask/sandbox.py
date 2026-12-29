@@ -45,8 +45,8 @@ def _strip_sensitive_env():
     """Remove secrets that imports/config loaders may have introduced."""
     for key in list(os.environ.keys()):
         key_lower = key.lower()
-        if key == "SEEKNAL_CREDENTIALS_PATH":  # set only to leave the login out
-            continue
+        if key == "SEEKNAL_CREDENTIALS_PATH" and os.environ.get("SEEKNAL_ASK_ATLAS_WITHHELD"):
+            continue  # here it names a place without a login
         if any(
             marker in key_lower
             for marker in ("api_key", "secret", "token", "password", "credential")
