@@ -184,8 +184,19 @@ seeknal repl --atlas -e "SELECT * FROM sales.orders" --format json
 
 "Set up" means a portal address in your own settings: `portal_url` saved by
 `seeknal auth config set`, or `ATLAS_PORTAL_URL` in your shell. An address in a
-project's `.env` is ignored. Without a portal, set `--portal-url` to the service
-that offers the BI query API.
+project's `.env` is ignored. Without a portal, give the address of the service that
+offers the BI query API. `--portal-url` needs `--host` or `--api-url` in the same command,
+and the command saves the sign-in settings again, so repeat a custom `--keycloak-issuer`
+or `--client-id`:
+
+```bash
+seeknal auth config set --host https://<atlas-host> --portal-url https://<address>
+```
+
+With `--host https://<atlas-host>` the derived addresses are https too. Atlas mode also
+works with an http address, but then your login and the rows travel unencrypted, and it
+says so on stderr (not for an address on this machine). An address that contains a user
+name or password is refused.
 
 - Read-only, in the SQL dialect of the Atlas query engine, which can differ from DuckDB.
 - 1,000 rows unless `--limit` asks for more; at most 10,000. The output says when

@@ -161,7 +161,10 @@ def refusal_wording() -> tuple[str, str]:
             "which is used instead of the saved list."
         )
     elif listed:
-        kept = "".join(f" --own-iceberg-catalog {shlex.quote(entry)}" for entry in listed)
+        # Without a user name or password: an entry matches by host name and port only.
+        kept = "".join(
+            f" --own-iceberg-catalog {shlex.quote(entry.rpartition('@')[2])}" for entry in listed
+        )
         own = (
             f"If its catalog is your own, list it with {command}{kept}`, "
             "which replaces the saved list."
@@ -293,16 +296,18 @@ def derive_config(
 
     Any explicit ``portal_url``/``keycloak_issuer`` wins; otherwise they are derived
     from the host using the standard ATLAS ports (api 8000, portal 4200, keycloak
-    8080 + realm). This is what powers ``seeknal auth config set --host atlas-dev``.
+    8080 + realm), with ``https`` when the given address has it. This is what powers ``seeknal auth config set --host atlas-dev``.
     """
 
     base_host = _host_of(host or api_url)
+    typed = host if "://" in host else api_url
+    scheme = "https" if typed.lower().startswith("https://") else "http"
     resolved_api = api_url.rstrip("/") or _api_from_host(host)
     resolved_portal = portal_url.rstrip("/") or (
-        f"http://{base_host}:{_DEFAULT_PORTAL_PORT}" if base_host else ""
+        f"{scheme}://{base_host}:{_DEFAULT_PORTAL_PORT}" if base_host else ""
     )
     resolved_keycloak = keycloak_issuer.rstrip("/") or (
-        f"http://{base_host}:{_DEFAULT_KEYCLOAK_PORT}/realms/{realm or _DEFAULT_REALM}"
+        f"{scheme}://{base_host}:{_DEFAULT_KEYCLOAK_PORT}/realms/{realm or _DEFAULT_REALM}"
         if base_host
         else ""
     )

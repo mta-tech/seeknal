@@ -181,3 +181,23 @@ def test_other_options_still_need_a_host_when_the_list_changes(monkeypatch, tmp_
     blank = runner.invoke(auth_app, ["config", "set", "--own-iceberg-catalog", " "])
     assert blank.exit_code == 1
     assert not path.exists()
+
+
+def test_an_address_with_a_password_is_refused_without_printing_it(monkeypatch, tmp_path):
+    path = _isolate_config(monkeypatch, tmp_path)
+    address = "https://bob:not-a-real-password@atlas.example.test"
+    for args in (["config", "set", "--host", address],
+                 ["config", "set", "--api-url", address],
+                 ["config", "set", "--host", "h", "--portal-url", address],
+                 ["config", "set", "--host", "h", "--keycloak-issuer", address],
+                 ["login", "--no-browser", "--host", address],
+                 ["login", "--no-browser", "--api-url", address]):
+        result = runner.invoke(auth_app, args)
+        assert result.exit_code == 1, args
+        assert "user name or password" in " ".join(result.output.split())
+        assert "not-a-real-password" not in result.output
+    assert not path.exists()
+
+    monkeypatch.setenv("ATLAS_PORTAL_URL", address)
+    shown = runner.invoke(auth_app, ["config", "show"])
+    assert "not-a-real-password" not in shown.output

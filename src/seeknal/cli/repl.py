@@ -1295,7 +1295,12 @@ def run_repl(
         atlas_unavailable_reason,
         project_only_notice,
     )
-    from seeknal.integrations.atlas_query import AtlasQueryClient, atlas_query_url
+    from seeknal.integrations.atlas_query import (
+        ADDRESS_WITH_LOGIN,
+        AtlasQueryClient,
+        atlas_query_url,
+        unencrypted_warning,
+    )
 
     reason = atlas_unavailable_reason()
     available = not reason
@@ -1304,14 +1309,20 @@ def run_repl(
     if mode == "auto":
         wants_local = bool(env_name or profile_path) or not sys.stdin.isatty()
         mode = "atlas" if available and not wants_local else "local"
+        if reason == ADDRESS_WITH_LOGIN and not wants_local:
+            print(reason, file=sys.stderr)
 
     notice = project_only_notice()
     if notice:
         print(notice, file=sys.stderr)
 
     local: Optional[REPL] = None
+    warning = unencrypted_warning(atlas_query_url())
     while True:
         if mode == "atlas":
+            if warning:
+                print(warning, file=sys.stderr)
+                warning = ""
             if not AtlasShell(AtlasQueryClient(atlas_query_url())).run():
                 print("Goodbye!")
                 return

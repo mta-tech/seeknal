@@ -479,6 +479,17 @@ def test_the_message_repeats_the_catalogs_already_listed(rules_off, tmp_path):
     assert "replaces the saved list" in way_out
 
 
+def test_the_message_does_not_print_a_password_of_a_listed_catalog(rules_off, tmp_path):
+    (tmp_path / "atlas.json").write_text(
+        json.dumps({"own_iceberg_catalogs": ["http://bob:not-a-real-password@lake.mine.test:8181"]})
+    )
+
+    _, way_out = refusal_wording()
+
+    assert "--own-iceberg-catalog lake.mine.test:8181" in way_out
+    assert "not-a-real-password" not in way_out
+
+
 def test_the_message_names_the_variable_when_it_decides(rules_off, monkeypatch, tmp_path):
     (tmp_path / "atlas.json").write_text(json.dumps({"own_iceberg_catalogs": ["lake2.mine.test"]}))
     monkeypatch.setenv("SEEKNAL_OWN_ICEBERG_CATALOGS", "lake.mine.test")

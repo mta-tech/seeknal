@@ -14,6 +14,7 @@ env vars are needed:
 
 ```bash
 seeknal auth config set --host atlas-dev-server   # api :8000 · portal :4200 · keycloak :8080/realms/atlas
+# with https: --host https://<atlas-host> gives https portal and keycloak addresses on the same ports
 seeknal auth login                                # sign in (Keycloak PKCE)
 seeknal dataset list                              # ready — no env vars
 ```

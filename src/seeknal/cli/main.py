@@ -5161,6 +5161,7 @@ def _exec_atlas(sql: str, fmt: str, output: Optional[str], limit: Optional[int])
         AtlasQueryClient,
         AtlasQueryError,
         atlas_query_url,
+        unencrypted_warning,
     )
 
     reason = atlas_unavailable_reason()
@@ -5169,6 +5170,9 @@ def _exec_atlas(sql: str, fmt: str, output: Optional[str], limit: Optional[int])
         raise typer.Exit(code=1)
     if sql == "-":
         sql = sys.stdin.read()
+    warning = unencrypted_warning(atlas_query_url())
+    if warning:
+        print(warning, file=sys.stderr)
     try:
         result = AtlasQueryClient(atlas_query_url()).query(
             sql, max_rows=DEFAULT_MAX_ROWS if limit is None else limit

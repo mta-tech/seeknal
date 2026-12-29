@@ -566,3 +566,86 @@ def test_document_leaves_out_a_catalog_that_may_be_atlas(attached, isolated, mon
         document.generate_docs(project=str(isolated), dry_run=True)
 
     assert attached == []
+
+
+# -- the address -------------------------------------------------------------------
+
+_UNENCRYPTED = "travel unencrypted"
+
+
+@pytest.mark.parametrize(
+    "address, warned",
+    [
+        ("http://atlas.example.test:4200", True),
+        ("HTTP://10.0.0.5:4200", True),
+        ("https://atlas.example.test", False),
+        ("http://localhost:4200", False),
+        ("http://127.0.0.1:4200", False),
+        ("http://[::1]:4200", False),
+    ],
+)
+def test_exec_atlas_warns_about_an_unencrypted_address(served, monkeypatch, address, warned):
+    monkeypatch.setenv("ATLAS_PORTAL_URL", address)
+
+    result = CliRunner().invoke(app, ["repl", "--atlas", "-e", "SELECT 1", "-f", "json"])
+
+    assert result.exit_code == 0, result.output
+    assert len(served) == 1
+    assert result.stderr.count(_UNENCRYPTED) == (1 if warned else 0)
+    assert _UNENCRYPTED not in result.stdout
+    assert ("ATLAS_PORTAL_URL" in result.stderr) is warned
+
+
+def test_the_interactive_atlas_mode_warns_once(isolated, monkeypatch, capsys):
+    (isolated / "atlas.json").write_text(json.dumps({"portal_url": "http://atlas.example.test"}))
+    modes = _Modes(monkeypatch, atlas=[True, False], local=[True])
+
+    run_repl()
+
+    assert modes.opened == ["atlas", "local", "atlas"]
+    captured = capsys.readouterr()
+    assert captured.err.count(_UNENCRYPTED) == 1
+    assert "seeknal auth config set --host" in captured.err
+
+
+def test_local_mode_does_not_warn_about_the_address(monkeypatch, capsys):
+    monkeypatch.setenv("ATLAS_PORTAL_URL", "http://atlas.example.test")
+    _Modes(monkeypatch)
+
+    run_repl(mode="local")
+
+    assert _UNENCRYPTED not in capsys.readouterr().err
+
+
+ADDRESS_WITH_PASSWORD = "https://bob:not-a-real-password@atlas.example.test"
+
+
+@pytest.mark.parametrize("args", [["--atlas"], ["--atlas", "-e", "SELECT 1"]])
+def test_an_address_with_a_password_is_refused_without_printing_it(served, monkeypatch, args):
+    monkeypatch.setenv("ATLAS_PORTAL_URL", ADDRESS_WITH_PASSWORD)
+
+    result = CliRunner().invoke(app, ["repl", *args])
+
+    assert result.exit_code == 1
+    assert served == []
+    assert "user name or password" in " ".join(result.output.split())
+    assert "not-a-real-password" not in result.output
+
+
+def test_the_default_mode_says_why_it_opens_local_data(monkeypatch, capsys):
+    monkeypatch.setenv("ATLAS_PORTAL_URL", ADDRESS_WITH_PASSWORD)
+    modes = _Modes(monkeypatch)
+
+    run_repl()
+
+    assert modes.opened == ["local"]
+    captured = capsys.readouterr()
+    assert "user name or password" in captured.err
+    assert "not-a-real-password" not in captured.out + captured.err
+
+
+def test_the_client_refuses_an_address_with_a_password():
+    with pytest.raises(AtlasQueryError, match="user name or password") as error:
+        AtlasQueryClient(ADDRESS_WITH_PASSWORD)
+
+    assert "not-a-real-password" not in str(error.value)

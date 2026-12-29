@@ -12,6 +12,7 @@ never from a project's ``.env``.
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import time
@@ -19,6 +20,7 @@ import uuid
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, Optional
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -45,6 +47,12 @@ _MAX_RETRY_AFTER_SECONDS = 5.0
 _DATABASE_KINDS = ("database", "schema")
 
 SIGN_IN_HINT = "Run `seeknal auth login`"
+
+#: Such an address would replace the person's login and be printed in messages.
+ADDRESS_WITH_LOGIN = (
+    "The Atlas address contains a user name or password, so it is not used. Set the address "
+    f"without them, then sign in. {SIGN_IN_HINT}."
+)
 
 
 class AtlasQueryError(RuntimeError):
@@ -78,6 +86,33 @@ def atlas_query_url() -> str:
     return url.rstrip("/")
 
 
+def unencrypted_warning(url: str) -> str:
+    """What to tell the person when ``url`` is plain http to another machine, else ``""``."""
+    try:
+        parts = urlsplit(url)
+        host = (parts.hostname or "").lower()
+    except ValueError:
+        return ""
+    if parts.scheme != "http" or host == "localhost":
+        return ""
+    try:
+        if ipaddress.ip_address(host).is_loopback:
+            return ""
+    except ValueError:
+        pass
+    if os.getenv("ATLAS_PORTAL_URL", "").strip():
+        way_out = "set it in ATLAS_PORTAL_URL"
+    else:
+        way_out = (
+            "set it with `seeknal auth config set --host https://<atlas-host> "
+            "--portal-url https://<portal-address>`"
+        )
+    return (
+        "Warning: the Atlas address is http, so your login and the rows travel unencrypted. "
+        f"If your Atlas has an https address, {way_out}."
+    )
+
+
 def printable(text: str) -> str:
     """Drop control characters so server text cannot drive the terminal."""
     return "".join(ch for ch in text if ch.isprintable() or ch in "\n\t")
@@ -95,6 +130,8 @@ class AtlasQueryClient:
     def __init__(self, base_url: str, *, transport: Optional[httpx.BaseTransport] = None) -> None:
         if not base_url:
             raise AtlasQueryError("No Atlas address is set.")
+        if "@" in base_url:
+            raise AtlasQueryError(ADDRESS_WITH_LOGIN)
         self.base_url = base_url.rstrip("/")
         self._transport = transport
 
