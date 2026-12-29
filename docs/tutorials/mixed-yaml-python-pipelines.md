@@ -400,6 +400,7 @@ through your environment or secret manager.
 
 ```bash
 export LAKEKEEPER_URI=https://catalog.example.test
+export LAKEKEEPER_WAREHOUSE=your-warehouse
 export AWS_ENDPOINT_URL=http://storage.example.test:9000
 export AWS_REGION=us-east-1
 export KEYCLOAK_TOKEN_URL=https://identity.example.test/realms/atlas/protocol/openid-connect/token
