@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import importlib.util
+
 import pytest
 
 from seeknal.ask.agents.providers import (
@@ -123,7 +125,61 @@ def test_unsupported_provider_raises(monkeypatch):
 
 def test_google_model_string(monkeypatch):
     monkeypatch.setenv("GOOGLE_API_KEY", "sk")
-    assert get_model_string(provider="google") == "google-gla:gemini-2.5-flash"
+    assert get_model_string(provider="google") == "google:gemini-2.5-flash"
+
+
+@pytest.mark.parametrize("model", ["google-gla:gemini-2.5-pro", "google:gemini-2.5-pro"])
+def test_google_model_name_may_carry_a_prefix(monkeypatch, model):
+    monkeypatch.setenv("GOOGLE_API_KEY", "sk")
+    assert get_model_string(provider="google", model=model) == "google:gemini-2.5-pro"
+    monkeypatch.setenv("SEEKNAL_ASK_MODEL", model)
+    assert get_model_string(provider="google") == "google:gemini-2.5-pro"
+
+
+def test_google_model_string_bridges_an_explicit_api_key(monkeypatch):
+    get_model_string(provider="google", api_key="from-arg")
+    assert os.environ.get("GOOGLE_API_KEY") == "from-arg"
+
+
+@pytest.mark.parametrize("provider", SUPPORTED_PROVIDERS)
+def test_pydantic_ai_builds_the_model_of_each_provider(monkeypatch, provider):
+    """Builds the client only; nothing is sent."""
+    from pydantic_ai.models import infer_model
+
+    expected = {
+        "google": "GoogleModel",
+        "ollama": "OllamaModel",
+        "openai": "OpenAIResponsesModel",
+        "anthropic": "AnthropicModel",
+    }
+    kwargs = {"base_url": "http://127.0.0.1:9/v1"} if provider == "ollama" else {"api_key": "sk"}
+    model_string = get_model_string(provider=provider, **kwargs)
+    if provider == "anthropic" and importlib.util.find_spec("anthropic") is None:
+        # The package is optional: pydantic-ai knows the prefix and names the package.
+        with pytest.raises(ImportError, match="anthropic"):
+            infer_model(model_string)
+        return
+    model = infer_model(model_string)
+    assert type(model).__name__ == expected[provider]
+    assert model.model_name == model_string.partition(":")[2]
+
+
+@pytest.mark.parametrize(
+    "configured, expected",
+    [
+        ("google-gla:gemini-2.5-flash", "google:gemini-2.5-flash"),
+        ("google:gemini-2.5-flash", "google:gemini-2.5-flash"),
+        ("openai:gpt-4o-mini", "openai:gpt-4o-mini"),
+        ("ollama:llama3.1", "ollama:llama3.1"),
+        ("bedrock:model", None),
+        ("gemini-2.5-flash", None),
+        (None, None),
+    ],
+)
+def test_project_summarization_model(configured, expected):
+    from seeknal.ask.agents.agent import _project_summarization_model
+
+    assert _project_summarization_model(configured, "openai:gpt-4o") == expected
 
 
 def test_ollama_model_string():

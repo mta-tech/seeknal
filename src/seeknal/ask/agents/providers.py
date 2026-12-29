@@ -84,7 +84,7 @@ def get_model_string(
             and Anthropic-compatible endpoints.
 
     Returns:
-        A pydantic-ai model string (e.g. "google-gla:gemini-2.5-flash",
+        A pydantic-ai model string (e.g. "google:gemini-2.5-flash",
         "openai:gpt-4o", "anthropic:claude-sonnet-4-6").
 
     Raises:
@@ -127,7 +127,10 @@ def _google_model_string(
         )
     # pydantic-ai reads GOOGLE_API_KEY from env automatically,
     # but we validate early to give a clear error message.
-    return f"google-gla:{model}"
+    os.environ.setdefault("GOOGLE_API_KEY", api_key)
+    # A configured name may carry the prefix, also the old one of pydantic-ai 1.
+    model = model.removeprefix("google-gla:").removeprefix("google:")
+    return f"google:{model}"
 
 
 def _ollama_model_string(

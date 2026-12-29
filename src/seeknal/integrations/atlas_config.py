@@ -126,8 +126,56 @@ _ADDRESS_VARIABLES = (
 )
 
 
+#: Set by Seeknal Ask for code whose turn may not use Atlas rows, in place of the
+#: address (``address``) or the login (``login``) it leaves out.
+ATLAS_WITHHELD_VARIABLE = "SEEKNAL_ASK_ATLAS_WITHHELD"
+
+
+def atlas_withheld() -> str:
+    """What Seeknal Ask left out for this process: ``address``, ``login`` or ``""``.
+
+    The local rules that depend on an Atlas address or login hold as if it was there.
+    """
+    return os.getenv(ATLAS_WITHHELD_VARIABLE, "").strip()
+
+
+def withhold_atlas(env: dict[str, str], folder: Path) -> None:
+    """Leave the Atlas address, token and login out of ``env``, for a child process.
+
+    ``folder`` is where the child looks for the saved config and login instead; it
+    holds neither. Does nothing when Atlas is not set up.
+    """
+    from seeknal.integrations.atlas_governance import governance_enabled
+    from seeknal.utils.lakekeeper import lakekeeper_uri_from_env
+
+    if not atlas_address_configured():
+        return
+    names = {
+        *_ADDRESS_VARIABLES,
+        "KEYCLOAK_ISSUER",
+        "SEEKNAL_OIDC_CLIENT_ID",
+        "ATLAS_API_TOKEN",
+        "ATLAS_ASK_SESSION_TOKEN_FILE",
+        "SEEKNAL_ATLAS_ASK_SESSION_TOKEN",
+    }
+    lakekeeper = lakekeeper_uri_from_env()
+    if not lakekeeper or may_be_atlas_catalog(lakekeeper):
+        prefixes = ("LAKEKEEPER_", "KEYCLOAK_", "ATLAS_LAKEKEEPER_")
+        names.update(name for name in env if name.startswith(prefixes))
+    for name in names:
+        env.pop(name, None)
+    env[ATLAS_WITHHELD_VARIABLE] = "address" if _address_given() else "login"
+    env["SEEKNAL_ATLAS_CONFIG_PATH"] = str(folder / "no-atlas" / "atlas.json")
+    env["SEEKNAL_CREDENTIALS_PATH"] = str(folder / "no-atlas" / "credentials.json")
+    # Settings of the saved config that do not say where Atlas is.
+    env["SEEKNAL_OWN_ICEBERG_CATALOGS"] = ",".join(own_iceberg_catalogs())
+    env["ATLAS_GOVERNANCE"] = "1" if governance_enabled() else "0"
+
+
 def _address_in_environment() -> bool:
-    return any(os.getenv(name, "").strip() for name in _ADDRESS_VARIABLES)
+    return atlas_withheld() == "address" or any(
+        os.getenv(name, "").strip() for name in _ADDRESS_VARIABLES
+    )
 
 
 def _address_given() -> bool:
@@ -140,7 +188,7 @@ def _address_given() -> bool:
 def _stored_login() -> bool:
     from seeknal.integrations.atlas_governance import credentials_path
 
-    return credentials_path().is_file()
+    return atlas_withheld() == "login" or credentials_path().is_file()
 
 
 def atlas_address_configured() -> bool:

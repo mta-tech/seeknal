@@ -139,7 +139,11 @@ class REPL:
             attach_atlas_catalog = governance_enabled()
         self.attach_atlas_catalog = attach_atlas_catalog
         # False for an Ask whose model may not receive values from Atlas tables.
-        self.atlas_rows = atlas_rows
+        from seeknal.integrations.atlas_config import atlas_withheld
+
+        self.atlas_rows = atlas_rows and not atlas_withheld()
+        #: Names of the catalogs left out because of ``atlas_rows``.
+        self.not_attached: set[str] = set()
         # True outside Ask: an Iceberg catalog that `seeknal run` would refuse is not
         # attached either (see ``local_read_refused``).
         self.own_iceberg_only = own_iceberg_only
@@ -566,6 +570,7 @@ class REPL:
         from seeknal.integrations.atlas_config import may_be_atlas_catalog
 
         if not self.atlas_rows and may_be_atlas_catalog(uri):
+            self.not_attached.add("iceberg")
             warnings.warn(ATLAS_NOT_ATTACHED)
             return
         if self._refuses_iceberg(uri):
@@ -620,6 +625,7 @@ class REPL:
         uri = lakekeeper_uri_from_env()
         warehouse = os.getenv("LAKEKEEPER_WAREHOUSE", "").strip()
         if uri and not self.atlas_rows:
+            self.not_attached.add("atlas")
             warnings.warn(ATLAS_NOT_ATTACHED)
         elif uri and "atlas" not in self.attached and not self._refuses_iceberg(uri):
             try:

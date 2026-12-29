@@ -373,3 +373,56 @@ def test_chart_series_column_preserves_values_and_order(ctx: ToolContext) -> Non
     assert rows[1]["region"] == "West"
 
 
+
+
+# ---------------------------------------------------------------------------
+# Atlas rules outside a governed cell
+# ---------------------------------------------------------------------------
+
+
+class _Gate:
+    def __init__(self, masked=(), denied=False):
+        self.masked, self.denied = masked, denied
+
+    def enforce_access(self, *, resource, action="read", actor=None):
+        from seeknal.integrations.atlas_client import AtlasPolicyDenied
+        from seeknal.integrations.atlas_governance import AccessDecision
+
+        if self.denied:
+            raise AtlasPolicyDenied(f"no access to {resource}")
+        return AccessDecision(allowed=True, masked_columns=tuple(self.masked))
+
+
+def _atlas_rules(monkeypatch, gate):
+    monkeypatch.delenv("ATLAS_ASK_MODE", raising=False)
+    monkeypatch.setattr(
+        "seeknal.integrations.atlas_governance.create_governance_gate_from_env", lambda: gate
+    )
+
+
+@pytest.mark.parametrize("query_first", [False, True])
+def test_a_masked_column_is_masked_in_the_chart(ctx, monkeypatch, query_first):
+    from seeknal.ask.agents.tools.execute_sql import execute_sql
+
+    ctx.repl.conn.execute("CREATE TABLE people AS SELECT 'RAW-VALUE' AS code, 5 AS n")
+    _atlas_rules(monkeypatch, _Gate(masked=["code"]))
+    sql = "SELECT code, n FROM people"
+    if query_first:
+        assert "RAW-VALUE" not in execute_sql(sql)
+
+    visualize_chart("bar_chart", "Title", sql=sql)
+
+    assert "RAW-VALUE" not in json.dumps(ctx.pending_visualization, default=str)
+    assert _chart(ctx)["widgetData"][0]["code"] == "******"
+
+
+def test_a_refused_table_gives_no_chart(ctx, monkeypatch):
+    from seeknal.ask.agents.tools.execute_sql import execute_sql
+
+    _atlas_rules(monkeypatch, _Gate(denied=True))
+
+    result = visualize_chart("line_chart", "Title", sql=SQL)
+
+    assert result == execute_sql(SQL)
+    assert "Access denied by Atlas governance policy" in result
+    assert ctx.pending_visualization is None

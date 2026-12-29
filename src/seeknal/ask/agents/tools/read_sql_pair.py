@@ -6,7 +6,10 @@ from typing import Any
 
 import yaml
 
-from seeknal.ask.agents.tools._security import is_restricted_project_path
+from seeknal.ask.agents.tools._security import (
+    is_restricted_project_path,
+    outside_governed_folder,
+)
 
 _SUPPORTED_SUFFIXES = {".yml", ".yaml", ".md"}
 _MAX_BYTES = 64 * 1024
@@ -62,7 +65,14 @@ def _resolve_sql_pair(project_path: Path, name_or_path: str) -> Path | None:
             rel = path.relative_to(project_path).as_posix()
             if name_or_path in {rel, path.name, path.stem}:
                 candidates.append(path)
-    unique = sorted({p.resolve() for p in candidates if not is_restricted_project_path(p, project_path)})
+    unique = sorted(
+        {
+            p.resolve()
+            for p in candidates
+            if not is_restricted_project_path(p, project_path)
+            and not outside_governed_folder(p, project_path, "seeknal/sql_pairs", "context/sql_pairs")
+        }
+    )
     return unique[0] if len(unique) == 1 else None
 
 

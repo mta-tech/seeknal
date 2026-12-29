@@ -154,6 +154,25 @@ def atlas_rows_allowed() -> bool:
     return tier is None or tier == EgressTier.E3
 
 
+def value_free_tier(ctx: Any) -> EgressTier | None:
+    """The tier of a governed session when it is E0 or E1, else ``None``.
+
+    At these tiers engine error text and the row count of a withheld result stay away
+    from the model: both can tell something about values it may not see.
+    """
+    from seeknal.ask.governed import is_governed
+
+    repl = getattr(ctx, "repl", None)
+    if not (
+        getattr(ctx, "is_governed", False) or getattr(repl, "is_governed", False) or is_governed()
+    ):
+        return None
+    tier = getattr(ctx, "egress_tier", None) or getattr(repl, "tier", None) or tier_from_env()
+    if isinstance(tier, str):
+        tier = EgressTier(tier.upper())
+    return tier if tier in (EgressTier.E0, EgressTier.E1) else None
+
+
 def detect_instruction_text(rows: Sequence[Any]) -> bool:
     """Detect if any string cell matches common prompt-injection phrasing."""
     if not rows:
@@ -173,6 +192,46 @@ def detect_instruction_text(rows: Sequence[Any]) -> bool:
                     if pat.search(cell):
                         return True
     return False
+
+
+def label_columns(
+    columns: Sequence[str], labels: Any, *, by_position: bool = True
+) -> list[tuple[Any, bool]]:
+    """Return ``(classification, masked)`` for each column of a result.
+
+    Labels that follow the columns one by one are matched by position. Otherwise they
+    are matched by name, and columns that share a name all get the strictest label of
+    that name. A column without a label counts as ``phi``.
+    """
+
+    def read(label: Any) -> tuple[Any, bool]:
+        if isinstance(label, dict):
+            return label.get("classification", "phi"), bool(label.get("masked", False))
+        return label, False
+
+    if isinstance(labels, dict):
+        named = [
+            (name, read(label) if isinstance(label, dict) else (str(label), False))
+            for name, label in labels.items()
+        ]
+    else:
+        items = list(labels) if isinstance(labels, (list, tuple)) else []
+        if not any(isinstance(item, dict) and "name" in item for item in items):
+            names = list(columns) if len(items) == len(columns) else []
+        else:
+            names = [item.get("name") if isinstance(item, dict) else None for item in items]
+        named = [(name, read(item)) for name, item in zip(names, items)]
+        if by_position and names == list(columns):
+            return [label for _, label in named]
+
+    result = []
+    for column in columns:
+        found = [label for name, label in named if name == column]
+        if len(found) < list(columns).count(column):
+            found.append(("phi", False))
+        # Classified and unmasked first, then classified and masked, then unclassified.
+        result.append(min(found, key=lambda label: (label[0] is None, label[1])))
+    return result
 
 
 def filter_result(
@@ -213,38 +272,12 @@ def filter_result(
     if tier == EgressTier.E3:
         return columns_list, list(rows), []
 
-    # Map labels by column name
-    col_labels: dict[str, dict[str, Any]] = {}
-    if isinstance(labels, dict):
-        col_labels = labels
-    elif isinstance(labels, (list, tuple)):
-        has_names = any(isinstance(item, dict) and "name" in item for item in labels)
-        if has_names:
-            for item in labels:
-                if isinstance(item, dict) and "name" in item:
-                    col_labels[item["name"]] = item
-        elif len(labels) == len(columns_list):
-            for col_name, item in zip(columns_list, labels):
-                if isinstance(item, dict):
-                    col_labels[col_name] = item
-                else:
-                    col_labels[col_name] = {"classification": item, "masked": False}
+    # Rows sent as objects hold one value per name, so a position says nothing there.
+    by_position = not any(isinstance(row, dict) for row in rows)
+    col_labels = label_columns(columns_list, labels, by_position=by_position)
 
     kept_indices: list[int] = []
-    for idx, col in enumerate(columns_list):
-        if col in col_labels:
-            info = col_labels[col]
-            if isinstance(info, dict):
-                classification = info.get("classification") if "classification" in info else "phi"
-                masked = bool(info.get("masked", False))
-            else:
-                classification = str(info)
-                masked = False
-        else:
-            # Missing labels treated as phi (fail-safe)
-            classification = "phi"
-            masked = False
-
+    for idx, (col, (classification, masked)) in enumerate(zip(columns_list, col_labels)):
         if classification is None:
             # Unclassified column is allowed in E1 and E2
             kept_indices.append(idx)
@@ -284,6 +317,8 @@ __all__ = [
     "model_is_on_this_machine",
     "tier_outside_governed_pod",
     "atlas_rows_allowed",
+    "value_free_tier",
     "detect_instruction_text",
+    "label_columns",
     "filter_result",
 ]

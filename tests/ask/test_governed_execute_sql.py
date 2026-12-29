@@ -182,6 +182,6 @@ def test_execute_sql_response_without_labels_at_tier_e1_returns_no_values_and_wi
     # Says columns were withheld
     assert "withheld" in result
     assert "All result columns were withheld by egress tier E1: `id` (phi), `customer` (phi)." in result
-    assert "2 rows" in result
+    assert "2 rows" not in result
     assert "Ask an administrator about the egress policy if you need these values." in result
 

@@ -208,7 +208,10 @@ name or password is refused.
 - Nothing is saved to disk unless you pass `--output`. History is kept apart from
   local history and only you can read it.
 - Press Ctrl+C to cancel a running query.
-- Seeknal Ask cannot use Atlas mode, and one query cannot join Atlas and local data.
+- Seeknal Ask has no tool for Atlas mode, and code it runs gets no Atlas address or
+  login unless Atlas rows are allowed for the model (see the limit in
+  [Outside a governed pod](../ask/governed-mode.md#outside-a-governed-pod)).
+- One query cannot join Atlas and local data.
 
 ## Atlas Catalog
 

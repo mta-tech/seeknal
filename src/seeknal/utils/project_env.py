@@ -30,6 +30,7 @@ USER_ONLY = frozenset(
         "SEEKNAL_OIDC_CLIENT_ID",
         "SEEKNAL_ATLAS_CONFIG_PATH",
         "SEEKNAL_CREDENTIALS_PATH",
+        "SEEKNAL_ASK_ATLAS_WITHHELD",
         "ATLAS_API_TOKEN",
         "SEEKNAL_ATLAS_ASK_SESSION_TOKEN",
         # Atlas sets these in its own governed runs

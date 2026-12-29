@@ -52,10 +52,13 @@ from DuckDB. Press Ctrl+C to cancel a running query.
 
 def atlas_unavailable_reason() -> str:
     """Why Atlas mode cannot be used here, or ``""`` when it can."""
+    from seeknal.integrations.atlas_config import atlas_withheld
     from seeknal.integrations.atlas_governance import governed_mode_active
 
     if governed_mode_active():
         return "Atlas mode is for a person at a terminal, not for a governed Atlas job."
+    if atlas_withheld():
+        return "Atlas mode is for a person at a terminal, not for code that Seeknal Ask runs."
     if not atlas_query_url():
         return SETUP_HELP
     if "@" in atlas_query_url():

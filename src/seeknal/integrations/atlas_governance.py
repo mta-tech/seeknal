@@ -45,6 +45,7 @@ from seeknal.integrations.atlas_client import (
 from seeknal.integrations.atlas_config import (
     atlas_address_configured,
     atlas_config,
+    atlas_withheld,
     is_own_iceberg_catalog,
 )
 
@@ -401,6 +402,12 @@ def create_governance_gate_from_env(*, require_enabled: bool = True) -> "Governa
     if not base_url:
         from seeknal.utils.project_env import ignored_names
 
+        if require_enabled and atlas_withheld():
+            # Leaving the address out must not turn enforcement into a no-op.
+            raise AtlasContractError(
+                "Atlas governance is on, and code that Seeknal Ask runs has no Atlas access. "
+                "Run this command yourself."
+            )
         if require_enabled and "ATLAS_API_URL" in ignored_names():
             # Ignoring the project's address must not turn enforcement into a no-op.
             raise AtlasContractError(

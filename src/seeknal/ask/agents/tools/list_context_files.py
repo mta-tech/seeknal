@@ -12,7 +12,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from seeknal.ask.agents.tools._security import is_restricted_project_path
+from seeknal.ask.agents.tools._security import (
+    is_restricted_project_path,
+    outside_governed_folder,
+)
 
 _SUPPORTED_SUFFIXES = {".md", ".yml", ".yaml", ".txt"}
 _MAX_FILES_SHOWN = 50
@@ -51,6 +54,8 @@ def list_context_files() -> str:
         if not path.is_file() or is_restricted_project_path(path, ctx.project_path):
             continue
         if path.suffix.lower() not in _SUPPORTED_SUFFIXES:
+            continue
+        if outside_governed_folder(path, ctx.project_path, "context"):
             continue
         # Skip hidden / dotfiles
         if any(part.startswith(".") for part in path.relative_to(context_dir).parts):
