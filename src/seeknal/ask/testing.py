@@ -8,6 +8,7 @@ prompt, then checks the answer with generic assertions.
 
 from __future__ import annotations
 
+import contextvars
 import json
 import math
 import re
@@ -336,13 +337,24 @@ def execute_expected_sql(project_path: Path, sql: str) -> SqlOracleResult:
             rows=[[_jsonable(cell) for cell in row] for row in rows],
         )
     except Exception as exc:  # noqa: BLE001 - test result should capture failure
-        return SqlOracleResult(error=str(exc))
+        return SqlOracleResult(error=str(exc) + _not_attached_note(repl, sql))
     finally:
         if repl is not None:
             try:
                 repl.conn.close()
             except Exception:  # noqa: BLE001 - best-effort close on teardown
                 pass
+
+
+def _not_attached_note(repl: Any, sql: str) -> str:
+    """Say so when ``sql`` uses a catalog that the Atlas rule of this turn left out."""
+    from seeknal.cli.repl import ATLAS_NOT_ATTACHED
+    from seeknal.integrations.atlas_governance import referenced_tables
+
+    left_out = getattr(repl, "not_attached", set())
+    if any(table.split(".")[0].strip('"') in left_out for table in referenced_tables(sql)):
+        return f"\n\n{ATLAS_NOT_ATTACHED.removeprefix('REPL: ')}"
+    return ""
 
 
 def run_agent_answer(
@@ -356,18 +368,11 @@ def run_agent_answer(
     from seeknal.ask.agents.agent import ask as agent_ask
     from seeknal.ask.agents.agent import create_agent
     from seeknal.ask.agents.tools._context import (
-        get_tool_context,
         reset_report_approval,
         reset_turn_governor,
-        set_tool_context,
     )
 
-    try:
-        previous_context = get_tool_context()
-    except RuntimeError:
-        previous_context = None
-
-    try:
+    def answer() -> str:
         agent, deps, message_history, _cost_info = create_agent(
             project_path,
             provider=provider,
@@ -382,9 +387,10 @@ def run_agent_answer(
         reset_report_approval()
         reset_turn_governor(prompt)
         return agent_ask(agent, deps, message_history, prompt)
-    finally:
-        if previous_context is not None:
-            set_tool_context(previous_context)
+
+    # The tool context of this answer ends here, so it decides nothing for the
+    # expected SQL of the next test.
+    return contextvars.copy_context().run(answer)
 
 
 def check_answer(

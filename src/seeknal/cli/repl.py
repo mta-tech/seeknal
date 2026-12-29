@@ -545,6 +545,7 @@ class REPL:
         from seeknal.integrations.atlas_config import may_be_atlas_catalog
 
         if not self.atlas_rows and may_be_atlas_catalog(uri):
+            self.not_attached.add("iceberg")
             warnings.warn(ATLAS_NOT_ATTACHED)
             return
 
@@ -597,6 +598,7 @@ class REPL:
         uri = lakekeeper_uri_from_env()
         warehouse = os.getenv("LAKEKEEPER_WAREHOUSE", "").strip()
         if uri and not self.atlas_rows:
+            self.not_attached.add("atlas")
             warnings.warn(ATLAS_NOT_ATTACHED)
         elif uri and "atlas" not in self.attached:
             try:
