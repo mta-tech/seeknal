@@ -41,7 +41,7 @@ Each spec defines:
 | Source Type | Infrastructure Required |
 |-------------|------------------------|
 | CSV | None |
-| Iceberg | atlas-dev-server (Lakekeeper at `http://172.19.0.9:8181`) |
+| Iceberg | Lakekeeper (set `LAKEKEEPER_URI`, for example `http://catalog.example.test:8181`) |
 | PostgreSQL | Local PostgreSQL (`localhost:5432`) |
 
 ## Spec Format

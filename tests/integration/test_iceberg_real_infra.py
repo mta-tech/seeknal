@@ -1,19 +1,20 @@
 """Integration tests for Iceberg Feature Groups with real infrastructure.
 
 These tests validate Iceberg Feature Group materialization against real
-MinIO and Lakekeeper infrastructure deployed on atlas-dev-server.
+MinIO and Lakekeeper infrastructure.
 
 ## Infrastructure Requirements
 
 These tests require the following infrastructure:
-- atlas-dev-server: 172.19.0.9
+- A host that runs both services in containers and accepts SSH
 - MinIO: S3-compatible storage on port 9000
 - Lakekeeper: REST catalog for Iceberg on port 8181
 
 ## Configuration
 
 Set these environment variables before running:
-- LAKEKEEPER_URI: http://172.19.0.9:8181
+- LAKEKEEPER_URI: http://catalog.example.test:8181
+- AWS_ENDPOINT_URL: http://storage.example.test:9000
 - LAKEKEEPER_WAREHOUSE: s3://iceberg/warehouse
 - AWS_ACCESS_KEY_ID: MinIO access key
 - AWS_SECRET_ACCESS_KEY: MinIO secret key
@@ -22,7 +23,7 @@ Set these environment variables before running:
 
 ```bash
 # Verify infrastructure is running
-ssh fitra@atlas-dev-server "docker ps | grep -E 'minio|lakekeeper'"
+ssh catalog.example.test "docker ps | grep -E 'minio|lakekeeper'"
 
 # Run tests
 pytest tests/integration/test_iceberg_real_infra.py -v
@@ -34,6 +35,7 @@ import subprocess
 from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
+from urllib.parse import urlparse
 
 import pytest
 import duckdb
@@ -52,6 +54,11 @@ from pyspark.sql import SparkSession
 from pyspark.sql.types import StructType, StructField, StringType, IntegerType, DoubleType
 
 
+def _host(variable: str) -> str:
+    """Host name of the service whose address *variable* holds."""
+    return urlparse(os.environ[variable]).hostname or ""
+
+
 # =============================================================================
 # Infrastructure Validation Tests
 # =============================================================================
@@ -59,16 +66,16 @@ from pyspark.sql.types import StructType, StructField, StringType, IntegerType, 
 
 @pytest.mark.skipif(
     os.getenv("LAKEKEEPER_URI") is None,
-    reason="Requires LAKEKEEPER_URI environment variable (live atlas-dev-server)"
+    reason="Requires LAKEKEEPER_URI environment variable"
 )
 class TestInfrastructureValidation:
-    """Tests to verify atlas-dev-server infrastructure is running."""
+    """Tests to verify the infrastructure is running."""
 
-    def test_atlas_dev_server_reachable(self):
-        """Test that atlas-dev-server is reachable via SSH."""
+    def test_server_reachable(self):
+        """Test that the server is reachable via SSH."""
         result = subprocess.run(
             ["ssh", "-o", "ConnectTimeout=5", "-o", "StrictHostKeyChecking=no",
-             "fitra@atlas-dev-server", "echo 'connected'"],
+             _host("LAKEKEEPER_URI"), "echo 'connected'"],
             capture_output=True,
             text=True
         )
@@ -76,33 +83,33 @@ class TestInfrastructureValidation:
         assert "connected" in result.stdout
 
     def test_minio_container_running(self):
-        """Test that MinIO container is running on atlas-dev-server."""
+        """Test that MinIO container is running."""
         result = subprocess.run(
-            ["ssh", "fitra@atlas-dev-server",
-             "docker ps --format '{{.Names}}' | grep atlas-minio"],
+            ["ssh", _host("LAKEKEEPER_URI"),
+             "docker ps --format '{{.Names}}' | grep minio"],
             capture_output=True,
             text=True
         )
         assert result.returncode == 0
-        assert "atlas-minio" in result.stdout
+        assert "minio" in result.stdout
 
     def test_lakekeeper_container_running(self):
-        """Test that Lakekeeper container is running on atlas-dev-server."""
+        """Test that Lakekeeper container is running."""
         result = subprocess.run(
-            ["ssh", "fitra@atlas-dev-server",
-             "docker ps --format '{{.Names}}' | grep atlas-lakekeeper"],
+            ["ssh", _host("LAKEKEEPER_URI"),
+             "docker ps --format '{{.Names}}' | grep lakekeeper"],
             capture_output=True,
             text=True
         )
         assert result.returncode == 0
-        assert "atlas-lakekeeper" in result.stdout
+        assert "lakekeeper" in result.stdout
 
     def test_lakekeeper_port_accessible(self):
         """Test that Lakekeeper REST API port is accessible."""
         import socket
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         sock.settimeout(5)
-        result = sock.connect_ex(("172.19.0.9", 8181))
+        result = sock.connect_ex((_host("LAKEKEEPER_URI"), 8181))
         sock.close()
         assert result == 0, "Lakekeeper port 8181 is not accessible"
 
@@ -111,7 +118,7 @@ class TestInfrastructureValidation:
         import socket
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         sock.settimeout(5)
-        result = sock.connect_ex(("172.19.0.9", 9000))
+        result = sock.connect_ex((_host("AWS_ENDPOINT_URL"), 9000))
         sock.close()
         assert result == 0, "MinIO port 9000 is not accessible"
 
@@ -143,7 +150,7 @@ class TestDuckDBIcebergExtension:
 
     def test_create_rest_catalog(self):
         """Test creating REST catalog connection to Lakekeeper."""
-        catalog_uri = os.getenv("LAKEKEEPER_URI", "http://172.19.0.9:8181")
+        catalog_uri = os.environ["LAKEKEEPER_URI"]
         warehouse_path = os.getenv("LAKEKEEPER_WAREHOUSE", "s3://iceberg/warehouse")
 
         DuckDBIcebergExtension.attach_rest_catalog(
@@ -159,7 +166,7 @@ class TestDuckDBIcebergExtension:
 
     def test_create_and_drop_iceberg_table(self):
         """Test creating and dropping an Iceberg table."""
-        catalog_uri = os.getenv("LAKEKEEPER_URI", "http://172.19.0.9:8181")
+        catalog_uri = os.environ["LAKEKEEPER_URI"]
         warehouse_path = os.getenv("LAKEKEEPER_WAREHOUSE", "s3://iceberg/warehouse")
 
         DuckDBIcebergExtension.attach_rest_catalog(
@@ -504,7 +511,7 @@ def cleanup_test_tables(catalog_name="test_catalog", namespace="test"):
     try:
         DuckDBIcebergExtension.load_extension(con)
 
-        catalog_uri = os.getenv("LAKEKEEPER_URI", "http://172.19.0.9:8181")
+        catalog_uri = os.environ["LAKEKEEPER_URI"]
         warehouse_path = os.getenv("LAKEKEEPER_WAREHOUSE", "s3://iceberg/warehouse")
 
         DuckDBIcebergExtension.attach_rest_catalog(

@@ -38,13 +38,12 @@ Before running any health checks or spawning workers, export these environment v
 
 ```bash
 export LAKEKEEPER_URL="http://catalog.example.test:8181"
-export LAKEKEEPER_WAREHOUSE_ID="c008ea5c-fb89-11f0-aa64-c32ca2f52144"
 export LAKEKEEPER_WAREHOUSE="seeknal-warehouse"
 export KEYCLOAK_TOKEN_URL="http://identity.example.test:8080/realms/atlas/protocol/openid-connect/token"
 export KEYCLOAK_CLIENT_ID="duckdb"
 : "${KEYCLOAK_CLIENT_SECRET:?Set KEYCLOAK_CLIENT_SECRET in the caller environment}"
-export AWS_ACCESS_KEY_ID="minioadmin"
-export AWS_SECRET_ACCESS_KEY="CHANGE_THIS_STRONG_PASSWORD"
+: "${AWS_ACCESS_KEY_ID:?Set AWS_ACCESS_KEY_ID in the caller environment}"
+: "${AWS_SECRET_ACCESS_KEY:?Set AWS_SECRET_ACCESS_KEY in the caller environment}"
 export AWS_ENDPOINT_URL="http://storage.example.test:9000"
 export AWS_REGION="us-east-1"
 export PG_HOST="localhost"
@@ -54,7 +53,7 @@ export PG_PASSWORD="seeknal_pass"
 export PG_DATABASE="seeknal_test"
 ```
 
-Replace the example endpoints with the settings for your test environment. Individual specs may override these in their `env:` sections.
+Replace the example endpoints with the settings for your test environment. If your catalog returns no warehouse prefix, also export `LAKEKEEPER_WAREHOUSE_ID` (the warehouse UUID). Individual specs may override these in their `env:` sections.
 
 ## Execution Flow
 
