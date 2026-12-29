@@ -300,6 +300,9 @@ connection. The same applies when only some of `KEYCLOAK_TOKEN_URL`,
 `bearer_token`; with none of them, Seeknal connects without sign-in. The error
 names each missing setting. `${NAME}`, `${NAME:default}` and `$NAME` work on the
 target and in the profile; a reference to an unset variable is a missing setting.
+One exception: when `materialization.catalog.uri` contains a `${...}` reference, the
+address is read from `LAKEKEEPER_URI` or `LAKEKEEPER_URL`, whatever name or default
+the reference gives. `$NAME` works there as described.
 
 Write results expose `input_row_count` (before the conditional filter),
 `row_count` (accepted input), `inserted_row_count`, `updated_row_count`,

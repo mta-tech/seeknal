@@ -92,7 +92,9 @@ steps after it; the rest of the run goes on and the run ends with exit code 1. S
 decides which sources are Atlas tables: every Iceberg source counts as one, because the
 Atlas catalog is often reached by an IP or an internal name, unless its catalog is one
 you listed as your own. A step that reads a stored copy of such a source is left out
-too. Files and your own databases are not sent to Atlas.
+too. Seeknal finds these steps by the references written in the project, so write the
+full name in Python steps, as in `ctx.ref("source.sales")`. Files and your own databases
+are not sent to Atlas.
 
 To read an Iceberg catalog of your own once an Atlas address is set, list it in your saved config
 or your shell (a project's `.env` cannot set this):
@@ -111,9 +113,11 @@ saved one: repeat `--own-iceberg-catalog` for every catalog of your own. When
 Do not list the Atlas catalog: listing a catalog exempts every warehouse on it.
 If you no longer use Atlas, delete the saved config file that `seeknal auth config show`
 names and run `seeknal auth logout`.
-`seeknal env apply` works the same way. `seeknal dry-run` shows no preview of such a
-source. Other runs (heartbeat, Prefect flows, `seeknal env promote --rematerialize`) fail
-on it and on every step that reads a stored copy of it. The entity views in
+`seeknal env apply` works the same way. `seeknal dry-run` does not read the catalog of
+such a source. Rows that an earlier run stored in `target/` are still shown, for the
+source and for the steps after it; without them there is no preview. Other runs
+(heartbeat, Prefect flows, `seeknal env promote --rematerialize`) fail on it and on every
+step that reads a stored copy of it. The entity views in
 `target/feature_store/` leave out feature groups that read it when they are built again.
 Seeknal does not ask the catalog of such a source whether it has new data, so `seeknal run`
 and heartbeat refuse it also in a project that has not changed.

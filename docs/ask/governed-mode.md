@@ -148,7 +148,11 @@ from Atlas tables to a model outside this machine:
   `execute_uv_script` starts without the Atlas address, token and login: they are
   left out of its environment, and the `seeknal` commands and Python API it calls do
   not find the saved ones. With Atlas governance on, a `seeknal` command in that code
-  that needs an Atlas decision stops.
+  that needs an Atlas decision stops. Once an Atlas address is set or a login is stored,
+  the `KEYCLOAK_*` and `LAKEKEEPER_*` settings are left out too, from your shell and
+  from the project's `.env`, unless `LAKEKEEPER_URI` or `LAKEKEEPER_URL` names a catalog
+  you listed as your own. To let that code sign in to such a catalog, set one of the two;
+  an address given only in `profiles.yml` does not count.
 
 **Limit:** that code runs as you, with your own rights. It is not confined: it can open
 any file you can open, including the file that holds your Atlas login, and use the
