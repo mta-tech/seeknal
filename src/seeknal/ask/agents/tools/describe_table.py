@@ -32,7 +32,12 @@ def describe_table(table_name: str) -> str:
         with ctx.db_lock:
             columns, rows = ctx.repl.execute_oneshot(f"DESCRIBE {table_name}")
     except Exception as e:
-        return f"Error describing table '{table_name}': {e}"
+        from seeknal.ask.governed import error_text_for_model
+
+        return (
+            f"Error describing table '{table_name}': "
+            f"{error_text_for_model(ctx, e, table_name)}"
+        )
 
     if not rows:
         return f"Table '{table_name}' not found or has no columns."

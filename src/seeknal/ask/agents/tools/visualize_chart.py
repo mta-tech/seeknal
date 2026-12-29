@@ -503,7 +503,11 @@ def _resolve_mode(
             ctx, sql, limit=CHART_MAX_ROWS
         )
     except Exception as exc:
-        return format_tool_error(classify_duckdb_error(str(exc)), str(exc))
+        from seeknal.ask.governed import error_text_for_model
+
+        return format_tool_error(
+            classify_duckdb_error(str(exc)), error_text_for_model(ctx, exc, sql)
+        )
 
     dropped = []
     from seeknal.ask.governed import is_governed

@@ -120,7 +120,9 @@ def _discover_tables(ctx) -> tuple[list[tuple[str, str]], list[str]]:
             if row and row[0]:
                 entries.append((str(row[0]), "project"))
     except Exception as e:
-        errors.append(f"project tables: {e}")
+        from seeknal.ask.governed import error_text_for_model
+
+        errors.append(f"project tables: {error_text_for_model(ctx, e, '')}")
 
     # DuckDB's plain SHOW TABLES only reports the active/default catalog. For
     # read-only "tap-in" users, the useful tables often live in attached

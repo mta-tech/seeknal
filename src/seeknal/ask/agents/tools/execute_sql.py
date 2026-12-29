@@ -216,7 +216,7 @@ def execute_sql(
     try:
         columns, rows = _execute_oneshot_with_timeout(ctx, sql, limit=fetch_limit)
     except Exception as e:
-        from seeknal.ask.governed import AskAccessDenied
+        from seeknal.ask.governed import AskAccessDenied, error_text_for_model
 
         if isinstance(e, AskAccessDenied) or isinstance(getattr(e, "__cause__", None), AskAccessDenied):
             cause = e if isinstance(e, AskAccessDenied) else e.__cause__
@@ -249,7 +249,7 @@ def execute_sql(
                     TERMINAL_TIMEOUT
                     if isinstance(retry_error, TimeoutError)
                     else classify_duckdb_error(str(retry_error)),
-                    str(retry_error),
+                    error_text_for_model(ctx, retry_error, sql),
                     hint=(
                         "A table-name suggestion was attempted but the query "
                         "still failed. Run list_tables and describe_table, then "
@@ -259,7 +259,9 @@ def execute_sql(
                 record_tool_result("execute_sql", result, args={"sql": sql})
                 return result
         else:
-            result = format_tool_error(classify_duckdb_error(str(e)), str(e))
+            result = format_tool_error(
+                classify_duckdb_error(str(e)), error_text_for_model(ctx, e, sql)
+            )
             record_tool_result("execute_sql", result, args={"sql": sql})
             return result
 
@@ -424,6 +426,9 @@ def format_all_withheld_message(
         cols_str = ", ".join(cols)
     else:
         cols_str = "all columns"
+    # At E0 and E1 the count would tell something about the withheld values.
+    if tier_name in ("E0", "E1"):
+        row_count = None
     count_part = f" ({row_count:,} row{'s' if row_count != 1 else ''})" if row_count is not None else ""
     return (
         f"All result columns were withheld by egress tier {tier_name}: {cols_str}."
