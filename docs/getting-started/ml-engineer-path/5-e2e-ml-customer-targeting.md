@@ -531,7 +531,7 @@ seeknal repl                                                         # Query pre
 
     ```python
     from seeknal.pipeline import transform
-    from seeknal.pipeline.materialization import materialize
+    from seeknal.pipeline.decorators import materialize
 
     @transform(name="score_customers", tags=["churn_predict"])
     @materialize(type="postgresql", connection="analytics_db",
