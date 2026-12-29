@@ -7,6 +7,7 @@ import os
 import pandas as pd
 
 from seeknal.utils.duckdb_arrow import result_to_arrow_reader, result_to_arrow_table
+from seeknal.utils.sql_names import set_secret_setting
 from seeknal.validation import validate_file_path
 
 
@@ -58,10 +59,8 @@ class DuckDBTask(Task):
         """Configure S3 from environment variables."""
         if os.getenv("S3_ENDPOINT"):
             self.conn.sql(f"SET s3_endpoint='{os.getenv('S3_ENDPOINT')}'")
-            self.conn.sql(f"SET s3_access_key_id='{os.getenv('S3_ACCESS_KEY_ID', '')}'")
-            self.conn.sql(
-                f"SET s3_secret_access_key='{os.getenv('S3_SECRET_ACCESS_KEY', '')}'"
-            )
+            for name in ("s3_access_key_id", "s3_secret_access_key"):
+                set_secret_setting(self.conn.sql, name, os.getenv(name.upper(), ""))
 
     def add_input(
         self,

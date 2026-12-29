@@ -1221,6 +1221,7 @@ class SourceExecutor(BaseExecutor):
         import urllib.request
 
         from seeknal.utils.lakekeeper import lakekeeper_uri_from_env
+        from seeknal.workflow.materialization.operations import DuckDBIcebergExtension
 
         # Validate 3-part table name
         parts = table.split(".")
@@ -1277,12 +1278,6 @@ class SourceExecutor(BaseExecutor):
                     os.getenv("LAKEKEEPER_WAREHOUSE", "seeknal-warehouse")
                 )
 
-                # S3 credentials from env
-                minio_endpoint = os.getenv("AWS_ENDPOINT_URL", "")
-                s3_region = os.getenv("AWS_REGION", "us-east-1")
-                s3_access_key = os.getenv("AWS_ACCESS_KEY_ID", "")
-                s3_secret_key = os.getenv("AWS_SECRET_ACCESS_KEY", "")
-
                 # OAuth2 credentials from env
                 token_url = os.getenv("KEYCLOAK_TOKEN_URL", "")
                 client_id = os.getenv("KEYCLOAK_CLIENT_ID", "")
@@ -1294,16 +1289,8 @@ class SourceExecutor(BaseExecutor):
                 con.execute("INSTALL iceberg")
                 con.execute("LOAD iceberg")
 
-                # Configure S3 if endpoint is provided
-                if minio_endpoint:
-                    # Strip protocol for endpoint
-                    endpoint = minio_endpoint.replace("http://", "").replace("https://", "")
-                    con.execute(f"SET s3_region = '{s3_region}'")
-                    con.execute(f"SET s3_endpoint = '{endpoint}'")
-                    con.execute("SET s3_url_style = 'path'")
-                    con.execute("SET s3_use_ssl = false")
-                    con.execute(f"SET s3_access_key_id = '{s3_access_key}'")
-                    con.execute(f"SET s3_secret_access_key = '{s3_secret_key}'")
+                # Configure S3 from env if an endpoint is provided
+                DuckDBIcebergExtension.configure_s3(con)
 
                 # Get OAuth2 token (optional — skip if no Keycloak credentials)
                 token = None

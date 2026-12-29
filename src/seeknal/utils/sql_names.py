@@ -7,7 +7,7 @@ data, never SQL. SQL that a project does supply runs on a locked connection.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +23,17 @@ def quote_identifier(name: str) -> str:
 def quote_literal(value: object) -> str:
     """Return *value* as a quoted DuckDB string literal."""
     return "'" + str(value).replace("'", "''") + "'"
+
+
+def set_secret_setting(execute: Callable[[str], object], name: str, value: str) -> None:
+    """Run ``SET name = 'value'``. An error names the setting, never its value."""
+    try:
+        execute(f"SET {name} = {quote_literal(value)}")
+        return
+    except Exception as exc:
+        reason = type(exc).__name__
+    # Raised here, not in the handler, so the DuckDB error is not chained to it.
+    raise RuntimeError(f"DuckDB did not accept the setting '{name}' ({reason})")
 
 
 def quote_relation(name: str) -> str:
