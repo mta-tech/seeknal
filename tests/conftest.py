@@ -71,13 +71,24 @@ def no_old_feature_store(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def no_own_atlas_login(monkeypatch):
-    """Tests do not read the developer's own Atlas config or login.
+    """Tests do not read the developer's own Atlas settings or login.
 
-    The default paths are replaced, not the variables, so that a test which clears
-    the environment stays covered.
+    The default paths are replaced as well as the variables, so that a test which
+    clears the environment stays covered.
     """
     from seeknal.integrations import atlas_config, atlas_governance
 
+    for name in (
+        *atlas_config._ADDRESS_VARIABLES,
+        "ATLAS_ASK_EGRESS_TIER",
+        "ATLAS_ASK_MODE",
+        "ATLAS_GOVERNANCE",
+        "ATLAS_RUNTIME_MODE",
+        "SEEKNAL_ATLAS_CONFIG_PATH",
+        "SEEKNAL_CREDENTIALS_PATH",
+        "SEEKNAL_OWN_ICEBERG_CATALOGS",
+    ):
+        monkeypatch.delenv(name, raising=False)
     nowhere = Path(os.devnull)
     monkeypatch.setattr(atlas_config, "_DEFAULT_CONFIG_PATH", str(nowhere / "atlas.json"))
     monkeypatch.setattr(
