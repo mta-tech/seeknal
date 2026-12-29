@@ -18,7 +18,10 @@ from typing import Any
 
 import yaml
 
-from seeknal.ask.agents.tools._security import is_restricted_project_path
+from seeknal.ask.agents.tools._security import (
+    is_restricted_project_path,
+    outside_governed_folder,
+)
 from seeknal.utils.path_security import refuse_links_out
 
 TEST_ROOTS = (
@@ -26,6 +29,8 @@ TEST_ROOTS = (
     Path("context") / "tests",
     Path("tests"),
 )
+_TEST_FOLDERS = tuple(root.as_posix() for root in TEST_ROOTS)
+_RESULT_FOLDERS = tuple(f"{folder}/outputs" for folder in _TEST_FOLDERS)
 SUPPORTED_SUFFIXES = {".yml", ".yaml"}
 
 
@@ -180,6 +185,8 @@ def discover_ask_sql_tests(
             paths = sorted(root.rglob("*.yml")) + sorted(root.rglob("*.yaml"))
         for path in paths:
             if is_restricted_project_path(path, project_path):
+                continue
+            if outside_governed_folder(path, project_path, *_TEST_FOLDERS):
                 continue
             if path.name == "outputs" or "outputs" in path.parts:
                 continue
@@ -521,23 +528,31 @@ def resolve_ask_sql_test_path(project_path: Path, name_or_path: str) -> Path | N
         if name_or_path in {case.name, case.file_path.stem, case.file_path.name, rel}:
             matches.append(case.file_path)
 
-    unique = sorted({path.resolve() for path in matches if not is_restricted_project_path(path, project_path)})
+    unique = sorted(
+        {
+            path.resolve()
+            for path in matches
+            if not is_restricted_project_path(path, project_path)
+            and not outside_governed_folder(path, project_path, *_TEST_FOLDERS)
+        }
+    )
     return unique[0] if len(unique) == 1 else None
 
 
 def discover_ask_sql_result_files(project_path: Path) -> list[Path]:
     """List saved Ask SQL test JSON result files, newest first."""
-    roots = [
-        project_path / "seeknal" / "tests" / "outputs",
-        project_path / "context" / "tests" / "outputs",
-        project_path / "tests" / "outputs",
-    ]
+    roots = [project_path / folder for folder in _RESULT_FOLDERS]
     files: list[Path] = []
     for root in roots:
         if root.exists():
             files.extend(root.glob("ask_sql_results_*.json"))
     return sorted(
-        {path.resolve() for path in files if not is_restricted_project_path(path, project_path)},
+        {
+            path.resolve()
+            for path in files
+            if not is_restricted_project_path(path, project_path)
+            and not outside_governed_folder(path, project_path, *_RESULT_FOLDERS)
+        },
         key=lambda p: p.stat().st_mtime,
         reverse=True,
     )
@@ -557,7 +572,12 @@ def resolve_ask_sql_result_path(
     direct = project_path / candidate
     if is_restricted_project_path(direct, project_path):
         return None
-    if direct.exists() and direct.is_file() and direct.suffix.lower() == ".json":
+    if (
+        direct.exists()
+        and direct.is_file()
+        and direct.suffix.lower() == ".json"
+        and not outside_governed_folder(direct, project_path, *_RESULT_FOLDERS)
+    ):
         return direct
     matches = []
     for path in discover_ask_sql_result_files(project_path):

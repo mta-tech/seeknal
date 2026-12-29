@@ -537,7 +537,7 @@ def read_project_file_governed(
 
     # 2. Directory restriction: nothing under target/, .seeknal/, data/, seeds/, or hidden dirs
     for part in rel.parts[:-1]:
-        if part in PROHIBITED_GOVERNED_DIRS or part.startswith("."):
+        if part.lower() in PROHIBITED_GOVERNED_DIRS or part.startswith("."):
             return f"Error: Access to directory '{part}' is prohibited in governed mode."
 
     # Hidden file check
