@@ -98,6 +98,12 @@ def validate_sql(sql: str) -> tuple[bool, str]:
 EXTENSIONS = ["postgres", "mysql", "sqlite"]
 
 
+ATLAS_NOT_ATTACHED = (
+    "REPL: Atlas tables are not attached, so their values do not reach an AI provider "
+    "outside this machine. See ATLAS_ASK_EGRESS_TIER."
+)
+
+
 class REPL:
     """Simple SQL REPL using DuckDB as the single query engine."""
 
@@ -108,6 +114,7 @@ class REPL:
         env_name: Optional[str] = None,
         skip_history: bool = False,
         attach_atlas_catalog: Optional[bool] = None,
+        atlas_rows: bool = True,
     ) -> None:
         self.conn = duckdb.connect(":memory:")
         avoid_stale_file_reads(self.conn)
@@ -126,6 +133,8 @@ class REPL:
 
             attach_atlas_catalog = governance_enabled()
         self.attach_atlas_catalog = attach_atlas_catalog
+        # False for an Ask whose model may not receive values from Atlas tables.
+        self.atlas_rows = atlas_rows
         self._registered_parquets: int = 0
         self._registered_pg: int = 0
         self._registered_iceberg: int = 0
@@ -525,6 +534,12 @@ class REPL:
         if not uri:
             return
 
+        from seeknal.integrations.atlas_config import may_be_atlas_catalog
+
+        if not self.atlas_rows and may_be_atlas_catalog(uri):
+            warnings.warn(ATLAS_NOT_ATTACHED)
+            return
+
         from seeknal.workflow.materialization.operations import DuckDBIcebergExtension
 
         DuckDBIcebergExtension.load_extension(self.conn)
@@ -573,7 +588,9 @@ class REPL:
 
         uri = lakekeeper_uri_from_env()
         warehouse = os.getenv("LAKEKEEPER_WAREHOUSE", "").strip()
-        if uri and "atlas" not in self.attached:
+        if uri and not self.atlas_rows:
+            warnings.warn(ATLAS_NOT_ATTACHED)
+        elif uri and "atlas" not in self.attached:
             try:
                 from seeknal.workflow.materialization.operations import (
                     DuckDBIcebergExtension,

@@ -200,6 +200,21 @@ def save_atlas_config(config: AtlasConfig) -> Path:
     return path
 
 
+def may_be_atlas_catalog(catalog: str) -> bool:
+    """Whether an Iceberg catalog may be Atlas's: Atlas is set up and the catalog is not
+    one the user listed as their own. Atlas is often reached by an IP or an internal
+    name, so its host name is not compared."""
+
+    config = atlas_config()
+    set_up = (
+        os.getenv("ATLAS_API_URL", "").strip()
+        or os.getenv("ATLAS_PORTAL_URL", "").strip()
+        or config.api_url
+        or config.portal_url
+    )
+    return bool(set_up) and not is_own_iceberg_catalog(catalog)
+
+
 def _host_of(value: str) -> str:
     """Return the bare hostname from a URL or a ``host[:port]`` string."""
 

@@ -17,6 +17,8 @@ import sys
 from pathlib import Path
 from typing import Any, Optional
 
+from seeknal.ask.egress import atlas_rows_allowed
+
 
 def _find_seeknal_src() -> str:
     """Find the seeknal source root for sys.path injection."""
@@ -60,7 +62,7 @@ def load_project_data(project_path: str):
         from seeknal.cli.repl import REPL
         from seeknal.ask.security import configure_safe_connection
 
-        repl = REPL(project_path=root, skip_history=True)
+        repl = REPL(project_path=root, skip_history=True, atlas_rows=atlas_rows)
         configure_safe_connection(repl.conn)
         return repl.conn
     except Exception:
@@ -178,6 +180,7 @@ def _capture_plots(plot_dir):
 # --- Main execution ---
 
 project_path = {project_path!r}
+atlas_rows = {atlas_rows!r}
 plot_dir = {plot_dir!r}
 os.makedirs(plot_dir, exist_ok=True)
 
@@ -316,6 +319,7 @@ def execute_in_sandbox(
     script_content = _RUNNER_TEMPLATE.format(
         seeknal_src=_find_seeknal_src(),
         project_path=str(project_path),
+        atlas_rows=atlas_rows_allowed(),
         plot_dir=plot_dir,
         agent_code=code,
     )
@@ -444,6 +448,7 @@ async def async_execute_in_sandbox(
     script_content = _RUNNER_TEMPLATE.format(
         seeknal_src=_find_seeknal_src(),
         project_path=str(project_path),
+        atlas_rows=atlas_rows_allowed(),
         plot_dir=plot_dir,
         agent_code=code,
     )

@@ -12,6 +12,13 @@ from seeknal.ask.atlas_governed import (
     rewrite_workspace_table_id,
     validate_single_select,
 )
+from seeknal.ask.egress import (
+    INJECTION_NOTICE,
+    EgressTier,
+    detect_instruction_text,
+    filter_result,
+    tier_outside_governed_pod,
+)
 
 _MAX_MARKDOWN_ROWS = 200
 
@@ -66,6 +73,14 @@ def query_atlas_table(
     validated_sql = validate_single_select(sql)
     qualified_sql = rewrite_workspace_table_id(validated_sql, ref)
 
+    tier = getattr(ctx, "atlas_egress_tier", None) or tier_outside_governed_pod()
+    if tier == EgressTier.E0:
+        return (
+            "Query not run: egress tier E0 sends no values from Atlas tables to an AI "
+            "provider outside this machine. Use `describe_atlas_table` for columns and "
+            "types. An administrator can set ATLAS_ASK_EGRESS_TIER to change this."
+        )
+
     client = AtlasGovernedClient(
         atlas_ctx,
         transport=getattr(ctx, "atlas_transport", None),
@@ -73,7 +88,17 @@ def query_atlas_table(
     result = client.query(qualified_sql, catalog=ref.catalog, max_rows=max_rows)
     columns = result.get("columns") if isinstance(result.get("columns"), list) else []
     rows = result.get("rows") if isinstance(result.get("rows"), list) else []
-    return _format_markdown_table(columns, rows)
+    if tier == EgressTier.E3:
+        return _format_markdown_table(columns, rows)
+
+    names = [str(c.get("name", "")) for c in columns]
+    kept, rows, dropped = filter_result(names, rows, columns, tier)
+    text = _format_markdown_table([{"name": name} for name in kept], rows)
+    if dropped:
+        text += "\n\n" + "\n".join(str(column) for column in dropped)
+    if detect_instruction_text(rows):
+        text += f"\n\n{INJECTION_NOTICE}"
+    return text
 
 
 def describe_atlas_table(workspace_table_id: str) -> str:
