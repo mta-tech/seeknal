@@ -32,8 +32,8 @@ This is useful for validating draft files before applying them or checking
 for errors before a full pipeline run.
 
 An Iceberg source that [`seeknal run`](run.md#iceberg-sources-and-atlas) would leave out
-because of Atlas is validated without reading its catalog. Rows that an earlier run stored in
-`target/` are still shown.
+because of Atlas is validated without reading its catalog. For a source in
+YAML, rows that an earlier run stored in `target/` are still shown.
 
 ## Options
 

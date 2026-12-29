@@ -309,7 +309,7 @@ def test_rules_on_with_only_a_project_address_refuse(atlas, monkeypatch):
     assert local_read_refused(CATALOG) is True
 
 
-# -- rules off: an Atlas address alone closes the service-account path ---------
+# -- rules off: an Atlas address alone applies the source rule -----------------
 
 
 @pytest.fixture

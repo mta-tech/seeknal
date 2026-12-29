@@ -115,7 +115,7 @@ Do not list the Atlas catalog: listing a catalog exempts every warehouse on it.
 If you no longer use Atlas, delete the saved config file that `seeknal auth config show`
 names and run `seeknal auth logout`.
 `seeknal env apply` works the same way. `seeknal dry-run` does not read the catalog of
-such a source. Rows that an earlier run stored in `target/` are still shown, for the
+such a source. For a source in YAML, rows that an earlier run stored in `target/` are still shown, for the
 source and for the steps after it; without them there is no preview. Other runs
 (heartbeat, Prefect flows, `seeknal env promote --rematerialize`) fail on it and on every
 step that reads a stored copy of it. The entity views in

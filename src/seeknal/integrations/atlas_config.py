@@ -364,7 +364,7 @@ def derive_config(
     Any explicit ``portal_url``/``keycloak_issuer`` wins; otherwise they are derived
     from the host using the standard ATLAS ports (api 8000, portal 4200, keycloak
     8080 + realm), with ``https`` when the given address has it. This is what powers
-    ``seeknal auth config set --host atlas-dev``.
+    ``seeknal auth config set --host <host>``.
     """
 
     base_host = _host_of(host or api_url)

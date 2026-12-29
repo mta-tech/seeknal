@@ -151,8 +151,10 @@ from Atlas tables to a model outside this machine:
   that needs an Atlas decision stops. Once an Atlas address is set or a login is stored,
   the `KEYCLOAK_*` and `LAKEKEEPER_*` settings are left out too, from your shell and
   from the project's `.env`, unless `LAKEKEEPER_URI` or `LAKEKEEPER_URL` names a catalog
-  you listed as your own. To let that code sign in to such a catalog, set one of the two;
-  an address given only in `profiles.yml` does not count.
+  you listed as your own. An address given only in `profiles.yml`
+  does not count. `execute_python` never gets variables from your shell whose names
+  contain `secret`, `token` or `password`, so use `execute_uv_script` for code that signs
+  in with them.
 
 **Limit:** that code, and pipelines that Ask runs, run with your own rights and are not in
 a sandbox. Where that is not acceptable, use a governed pod: Ask has no Python or

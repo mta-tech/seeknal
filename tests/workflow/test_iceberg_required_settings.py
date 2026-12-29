@@ -8,6 +8,7 @@ import pytest
 from typer.testing import CliRunner
 
 from seeknal.cli.main import app
+from seeknal.workflow.materialization.config import ConfigurationError
 from seeknal.workflow.materialization.dispatcher import MaterializationDispatcher
 from seeknal.workflow.materialization.operations import DuckDBIcebergExtension, WriteResult
 from seeknal.workflow.materialization.profile_loader import ProfileLoader
@@ -384,3 +385,12 @@ def test_the_iceberg_commands_read_an_enabled_profile_with_references(tmp_path, 
     with patch.object(ProfileLoader, "_validate_catalog_connection") as connection:
         assert ProfileLoader(profile_path=profile).validate_materialization() is True
     connection.assert_called_once()
+
+
+def test_a_catalog_that_does_not_answer_is_named(tmp_path):
+    profile = tmp_path / "profiles.yml"
+    profile.write_text(
+        _profile("materialization", "http://127.0.0.1:9", 12).replace("materialization:\n", ENABLED)
+    )
+    with pytest.raises(ConfigurationError, match="Cannot connect to Lakekeeper catalog"):
+        ProfileLoader(profile_path=profile).validate_materialization()

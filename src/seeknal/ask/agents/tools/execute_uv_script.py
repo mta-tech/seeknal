@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -230,7 +231,8 @@ async def execute_uv_script(code: str, deps: list[str] | None = None) -> str:
             withhold_atlas(env, script_path.parent)
         try:
             result = subprocess.run(
-                ["uv", "run", str(script_path)],
+                # Seeknal's own packages load only in the same Python version.
+                ["uv", "run", "--python", sys.executable, str(script_path)],
                 cwd=str(project_path),
                 capture_output=True,
                 text=True,

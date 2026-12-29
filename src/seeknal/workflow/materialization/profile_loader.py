@@ -807,7 +807,7 @@ class ProfileLoader:
         if catalog.type == CatalogType.REST:
             try:
                 import requests  # ty: ignore[unresolved-import]
-                from urllib3.exceptions import RequestException  # ty: ignore[unresolved-import]
+                from requests.exceptions import RequestException  # ty: ignore[unresolved-import]
 
                 # Test connection with timeout
                 response = requests.get(
