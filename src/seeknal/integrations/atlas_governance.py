@@ -402,8 +402,9 @@ def create_governance_gate_from_env(*, require_enabled: bool = True) -> "Governa
     if not base_url:
         from seeknal.utils.project_env import ignored_names
 
-        if require_enabled and atlas_withheld():
-            # Leaving the address out must not turn enforcement into a no-op.
+        if require_enabled and atlas_withheld() == "address":
+            # Leaving the address out must not turn enforcement into a no-op. With only
+            # a login left out there was no address, so no gate either.
             raise AtlasContractError(
                 "Atlas governance is on, and code that Seeknal Ask runs has no Atlas access. "
                 "Run this command yourself."

@@ -139,6 +139,33 @@ def atlas_withheld() -> str:
     return os.getenv(ATLAS_WITHHELD_VARIABLE, "").strip()
 
 
+#: What is left out besides the saved config and login.
+_WITHHELD_VARIABLES = frozenset(
+    {
+        *_ADDRESS_VARIABLES,
+        "KEYCLOAK_ISSUER",
+        "SEEKNAL_OIDC_CLIENT_ID",
+        "ATLAS_API_TOKEN",
+        "ATLAS_ASK_SESSION_TOKEN_FILE",
+        "SEEKNAL_ATLAS_ASK_SESSION_TOKEN",
+    }
+)
+#: Left out too, unless ``LAKEKEEPER_URI`` names a catalog of the user's own.
+_WITHHELD_CATALOG_PREFIXES = ("LAKEKEEPER_", "KEYCLOAK_", "ATLAS_LAKEKEEPER_")
+
+
+def left_out(name: str) -> bool:
+    """Whether Seeknal Ask left the variable ``name`` out for this process, set or not."""
+    from seeknal.utils.lakekeeper import lakekeeper_uri_from_env
+
+    if not atlas_withheld():
+        return False
+    # The catalog address is still here only when the catalog settings were kept.
+    return name in _WITHHELD_VARIABLES or (
+        name.startswith(_WITHHELD_CATALOG_PREFIXES) and not lakekeeper_uri_from_env()
+    )
+
+
 def withhold_atlas(env: dict[str, str], folder: Path) -> None:
     """Leave the Atlas address, token and login out of ``env``, for a child process.
 
@@ -150,18 +177,10 @@ def withhold_atlas(env: dict[str, str], folder: Path) -> None:
 
     if not atlas_address_configured():
         return
-    names = {
-        *_ADDRESS_VARIABLES,
-        "KEYCLOAK_ISSUER",
-        "SEEKNAL_OIDC_CLIENT_ID",
-        "ATLAS_API_TOKEN",
-        "ATLAS_ASK_SESSION_TOKEN_FILE",
-        "SEEKNAL_ATLAS_ASK_SESSION_TOKEN",
-    }
+    names = set(_WITHHELD_VARIABLES)
     lakekeeper = lakekeeper_uri_from_env()
     if not lakekeeper or may_be_atlas_catalog(lakekeeper):
-        prefixes = ("LAKEKEEPER_", "KEYCLOAK_", "ATLAS_LAKEKEEPER_")
-        names.update(name for name in env if name.startswith(prefixes))
+        names.update(name for name in env if name.startswith(_WITHHELD_CATALOG_PREFIXES))
     for name in names:
         env.pop(name, None)
     env[ATLAS_WITHHELD_VARIABLE] = "address" if _address_given() else "login"

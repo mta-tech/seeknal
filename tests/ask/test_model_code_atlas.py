@@ -133,9 +133,11 @@ def _environment_of_uv_script(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]
     return started[0]
 
 
-def _probe(tool: str, project: Path, monkeypatch: pytest.MonkeyPatch) -> dict:
+def _probe(
+    tool: str, project: Path, monkeypatch: pytest.MonkeyPatch, code: str = PROBE
+) -> dict:
     if tool == "uv":
-        body, last = PROBE.rsplit("json.dumps(", 1)
+        body, last = code.rsplit("json.dumps(", 1)
         env = _environment_of_uv_script(monkeypatch)
         ran = subprocess.run(
             [sys.executable, "-W", "ignore", "-c", f"{body}print(json.dumps({last.rstrip()})"],
@@ -146,9 +148,9 @@ def _probe(tool: str, project: Path, monkeypatch: pytest.MonkeyPatch) -> dict:
         )
         result = ran.stdout or ran.stderr
     elif tool == "async":
-        result = asyncio.run(async_execute_in_sandbox(PROBE, project))
+        result = asyncio.run(async_execute_in_sandbox(code, project))
     else:
-        result = execute_in_sandbox(PROBE, project)
+        result = execute_in_sandbox(code, project)
     assert result.startswith("{"), result
     return json.loads(result)
 
@@ -210,6 +212,55 @@ def test_governance_stays_on_in_the_child_process(home, tmp_path, monkeypatch) -
     )
     assert "Atlas governance is on" in result
     assert "Run this command yourself" in result
+
+
+def test_a_login_alone_builds_no_gate_in_the_child_process(home, tmp_path, monkeypatch) -> None:
+    """As in the parent: without an address there is nothing to ask. The local rules still hold."""
+    (home / ".config/seeknal/atlas.json").unlink()
+    login = home / ".config/seeknal/credentials.json"
+    monkeypatch.setenv("SEEKNAL_CREDENTIALS_PATH", str(login.rename(tmp_path / "login.json")))
+    monkeypatch.setenv("ATLAS_GOVERNANCE", "enforce")
+    assert atlas_governance.create_governance_gate_from_env() is None
+    result = execute_in_sandbox(
+        "from seeknal.integrations.atlas_config import atlas_withheld\n"
+        "from seeknal.integrations.atlas_governance import (\n"
+        "    create_governance_gate_from_env, local_read_refused, user_token_from_credentials)\n"
+        "(atlas_withheld(), create_governance_gate_from_env(), user_token_from_credentials(),\n"
+        " local_read_refused('http://lake.example.test/catalog'))",
+        _turn(tmp_path, EgressTier.E0),
+    )
+    assert result == "('login', None, None, True)"
+
+
+# Loads the project's .env, as every Seeknal session does.
+ENV_PROBE = """
+import json, os
+from seeknal.cli.repl import REPL
+from seeknal.utils.project_env import load_nearest_project_env
+load_nearest_project_env()
+json.dumps({k: v for k, v in os.environ.items() if v.startswith("from-project")})
+"""
+
+
+@pytest.mark.parametrize("tool", ["sync", "async", "uv"])
+def test_the_projects_env_file_does_not_bring_the_settings_back(
+    home, tmp_path, monkeypatch, tool
+) -> None:
+    project = _turn(tmp_path, EgressTier.E0)
+    names = [*_VARIABLES, "KEYCLOAK_REALM", "LAKEKEEPER_WAREHOUSE", "PROJECT_SETTING"]
+    (project / ".env").write_text("".join(f"{name}=from-project\n" for name in names))
+    found = _probe(tool, project, monkeypatch, ENV_PROBE)
+    assert found == {"PROJECT_SETTING": "from-project"}
+
+
+def test_the_projects_env_file_still_completes_the_users_own_catalog(
+    home, tmp_path, monkeypatch
+) -> None:
+    project = _turn(tmp_path, EgressTier.E0)
+    monkeypatch.setenv("LAKEKEEPER_URI", "http://own.example.test/catalog")
+    (project / ".env").write_text("LAKEKEEPER_WAREHOUSE=from-project\nATLAS_API_URL=from-project\n")
+    found = _probe("sync", project, monkeypatch, ENV_PROBE)
+    assert found == {"LAKEKEEPER_WAREHOUSE": "from-project"}
 
 
 def test_the_credentials_of_the_users_own_catalog_stay(home, tmp_path, monkeypatch) -> None:

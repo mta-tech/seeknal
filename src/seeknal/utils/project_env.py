@@ -296,9 +296,14 @@ def load_project_env(env_file: str | Path) -> None:
     )
     supplied = {n for n, v in values.items() if v and n not in tainted}
 
+    from seeknal.integrations.atlas_config import left_out
+
     skipped = []
     for name, value in values.items():
         if value is None or name in os.environ:
+            continue
+        if left_out(name.upper()):  # by Seeknal Ask, for the code it runs
+            _ignored.add(name)
             continue
         if name in tainted or not _allowed(name, value, supplied):
             if name not in _ignored and not _is_saved_address(name, value):
