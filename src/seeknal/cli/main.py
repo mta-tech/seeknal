@@ -5077,7 +5077,7 @@ def repl(
     if atlas and (env or profile):
         _echo_error("--env and --profile select local data and cannot be used with --atlas.")
         raise typer.Exit(code=1)
-    if atlas and exec_sql:
+    if atlas and exec_sql is not None:
         _exec_atlas(exec_sql, format, output, limit)
         raise typer.Exit(0)
 

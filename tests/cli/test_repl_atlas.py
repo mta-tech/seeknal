@@ -649,3 +649,122 @@ def test_the_client_refuses_an_address_with_a_password():
         AtlasQueryClient(ADDRESS_WITH_PASSWORD)
 
     assert "not-a-real-password" not in str(error.value)
+
+
+# -- the answer ----------------------------------------------------------------------
+
+
+def _answer(body: str) -> httpx.Response:
+    return httpx.Response(200, content=body.encode())
+
+
+def _column(isolated, values: str, column_type: str = "") -> list:
+    """The values of a one-column answer whose cells are written as in ``values``."""
+    _sign_in(isolated)
+    rows = ",".join(f'{{"v":{value}}}' for value in values.split("|"))
+    body = f'{{"columns":[{{"name":"v","type":"{column_type}"}}],"rows":[{rows}]}}'
+    return [row[0] for row in _client(lambda request: _answer(body)).query("SELECT v").rows]
+
+
+@pytest.mark.parametrize(
+    "values, column_type, expected",
+    [
+        ("47.50|47.25|null|3", "DECIMAL(10,2)", ["47.50", "47.25", None, "3"]),
+        ("47.25|47.75", "decimal", ["47.25", "47.75"]),
+        # An unknown type: exact as soon as one value needs it.
+        ("47.50|47.25|3", "", ["47.50", "47.25", "3"]),
+        ("9007199254740993|0.5", "", ["9007199254740993", "0.5"]),
+    ],
+)
+def test_a_decimal_column_holds_exact_decimals_only(isolated, values, column_type, expected):
+    column = _column(isolated, values, column_type)
+
+    assert {type(value) for value in column if value is not None} == {Decimal}
+    assert [None if value is None else str(value) for value in column] == expected
+
+
+@pytest.mark.parametrize(
+    "values, column_type, expected",
+    [
+        ("47.50|1e-07|3", "DOUBLE", [47.5, 1e-07, 3.0]),
+        ("0.1|2|null", "", [0.1, 2.0, None]),
+        ("1.50|NaN", "", [1.5, None]),
+    ],
+)
+def test_a_float_column_holds_floats_only(isolated, values, column_type, expected):
+    column = _column(isolated, values, column_type)
+
+    assert {type(value) for value in column if value is not None} == {float}
+    assert [None if value != value else value for value in column] == expected
+
+
+def test_other_values_are_left_as_they_are(isolated):
+    assert _column(isolated, "1|2|null", "BIGINT") == [1, 2, None]
+    assert _column(isolated, 'true|false|"47.50"') == [True, False, "47.50"]
+    assert _column(isolated, '[47.50,47.25]|{"a":1,"b":2.5}') == [
+        [Decimal("47.50"), Decimal("47.25")],
+        {"a": 1, "b": Decimal("2.5")},
+    ]
+
+
+@pytest.fixture
+def amounts(isolated, monkeypatch):
+    """A signed-in user whose query returns 47.50 and 47.25."""
+    _sign_in(isolated)
+    monkeypatch.setenv("ATLAS_PORTAL_URL", ATLAS)
+    body = '{"columns":[{"name":"amount","type":"DECIMAL"}],"rows":[{"amount":47.50},{"amount":47.25}]}'
+    original = AtlasQueryClient.__init__
+    monkeypatch.setattr(
+        AtlasQueryClient,
+        "__init__",
+        lambda self, base_url: original(
+            self, base_url, transport=httpx.MockTransport(lambda request: _answer(body))
+        ),
+    )
+    return isolated
+
+
+def test_decimals_are_exported_to_parquet_and_json(amounts):
+    query = ["repl", "--atlas", "-e", "SELECT amount FROM t"]
+
+    saved = CliRunner().invoke(app, [*query, "-o", "out.parquet"])
+    printed = CliRunner().invoke(app, [*query, "-f", "json"])
+
+    assert saved.exit_code == 0, saved.output
+    import pyarrow.parquet as pq
+
+    assert pq.read_table(amounts / "out.parquet").column("amount").to_pylist() == [
+        Decimal("47.50"),
+        Decimal("47.25"),
+    ]
+    assert json.loads(printed.stdout) == [{"amount": "47.50"}, {"amount": "47.25"}]
+
+
+@pytest.mark.parametrize(
+    "columns, row, message",
+    [
+        (["id", "id"], {"id": 2}, "more than one column called 'id'"),
+        (["ID"], {"id": 2}, "no value for column 'ID'"),
+    ],
+)
+def test_a_result_that_cannot_be_shown_correctly_is_an_error(isolated, columns, row, message):
+    _sign_in(isolated)
+
+    with pytest.raises(AtlasQueryError, match=message):
+        _client(lambda request: _result(rows=[row], columns=columns)).query("SELECT 1")
+
+
+@pytest.mark.parametrize("space", ["\u00a0", "\u202f", "\u3000"])
+def test_table_output_shows_other_spaces_as_a_space(space):
+    assert "1 000" in format_table(["x"], [(f"1{space}000",)])
+
+
+@pytest.mark.parametrize("sql", ["", "  "])
+def test_exec_atlas_with_an_empty_statement_fails(served, monkeypatch, sql):
+    monkeypatch.setattr("builtins.input", lambda prompt: pytest.fail("no shell may open"))
+
+    result = CliRunner().invoke(app, ["repl", "--atlas", "-e", sql], input="SELECT 1\n")
+
+    assert result.exit_code == 1
+    assert "No SQL provided" in result.output
+    assert served == []

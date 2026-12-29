@@ -201,6 +201,9 @@ name or password is refused.
 - Read-only, in the SQL dialect of the Atlas query engine, which can differ from DuckDB.
 - 1,000 rows unless `--limit` asks for more; at most 10,000. The output says when
   Atlas cut a result off and which columns it masked.
+- The numbers of a column have one type: exact decimals for a decimal column, floats for a
+  float column. JSON output writes decimals as text, as in local mode.
+- Two result columns with the same name are an error. Give each its own name with `AS`.
 - `.tables` and `.schema <table>` show only what you may read.
 - Nothing is saved to disk unless you pass `--output`. History is kept apart from
   local history and only you can read it.
