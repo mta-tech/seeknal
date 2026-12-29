@@ -399,7 +399,7 @@ hosts with your own. Supply `KEYCLOAK_CLIENT_SECRET` and the storage credentials
 through your environment or secret manager.
 
 ```bash
-export LAKEKEEPER_URI=https://catalog.example.test
+export LAKEKEEPER_URI=https://lakekeeper.example.test
 export LAKEKEEPER_WAREHOUSE=your-warehouse
 export AWS_ENDPOINT_URL=http://storage.example.test:9000
 export AWS_REGION=us-east-1

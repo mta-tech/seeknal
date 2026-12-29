@@ -227,7 +227,7 @@ seeknal auth config set --own-iceberg-catalog <address>
 ```
 
 This is the rule of `seeknal run`; see [Atlas datasets](../atlas-dataset-cli.md).
-`seeknal source sync`, `seeknal source test` and `seeknal document` follow it too.
+`seeknal source sync` and `seeknal source test` follow it too.
 
 Seeknal Ask and `seeknal ask test` attach the Atlas catalog when governance is opted in
 (`ATLAS_GOVERNANCE=enforce` or `seeknal auth config set --governance`) and the model may

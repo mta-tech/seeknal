@@ -156,6 +156,13 @@ prefixed to prevent collisions with production data:
 The prefix applies to the schema (PostgreSQL) or namespace (Iceberg) only — table
 names and catalog names are never modified.
 
+## Iceberg Sources and Atlas
+
+Once an Atlas address is set or an Atlas login is stored, `env apply` leaves out Iceberg
+sources in the same way as [`seeknal run`](run.md#iceberg-sources-and-atlas) and ends
+with exit code 1. `env promote --rematerialize` fails on such a source and on the steps
+that read it.
+
 ## Environment Cleanup
 
 Environments are automatically cleaned up after 7 days of inactivity (no access).

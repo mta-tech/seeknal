@@ -31,6 +31,9 @@ The `dry-run` command performs comprehensive validation of a pipeline file:
 This is useful for validating draft files before applying them or checking
 for errors before a full pipeline run.
 
+An Iceberg source that [`seeknal run`](run.md#iceberg-sources-and-atlas) would leave out
+because of Atlas is validated, but has no preview.
+
 ## Options
 
 | Option | Description |

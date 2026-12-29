@@ -385,9 +385,15 @@ cannot be masked; use `sql=` so the data passes through governance.
 ## Atlas governance (optional)
 
 Seeknal Ask works without Atlas. Connecting to Atlas (`ATLAS_API_URL` or
-`seeknal auth login`) does not change Ask: it does not contact Atlas, gate
-queries, or attach the Atlas catalog. To have Atlas access checks and column
-masking applied to `execute_sql`, `visualize_chart` and `upload_to_s3`, opt in:
+`seeknal auth login`) does not make Ask contact Atlas, check queries or attach the
+Atlas catalog. It has one effect: an Iceberg catalog in the project's `profiles.yml`
+then counts as Atlas. For a model outside this machine, Ask attaches such a catalog
+only when you list it as your own with
+`seeknal auth config set --own-iceberg-catalog <address>`, or set
+`ATLAS_ASK_EGRESS_TIER=E3`. Python code that Ask runs for such a model gets no Atlas
+address or login.
+
+To have Atlas access checks and column masking applied to `execute_sql`, `visualize_chart` and `upload_to_s3`, opt in:
 
 ```bash
 export ATLAS_GOVERNANCE=enforce        # or: seeknal auth config set --governance
@@ -398,8 +404,13 @@ Inside Atlas-governed cells (`ATLAS_ASK_MODE=governed` or
 `ATLAS_RUNTIME_MODE=governed`) enforcement is always on, whatever
 `ATLAS_GOVERNANCE` says.
 
-With governance on, Ask's DuckDB session also attaches the Atlas catalog so
-governed datasets are queryable as `atlas.<namespace>.<table>`. See
+With governance on and `LAKEKEEPER_URI` set, Ask's DuckDB session can also attach the
+Atlas catalog, so that governed datasets are queryable as `atlas.<namespace>.<table>`.
+It does so only when the model may receive their values: a model on this machine, or
+any model with `ATLAS_ASK_EGRESS_TIER=E3` set in your own shell (a project's `.env`
+cannot set it). With another model, such as the default Google one, there is no
+`atlas` catalog in the session. See
+[Outside a governed pod](../ask/governed-mode.md#outside-a-governed-pod) and
 [runtime data-access governance](apply.md#runtime-data-access-governance).
 
 ## Built-in Skills
