@@ -37,15 +37,15 @@ seeknal CLI + DAGBuilder: actual pipeline execution against live infrastructure
 Before running any health checks or spawning workers, export these environment variables in your shell:
 
 ```bash
-export LAKEKEEPER_URL="http://172.19.0.9:8181"
+export LAKEKEEPER_URL="http://catalog.example.test:8181"
 export LAKEKEEPER_WAREHOUSE_ID="c008ea5c-fb89-11f0-aa64-c32ca2f52144"
 export LAKEKEEPER_WAREHOUSE="seeknal-warehouse"
-export KEYCLOAK_TOKEN_URL="http://172.19.0.9:8080/realms/atlas/protocol/openid-connect/token"
+export KEYCLOAK_TOKEN_URL="http://identity.example.test:8080/realms/atlas/protocol/openid-connect/token"
 export KEYCLOAK_CLIENT_ID="duckdb"
-export KEYCLOAK_CLIENT_SECRET="duckdb-secret-change-in-production"
+: "${KEYCLOAK_CLIENT_SECRET:?Set KEYCLOAK_CLIENT_SECRET in the caller environment}"
 export AWS_ACCESS_KEY_ID="minioadmin"
 export AWS_SECRET_ACCESS_KEY="CHANGE_THIS_STRONG_PASSWORD"
-export AWS_ENDPOINT_URL="http://172.19.0.9:9000"
+export AWS_ENDPOINT_URL="http://storage.example.test:9000"
 export AWS_REGION="us-east-1"
 export PG_HOST="localhost"
 export PG_PORT="5432"
@@ -54,7 +54,7 @@ export PG_PASSWORD="seeknal_pass"
 export PG_DATABASE="seeknal_test"
 ```
 
-These are the canonical credentials for atlas-dev-server (Lakekeeper, Keycloak, MinIO) and local PostgreSQL. Individual specs may override these in their `env:` sections.
+Replace the example endpoints with the settings for your test environment. Individual specs may override these in their `env:` sections.
 
 ## Execution Flow
 
@@ -173,9 +173,9 @@ Discovered N spec(s):
 
 For each unique infrastructure requirement across all specs:
 
-**lakekeeper**: Check atlas-dev-server Lakekeeper is reachable (accepts 200 or 401 as healthy — auth is handled by seeknal at runtime):
+**lakekeeper**: Check atlas.example.test Lakekeeper is reachable (accepts 200 or 401 as healthy — auth is handled by seeknal at runtime):
 ```bash
-HTTP_CODE=$(curl -s --connect-timeout 5 -o /dev/null -w '%{http_code}' 'http://172.19.0.9:8181/catalog/v1/config?warehouse=seeknal-warehouse' 2>/dev/null)
+HTTP_CODE=$(curl -s --connect-timeout 5 -o /dev/null -w '%{http_code}' 'http://catalog.example.test:8181/catalog/v1/config?warehouse=seeknal-warehouse' 2>/dev/null)
 if echo "$HTTP_CODE" | grep -qE '^(200|401)'; then echo "OK"; else echo "UNREACHABLE"; fi
 ```
 
