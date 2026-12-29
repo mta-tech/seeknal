@@ -25,6 +25,8 @@ from seeknal.workflow.materialization.operations import (
 
 URI = "https://lakekeeper.example/catalog"
 
+OPERATIONS = "seeknal.workflow.materialization.operations"
+
 
 # --- alias -----------------------------------------------------------------
 
@@ -337,6 +339,27 @@ def test_a_write_with_an_unknown_outcome_says_so(catalog_con, mode, table):
         write_to_iceberg(_FailingCommit(catalog_con), "cat", f"cat.ns.{table}", "more", mode=mode)
 
     assert raised.value.failure_category == "commit_unknown"
+
+
+def test_a_numeric_snapshot_id_does_not_turn_a_write_into_a_failure(catalog_con):
+    catalog_con.execute("CREATE VIEW more AS SELECT 100 AS id, 'more' AS type")
+    with patch(f"{OPERATIONS}._get_current_snapshot_id", return_value=4242424242):
+        result = write_to_iceberg(catalog_con, "cat", "cat.ns.t", "more", mode="append")
+    assert result.success and result.snapshot_id == "4242424242"
+
+
+def test_a_failed_write_logs_no_secret(catalog_con, caplog):
+    class Refusing(_FailingCommit):
+        def execute(self, sql):
+            if sql == "COMMIT":
+                raise duckdb.Error("refused for password=synthetic-value")
+            return self.con.execute(sql)
+
+    catalog_con.execute("CREATE VIEW more AS SELECT 100 AS id, 'more' AS type")
+    with pytest.raises(WriteError):
+        write_to_iceberg(Refusing(catalog_con), "cat", "cat.ns.t", "more", mode="append")
+    assert "refused for" in caplog.text
+    assert "synthetic-value" not in caplog.text
 
 
 def test_an_append_that_fails_before_the_commit_writes_nothing(catalog_con):

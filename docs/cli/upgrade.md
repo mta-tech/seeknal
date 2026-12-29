@@ -59,8 +59,16 @@ also check that the tables of such steps have the rows you expect.
 An `append` or `overwrite` step now also fails when its settings are complete but the
 write fails, for example because the catalog cannot be reached. Steps that read the
 failed step do not run. If the error says that the rows may have been written, check the
-table before you run the step again. See
-[failed writes](../iceberg-materialization.md#failed-writes).
+table before you run the step again.
+
+- A failed step runs again with the next `seeknal run`, also a scheduled one. If it has
+  several targets, each target that works with `mode: append` then gets the same rows
+  again. Use `upsert` or `overwrite` for such steps, or pause the schedule until the
+  failed target works.
+- In YAML, a `materialization` block with a `table` counts as enabled when it has no
+  `enabled` key. Set `enabled: false` for a step that must not write.
+
+See [failed writes](../iceberg-materialization.md#failed-writes).
 
 ### You read Iceberg and have an Atlas address or login
 

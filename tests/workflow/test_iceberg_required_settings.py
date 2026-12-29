@@ -418,3 +418,37 @@ def test_a_catalog_that_does_not_answer_is_named(tmp_path):
     )
     with pytest.raises(ConfigurationError, match="Cannot connect to Lakekeeper catalog"):
         ProfileLoader(profile_path=profile).validate_materialization()
+
+
+@pytest.mark.parametrize("block", [
+    "{}", "{format: parquet}", "{offline: {enabled: true}}", "{enabled: true}",
+    "{enabled: false, table: lake.sales.orders}",
+])
+def test_run_without_an_iceberg_table_needs_no_settings(tmp_path, catalog, monkeypatch, block):
+    (tmp_path / "orders.csv").write_text("id\n1\n")
+    for folder, text in (
+        ("sources", "kind: source\nname: orders\nsource: csv\ntable: orders.csv\n"),
+        ("transforms", "kind: transform\nname: totals\ninputs: [{ref: source.orders}]\n"
+                       "transform: SELECT count(*) AS n FROM source.orders\n"),
+    ):
+        (tmp_path / "seeknal" / folder).mkdir(parents=True)
+        (tmp_path / "seeknal" / folder / "step.yml").write_text(
+            f"{text}materialization: {block}\n"
+        )
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(ProfileLoader, "DEFAULT_PROFILE_PATH", tmp_path / "none.yml")
+    result = CliRunner().invoke(app, ["run"])
+    assert result.exit_code == 0, result.output
+    catalog.attach.assert_not_called()
+
+
+@pytest.mark.parametrize("block", ["{type: iceberg}", "{table: lake.sales.orders}"])
+def test_run_fails_for_an_incomplete_iceberg_target(tmp_path, catalog, monkeypatch, block):
+    transforms = tmp_path / "seeknal" / "transforms"
+    transforms.mkdir(parents=True)
+    (transforms / "orders.yml").write_text(
+        f"kind: transform\nname: orders\ntransform: SELECT 1 AS id\nmaterialization: {block}\n"
+    )
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(ProfileLoader, "DEFAULT_PROFILE_PATH", tmp_path / "none.yml")
+    assert CliRunner().invoke(app, ["run"]).exit_code != 0

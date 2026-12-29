@@ -395,10 +395,13 @@ class DAGBuilder:
             if mat is None:
                 return data
             if isinstance(mat, dict):
-                # Backward compat: singular without type → Iceberg
+                # Backward compat: singular without type → Iceberg. Without a type
+                # and a table it holds other settings, not a target to write to.
+                is_target = "type" in mat or bool(mat.get("table"))
                 if "type" not in mat:
                     mat["type"] = "iceberg"
-                data["materializations"] = [mat]
+                if is_target:
+                    data["materializations"] = [mat]
             elif isinstance(mat, list):
                 # Someone already used a list under singular key — accept it
                 data["materializations"] = mat

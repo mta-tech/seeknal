@@ -434,8 +434,8 @@ Attach materialization targets to any node. Stack multiple `@materialize` decora
 
 **Single target (Iceberg):**
 ```python
-@materialize(type="iceberg", table="atlas.warehouse.orders", mode="append")
 @transform(name="enriched_orders", inputs=["source.orders"])
+@materialize(type="iceberg", table="atlas.warehouse.orders", mode="append")
 def enriched_orders(ctx):
     orders = ctx.ref("source.orders")
     return ctx.duckdb.sql("SELECT * FROM orders").df()
@@ -443,11 +443,11 @@ def enriched_orders(ctx):
 
 **Multi-target (PostgreSQL + Iceberg):**
 ```python
+@transform(name="enriched_orders", inputs=["source.orders"])
 @materialize(type="postgresql", connection="local_pg",
              table="analytics.orders", mode="upsert_by_key",
              unique_keys=["order_id"])
 @materialize(type="iceberg", table="atlas.warehouse.orders", mode="append")
-@transform(name="enriched_orders", inputs=["source.orders"])
 def enriched_orders(ctx):
     orders = ctx.ref("source.orders")
     return ctx.duckdb.sql("SELECT * FROM orders").df()
@@ -455,10 +455,10 @@ def enriched_orders(ctx):
 
 **PostgreSQL incremental:**
 ```python
+@transform(name="daily_metrics", inputs=["source.events"])
 @materialize(type="postgresql", connection="analytics_db",
              table="events.daily_metrics", mode="incremental_by_time",
              time_column="event_date", lookback="7d")
-@transform(name="daily_metrics", inputs=["source.events"])
 def daily_metrics(ctx):
     events = ctx.ref("source.events")
     return ctx.duckdb.sql(
@@ -466,7 +466,7 @@ def daily_metrics(ctx):
     ).df()
 ```
 
-> **Note:** Decorators are applied bottom-up. Place `@materialize` above the node decorator (`@transform`, `@source`, `@feature_group`).
+> **Note:** Place `@materialize` directly above the function, below the node decorator (`@transform`, `@source`, `@feature_group`). A target above the node decorator is not written.
 
 ---
 

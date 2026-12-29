@@ -533,9 +533,9 @@ seeknal repl                                                         # Query pre
     from seeknal.pipeline import transform
     from seeknal.pipeline.materialization import materialize
 
+    @transform(name="score_customers", tags=["churn_predict"])
     @materialize(type="postgresql", connection="analytics_db",
                  table="marketing.customer_scores", mode="full")
-    @transform(name="score_customers", tags=["churn_predict"])
     def score_customers(ctx):
         ...
     ```

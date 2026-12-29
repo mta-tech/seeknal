@@ -671,8 +671,8 @@ materialization:
 
 | Field | Type | Required | Default | Description |
 |-------|------|----------|---------|-------------|
-| `enabled` | boolean | Yes | `false` | Enable materialization for this node |
-| `table` | string | When enabled | - | Fully qualified table name (`catalog.namespace.table`) |
+| `enabled` | boolean | No | `true` when `table` is set (YAML), `false` (Python decorator) | Write this node to the table. Set `false`, without quotes, to turn it off |
+| `table` | string | When enabled | - | Fully qualified table name (`catalog.namespace.table`). A block without `type` and `table` writes nothing |
 | `mode` | string | No | `append` | `append`, `overwrite`, `upsert`, or `insert_overwrite` |
 | `create_table` | boolean | No | `true` | Auto-create table if it doesn't exist |
 | `unique_keys` | list[string] | For `upsert` | - | Stable source/target key columns |

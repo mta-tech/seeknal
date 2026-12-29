@@ -117,7 +117,7 @@ seeknal run --retry 2
 Retries a failing step up to the given number of times, whether it returns a
 failed result or raises an exception (such as a SQL error), even without
 `--continue-on-error`. A step is not retried when that could write rows twice:
-after an Iceberg commit with an unknown outcome, or when another target of the step
+after an Iceberg commit that conflicts or has an unknown outcome, or when another target of the step
 already has its rows appended. Note that `--parallel` does not retry failed nodes.
 
 ### Run in parallel

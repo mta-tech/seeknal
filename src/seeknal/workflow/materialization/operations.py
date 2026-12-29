@@ -994,7 +994,7 @@ def write_to_iceberg(
 
         # Get snapshot ID (best-effort — CTAS may not expose snapshots immediately)
         try:
-            snapshot_id = _get_current_snapshot_id(con, full_table_name)
+            snapshot_id = str(_get_current_snapshot_id(con, full_table_name))
         except Exception:
             snapshot_id = "unknown"
 
@@ -1050,12 +1050,18 @@ def write_to_iceberg(
                 "failed",
             )
 
-        logger.error(f"Write failed: {full_table_name} - {e}")
+        logger.error(f"Write failed: {full_table_name} - {_scrubbed(e)}")
 
         raise WriteError(
             f"Failed to write to {full_table_name}: {e}",
             failure_category=getattr(e, "failure_category", None),
         ) from e
+
+
+def _scrubbed(error: Exception) -> str:
+    from seeknal.workflow.materialization.dispatcher import scrub_secrets
+
+    return scrub_secrets(str(error))
 
 
 def _write_atomically(con: Any, full_table_name: str, *statements: str) -> None:
@@ -1079,7 +1085,7 @@ def _write_atomically(con: Any, full_table_name: str, *statements: str) -> None:
         # applied server-side, so the table state is not known here.
         logger.error(
             f"Commit failed for {full_table_name}; outcome unknown, verify the "
-            f"table's current snapshot: {commit_error}"
+            f"table's current snapshot: {_scrubbed(commit_error)}"
         )
         _rollback_quietly(con, full_table_name)
         raise WriteError(
