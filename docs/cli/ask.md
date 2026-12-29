@@ -212,6 +212,11 @@ seeknal ask test --project . --select total_revenue
 seeknal ask test --project . --json
 ```
 
+The expected SQL of every test in a run sees the same tables, whichever model answers.
+When a test you start from an Ask chat uses an Atlas table that is not attached for
+that model, the result says so (see
+[Outside a governed pod](../ask/governed-mode.md#outside-a-governed-pod)).
+
 Results are saved to `seeknal/tests/outputs/` when that directory exists, or
 `tests/outputs/` for projects using top-level tests.
 
@@ -382,7 +387,7 @@ cannot be masked; use `sql=` so the data passes through governance.
 Seeknal Ask works without Atlas. Connecting to Atlas (`ATLAS_API_URL` or
 `seeknal auth login`) does not change Ask: it does not contact Atlas, gate
 queries, or attach the Atlas catalog. To have Atlas access checks and column
-masking applied to `execute_sql` and `upload_to_s3`, opt in:
+masking applied to `execute_sql`, `visualize_chart` and `upload_to_s3`, opt in:
 
 ```bash
 export ATLAS_GOVERNANCE=enforce        # or: seeknal auth config set --governance

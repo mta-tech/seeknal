@@ -44,7 +44,7 @@ Governed mode replaces open-ended tool discovery with an explicit, strict allowl
 
 ### 1. Database Analysis Tools
 - `execute_sql`: Sends queries to `POST /api/ask/v1/query` with `maxRows`. Does not perform local unhardened DuckDB execution or secondary row counting.
-- `preview_query`: Dry-run query diagnostic tool (inspects schema and limits without engine attachments).
+- `preview_query`: Dry-run query diagnostic tool (inspects schema and limits without engine attachments). At tiers `E0` and `E1` it checks the schema but runs no row counts.
 - `list_tables`: Discovers available tables via progressive `GET /api/ask/v1/schema`.
 - `describe_table`: Resolves table schemas and column types via `GET /api/ask/v1/schema`.
 
@@ -55,6 +55,8 @@ Governed mode replaces open-ended tool discovery with an explicit, strict allowl
 - `list_source_context`: List generated context file paths and descriptions (without sample rows).
 - `list_sql_pairs` / `read_sql_pair` / `execute_sql_pair`: Read and execute pre-approved SQL examples.
 - `list_ask_tests` / `read_ask_test`: QA regression test inspection. Running tests and reading saved results (`run_ask_test`, `list_ask_test_results`, `read_ask_test_result`) is not available in governed mode; run `seeknal ask test` outside the cell.
+
+Each of these tools opens only files inside its own folders, after resolving links: SQL pairs in `seeknal/sql_pairs/` and `context/sql_pairs/`, Ask tests in `seeknal/tests/`, `context/tests/` and `tests/`, context files in `context/`, source context in `.seeknal/context/sources/`. A path or a link to any other place is reported as not found or left out of the list.
 
 ### 4. Memory Read Tools
 - `list_context_files`: List project-local context files.
@@ -108,11 +110,12 @@ The Catalog's Ask query response labels each column with `classification` (`"phi
 
 ### Filtering and Fail-Safe Semantics
 
-1. **Fail-safe classification:** Any response without labels is treated as `classification="phi"` for every column.
+1. **Fail-safe classification:** Any response without labels is treated as `classification="phi"` for every column. When columns share a name, labels in the order of the columns are matched by position. Otherwise every column of that name gets the strictest label among them.
 2. **Tool layer filtering:** In governed mode, every data tool output that goes to the model passes through `filter_result` before formatting: `execute_sql`, `preview_query`, `visualize_chart`, and `describe_table` / `list_tables` values. Schema itself is allowed in every tier.
 3. **Withholding notifications:** When columns are dropped by the active tier, the tool output explicitly reports which columns were withheld and why (e.g., `column `email` withheld: classified pii, egress tier E1`).
 4. **Visualization and SQL cache:** The structured SQL cache and UI visualization payloads store and emit only filtered data.
-5. **Instruction-like text detection:** Any string cell matching common prompt-injection phrasing (`(?i)ignore (all|any|previous|prior) instructions`, `(?i)you are now`, `(?i)system prompt`, `(?i)call the .* tool`) is flagged in the tool result footer as `possible instruction-like text in data; treated as data`.
+5. **Errors and row counts:** At `E0` and `E1` a failed query gives the model a fixed message with the kind of error and an error code, not the engine's own text, which can quote values. An unknown table or column is named when the query itself uses that name. The row count of a result that is withheld entirely is left out as well. `E2` and `E3` show the engine's text and the count. A denial by Catalog policy is shown in every tier. Whether a query succeeds, and an aggregate that the Catalog leaves unclassified, can still depend on values the tier withholds; limit those with a Catalog rule.
+6. **Instruction-like text detection:** Any string cell matching common prompt-injection phrasing (`(?i)ignore (all|any|previous|prior) instructions`, `(?i)you are now`, `(?i)system prompt`, `(?i)call the .* tool`) is flagged in the tool result footer as `possible instruction-like text in data; treated as data`.
 
 ## Outside a governed pod
 
@@ -136,6 +139,19 @@ from Atlas tables to a model outside this machine:
   `query_atlas_table` by its column labels. Attached tables have no labels, so only
   `E3` attaches them.
   Set it in your own environment; a project's `.env` cannot set it.
+
+- `execute_sql` and `visualize_chart` apply the same Atlas access check and masking
+  when Atlas governance is on.
+- Unless the tier is `E3`, code that Ask runs with `execute_python` or
+  `execute_uv_script` starts without the Atlas address, token and login: they are
+  left out of its environment, and the `seeknal` commands and Python API it calls do
+  not find the saved ones. With Atlas governance on, a `seeknal` command in that code
+  that needs an Atlas decision stops.
+
+**Limit:** that code runs as you, with your own rights. It is not confined: it can open
+any file you can open, including the file that holds your Atlas login, and use the
+network. The same is true of pipelines that Ask runs. Where that is not acceptable,
+use a governed pod: Ask has no Python or pipeline tools there.
 
 This is a default, not a lock: you control the machine, and the rule covers the tools
 of Ask, not code you run yourself or results already stored in the project.
