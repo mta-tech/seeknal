@@ -320,15 +320,39 @@ def test_governed_catalog_brings_its_own_settings(tmp_path, catalog):
         assert _dispatch(tmp_path, profile).all_succeeded
 
 
-def test_connection_failure_with_complete_settings_stays_best_effort(
-    tmp_path, catalog, monkeypatch
+@pytest.mark.parametrize("target", [{}, {"mode": "append"}, {"mode": "overwrite"}])
+def test_connection_failure_with_complete_settings_fails_the_step(
+    tmp_path, catalog, monkeypatch, target
 ):
     monkeypatch.setenv("LAKEKEEPER_URI", CATALOG)
     monkeypatch.setenv("LAKEKEEPER_WAREHOUSE", "sales")
     catalog.attach.side_effect = RuntimeError("catalog unreachable")
-    result = _dispatch(tmp_path)
+    result = _dispatch(tmp_path, **target)
     assert result.failed == 1
-    assert result.required_failed is False
+    assert result.required_failed is True
+    assert result.results[0]["required"] is True
+
+
+@pytest.mark.parametrize("flags", [[], ["--parallel"]])
+def test_run_fails_the_step_when_the_catalog_cannot_be_reached(
+    tmp_path, catalog, monkeypatch, flags
+):
+    transforms = tmp_path / "seeknal" / "transforms"
+    transforms.mkdir(parents=True)
+    (transforms / "orders.yml").write_text(
+        "kind: transform\nname: orders\ntransform: SELECT 1 AS id\n"
+        "materialization: {enabled: true, table: lake.sales.orders, mode: append}\n"
+    )
+    monkeypatch.setenv("LAKEKEEPER_URI", CATALOG)
+    monkeypatch.setenv("LAKEKEEPER_WAREHOUSE", "sales")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(ProfileLoader, "DEFAULT_PROFILE_PATH", tmp_path / "none.yml")
+    catalog.attach.side_effect = RuntimeError("catalog unreachable")
+    result = CliRunner().invoke(app, ["run", *flags])
+    assert result.exit_code != 0, result.output
+    assert "catalog unreachable" in " ".join(result.output.split())
+    state = json.loads((tmp_path / "target" / "run_state.json").read_text())
+    assert state["nodes"]["transform.orders"]["status"] == "failed"
 
 
 @pytest.mark.parametrize("flags", [[], ["--parallel"]])

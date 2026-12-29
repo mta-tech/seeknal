@@ -41,9 +41,8 @@ seeknal auth status
 
 **What you see:** a step fails with
 `Iceberg materialization needs these settings: ...` and `seeknal run` exits with code 1.
-In 2.16.1 an `append` or `overwrite` step with incomplete settings could end as
-successful without writing, so also check that the tables of such steps have the rows
-you expect.
+In 2.16.1 an `append` or `overwrite` step that could not write ended as successful, so
+also check that the tables of such steps have the rows you expect.
 
 **What to do** before you upgrade:
 
@@ -53,13 +52,15 @@ you expect.
    values.
 2. Set every variable that these settings refer to.
 3. Set all three of `KEYCLOAK_TOKEN_URL`, `KEYCLOAK_CLIENT_ID` and
-   `KEYCLOAK_CLIENT_SECRET`, or none of them for a catalog without sign-in. With only some of them set, a step
-   that wrote before now fails. A
-   `bearer_token` in the profile replaces them.
+   `KEYCLOAK_CLIENT_SECRET`, or none of them for a catalog without sign-in. With only
+   some of them set, a step that wrote before now fails. A `bearer_token` in the profile
+   replaces them.
 
-An `append` or `overwrite` target with complete settings that cannot be reached is still
-best effort: the step ends as successful, and the failure is in the run log. See
-[required settings](../iceberg-materialization.md#required-settings).
+An `append` or `overwrite` step now also fails when its settings are complete but the
+write fails, for example because the catalog cannot be reached. Steps that read the
+failed step do not run. If the error says that the rows may have been written, check the
+table before you run the step again. See
+[failed writes](../iceberg-materialization.md#failed-writes).
 
 ### You read Iceberg and have an Atlas address or login
 

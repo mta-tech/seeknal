@@ -501,16 +501,19 @@ unknown. Reconcile the target snapshot and data before rerunning such a batch.
 An identical successful upsert can be rerun without creating duplicate logical
 rows, but this is not an exactly-once scheduling guarantee.
 
+### Failed Writes
+
 Failures expose a `failure_category` through `WriteError` and per-target dispatch
 results: `preflight_failed`, `conflict`, or `commit_unknown` (and `write_failed` /
-`preflight_failed` for PostgreSQL targets). An Iceberg advanced-mode failure or a
-PostgreSQL target failure (which is required by default unless `required: false`
-is set on the PostgreSQL target) makes the pipeline node fail and `seeknal run`
-(sequential and `--parallel`) exit non-zero. Note the asymmetry: Iceberg basic
-`append`/`overwrite` targets remain best-effort, whereas Iceberg advanced modes
-(`upsert`, `insert_overwrite`) and `postgresql` targets are required by default.
-Incomplete Iceberg settings fail the node in every mode; see
-[Required settings](#required-settings).
+`preflight_failed` for PostgreSQL targets). A failed Iceberg target, in every mode, or
+a failed PostgreSQL target (unless `required: false` is set on it) makes the pipeline
+node fail and `seeknal run` (sequential and `--parallel`) exit non-zero. For incomplete
+Iceberg settings, see [Required settings](#required-settings).
+
+With `commit_unknown` the rows may have been written although the step failed. Check the
+table's current snapshot before you run the step again, above all with `mode: append`.
+`seeknal run --retry` does not repeat such a step, and neither one where another target
+already has its rows appended.
 When a node defines multiple `materializations:` targets, all targets still run
 in list order and targets that succeeded are not rolled back; per-target outcomes
 are recorded in the result metadata so partial success is visible.

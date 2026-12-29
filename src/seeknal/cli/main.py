@@ -3141,14 +3141,14 @@ def _run_yaml_pipeline(
                 break
 
             # Retry logic
-            from seeknal.workflow.materialization.dispatcher import iceberg_commit_requires_reconciliation
+            from seeknal.workflow.materialization.dispatcher import why_not_retry
 
-            if retry > 0 and result is not None and iceberg_commit_requires_reconciliation(result.metadata):
-                _echo_warning("Iceberg commit requires reconciliation; automatic retries suppressed")
             if retry > 0:
                 total_attempts = retry + 1  # initial + retries
                 for attempt in range(1, retry + 1):
-                    if result is not None and iceberg_commit_requires_reconciliation(result.metadata):
+                    reason = why_not_retry(result.metadata) if result is not None else None
+                    if reason:
+                        _echo_warning(reason)
                         break
                     typer.echo(f"  Retry {attempt}/{retry}...")
 

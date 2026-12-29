@@ -986,10 +986,11 @@ def write_to_iceberg(
             logger.info(f"Table created with {row_count} rows via CTAS")
         else:
             # Table already existed — use INSERT INTO or overwrite
+            insert = f"INSERT INTO {full_table_name} SELECT * FROM {view_name}"
             if mode == "overwrite":
-                _overwrite_atomically(con, full_table_name, view_name)
+                _write_atomically(con, full_table_name, f"DELETE FROM {full_table_name}", insert)
             else:
-                con.execute(f"INSERT INTO {full_table_name} SELECT * FROM {view_name}")
+                _write_atomically(con, full_table_name, insert)
 
         # Get snapshot ID (best-effort — CTAS may not expose snapshots immediately)
         try:
@@ -1052,21 +1053,22 @@ def write_to_iceberg(
         logger.error(f"Write failed: {full_table_name} - {e}")
 
         raise WriteError(
-            f"Failed to write to {full_table_name}: {e}"
+            f"Failed to write to {full_table_name}: {e}",
+            failure_category=getattr(e, "failure_category", None),
         ) from e
 
 
-def _overwrite_atomically(con: Any, full_table_name: str, view_name: str) -> None:
-    """Replace a table's rows with a view's rows in one transaction.
+def _write_atomically(con: Any, full_table_name: str, *statements: str) -> None:
+    """Run the statements that write a table in one transaction.
 
-    Without the transaction a failing INSERT (e.g. a schema mismatch) ran after
-    the DELETE had already committed, leaving the table empty. Verified on
-    DuckDB 1.4 + Lakekeeper: ROLLBACK keeps the previous rows.
+    An overwrite whose INSERT fails (e.g. a schema mismatch) keeps the previous
+    rows. Verified on DuckDB 1.4 + Lakekeeper. A separate COMMIT also tells a write
+    that did not happen from one whose outcome is not known.
     """
     con.execute("BEGIN TRANSACTION")
     try:
-        con.execute(f"DELETE FROM {full_table_name}")
-        con.execute(f"INSERT INTO {full_table_name} SELECT * FROM {view_name}")
+        for statement in statements:
+            con.execute(statement)
     except Exception:
         _rollback_quietly(con, full_table_name)
         raise
@@ -1080,11 +1082,15 @@ def _overwrite_atomically(con: Any, full_table_name: str, view_name: str) -> Non
             f"table's current snapshot: {commit_error}"
         )
         _rollback_quietly(con, full_table_name)
-        raise
+        raise WriteError(
+            f"{commit_error}. The rows may have been written. "
+            f"Check the table's current snapshot before you run this step again",
+            failure_category="commit_unknown",
+        ) from commit_error
 
 
 def _rollback_quietly(con: Any, full_table_name: str) -> None:
-    """Roll back after a failed overwrite; a transaction already ended is fine."""
+    """Roll back after a failed write; a transaction already ended is fine."""
     try:
         con.execute("ROLLBACK")
     except Exception as rollback_error:
@@ -1133,7 +1139,7 @@ def _ensure_table_exists(
         f"CREATE TABLE {full_table_name} AS "
         f"SELECT * FROM {view_name}"
     )
-    con.execute(ctas_sql)
+    _write_atomically(con, full_table_name, ctas_sql)
     logger.info(f"Created Iceberg table via CTAS: {full_table_name}")
     return True
 

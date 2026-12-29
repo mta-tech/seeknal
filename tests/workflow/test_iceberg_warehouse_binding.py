@@ -287,12 +287,15 @@ class _TxCon:
 
 
 def test_commit_failure_is_reported_as_unknown_outcome(caplog):
-    from seeknal.workflow.materialization.operations import _overwrite_atomically
+    from seeknal.workflow.materialization.operations import _write_atomically
 
     con = _TxCon(fail_on="COMMIT", rollback_error="cannot rollback - no transaction is active")
 
-    with pytest.raises(duckdb.Error, match="COMMIT failed"):
-        _overwrite_atomically(con, "cat.ns.t", "v")
+    with pytest.raises(WriteError, match="COMMIT failed") as raised:
+        _write_atomically(con, "cat.ns.t", "INSERT INTO cat.ns.t SELECT * FROM v")
+
+    assert raised.value.failure_category == "commit_unknown"
+    assert "Check the table" in str(raised.value)
 
     assert con.sql[-2:] == ["COMMIT", "ROLLBACK"]
     assert "outcome unknown" in caplog.text
@@ -300,16 +303,51 @@ def test_commit_failure_is_reported_as_unknown_outcome(caplog):
 
 
 def test_insert_failure_rolls_back_and_logs_real_rollback_errors(caplog):
-    from seeknal.workflow.materialization.operations import _overwrite_atomically
+    from seeknal.workflow.materialization.operations import _write_atomically
 
     con = _TxCon(fail_on="INSERT", rollback_error="connection lost")
 
     with pytest.raises(duckdb.Error, match="INSERT failed"):
-        _overwrite_atomically(con, "cat.ns.t", "v")
+        _write_atomically(con, "cat.ns.t", "INSERT INTO cat.ns.t SELECT * FROM v")
 
     assert "COMMIT" not in con.sql
     assert con.sql[-1] == "ROLLBACK"
     assert "Rollback failed" in caplog.text
+
+
+class _FailingCommit:
+    """A connection whose catalog commit is applied but answers with an error."""
+
+    def __init__(self, con):
+        self.con = con
+
+    def execute(self, sql):
+        result = self.con.execute(sql)
+        if sql == "COMMIT":
+            raise duckdb.Error("no answer from the catalog")
+        return result
+
+
+@pytest.mark.parametrize("mode", ["append", "overwrite"])
+@pytest.mark.parametrize("table", ["t", "new_table"])
+def test_a_write_with_an_unknown_outcome_says_so(catalog_con, mode, table):
+    catalog_con.execute("CREATE VIEW more AS SELECT 100 AS id, 'more' AS type")
+
+    with pytest.raises(WriteError, match="Check the table's current snapshot") as raised:
+        write_to_iceberg(_FailingCommit(catalog_con), "cat", f"cat.ns.{table}", "more", mode=mode)
+
+    assert raised.value.failure_category == "commit_unknown"
+
+
+def test_an_append_that_fails_before_the_commit_writes_nothing(catalog_con):
+    before = catalog_con.execute("SELECT COUNT(*) FROM cat.ns.t").fetchone()[0]
+    catalog_con.execute("CREATE VIEW wrong AS SELECT 'not a number' AS id, 'x' AS type")
+
+    with pytest.raises(WriteError) as raised:
+        write_to_iceberg(catalog_con, "cat", "cat.ns.t", "wrong", mode="append")
+
+    assert raised.value.failure_category != "commit_unknown"
+    assert catalog_con.execute("SELECT COUNT(*) FROM cat.ns.t").fetchone()[0] == before
 
 
 def test_append_still_appends(catalog_con):

@@ -32,7 +32,6 @@ from seeknal.workflow.materialization.config import (
     CatalogConfig,
     ConfigurationError,
     CredentialError,
-    MaterializationError,
 )
 from seeknal.workflow.materialization.operations import WriteResult  # ty: ignore[unresolved-import]
 
@@ -71,9 +70,7 @@ def target_is_required(target: Dict[str, Any]) -> bool:
     target_type = target.get("type", "iceberg")
     if target_type == "postgresql":
         return target.get("required", True) is not False
-    if target_type == "iceberg":
-        return target.get("mode") not in (None, "append", "overwrite")
-    return False
+    return target_type == "iceberg"
 
 
 _ADDRESS_VARIABLES = "LAKEKEEPER_URI or LAKEKEEPER_URL"
@@ -216,6 +213,20 @@ def iceberg_commit_requires_reconciliation(metadata: Dict[str, Any]) -> bool:
     return False
 
 
+def why_not_retry(metadata: Dict[str, Any]) -> Optional[str]:
+    """Say why running a failed step again could write rows twice, or return None."""
+    if iceberg_commit_requires_reconciliation(metadata):
+        return "Iceberg commit requires reconciliation; automatic retries suppressed"
+    materialization = metadata.get("materialization")
+    results = materialization.get("results") if isinstance(materialization, dict) else None
+    if any(isinstance(item, dict) and item.get("appended") for item in results or []):
+        return (
+            "Another target of this step already has its rows appended; "
+            "automatic retries suppressed"
+        )
+    return None
+
+
 @dataclass
 class DispatchResult:
     """Result of dispatching materialization to all targets.
@@ -328,6 +339,7 @@ class MaterializationDispatcher:
                     "target": target_label,
                     "type": target_type,
                     "success": True,
+                    "appended": target.get("mode") == "append",
                     "write_result": write_result,
                 })
                 logger.info(
@@ -342,10 +354,7 @@ class MaterializationDispatcher:
                 if isinstance(exc, GovernedConfigError):
                     raise
                 result.failed += 1
-                # Incomplete settings can never write anything, whatever the mode.
-                is_required = target_is_required(target) or (
-                    target_type == "iceberg" and isinstance(exc, MaterializationError)
-                )
+                is_required = target_is_required(target)
                 result.required_failed |= is_required
                 safe_error = scrub_secrets(str(exc))
                 failure_category = getattr(exc, "failure_category", None)

@@ -1033,12 +1033,13 @@ class DAGRunner:
                     break
 
                 # Retry logic
-                from seeknal.workflow.materialization.dispatcher import iceberg_commit_requires_reconciliation
+                from seeknal.workflow.materialization.dispatcher import why_not_retry
 
                 if retry > 0:
                     for attempt in range(1, retry + 1):
-                        if iceberg_commit_requires_reconciliation(result.metadata):
-                            _echo_warning("Iceberg commit requires reconciliation; automatic retries suppressed")
+                        reason = why_not_retry(result.metadata)
+                        if reason:
+                            _echo_warning(reason)
                             break
                         _echo_warning(f"Retry {attempt}/{retry} for {node.name}")
                         result = self._execute_node(node_id, dry_run=dry_run)

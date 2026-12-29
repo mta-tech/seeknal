@@ -18,7 +18,7 @@ Seeknal is an all-in-one platform for data and AI/ML engineering. Define pipelin
 
 **Seeknal 2.17.0** queries Atlas tables in `seeknal repl` as the signed-in user, sends no
 values that Seeknal Ask reads from Atlas tables to an AI model outside your machine by
-default, and fails an Iceberg step whose settings are incomplete. Once an Atlas address is
+default, and fails a step whose Iceberg write fails. Once an Atlas address is
 set, local runs and the local REPL read only Iceberg catalogs you list as your own.
 Seeknal Ask starts again with its default Google provider. If you use neither Atlas nor
 Iceberg, your projects need no change ([2.17.0 release notes](docs/releases/2.17.0.md)).
@@ -198,7 +198,8 @@ Supports Google Gemini (default), OpenAI-compatible providers, Anthropic-compati
   It is the default for the interactive REPL once an Atlas portal address is set.
 - **Breaking:** once an Atlas address is set or an Atlas login is stored, local runs read
   only Iceberg catalogs you list with `seeknal auth config set --own-iceberg-catalog`.
-- **Breaking:** Iceberg steps with incomplete settings fail and name what is missing.
+- **Breaking:** a step fails when its Iceberg write fails, in every write mode. Incomplete
+  settings are named in the error.
 - **Breaking:** the tools of Seeknal Ask send no values that they read from Atlas
   tables to a model outside your machine unless `ATLAS_ASK_EGRESS_TIER` allows it.
   Results already stored in the project are not covered.
