@@ -141,7 +141,9 @@ def refused_reads(manifest: Any) -> Dict[str, str]:
         while todo:
             for node_id in manifest.get_downstream_nodes(todo.pop()):
                 if node_id not in refused:
-                    refused[node_id] = f"{may_be}, so {node_id} does not use its stored copy. {way_out}"
+                    refused[node_id] = (
+                        f"{may_be}, so {node_id} does not use its stored copy. {way_out}"
+                    )
                     todo.append(node_id)
     return refused
 

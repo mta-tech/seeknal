@@ -528,6 +528,13 @@ def test_the_message_does_not_name_the_file_when_a_variable_sets_the_address(rul
 # -- a project that ran before the Atlas address was set ------------------------------
 
 
+def _load_events(self, con, table, params, **_kwargs):
+    con.execute("CREATE SCHEMA IF NOT EXISTS source")
+    con.execute("CREATE OR REPLACE VIEW source.events AS SELECT 1 AS id")
+    self._iceberg_result_metadata = {"iceberg_snapshot_id": "1", "iceberg_table_ref": table}
+    return 1
+
+
 @pytest.fixture
 def requests_sent(rules_off, project, credentials, monkeypatch):
     """A project with an Iceberg source and no Atlas address yet; records every request."""
@@ -543,16 +550,11 @@ def requests_sent(rules_off, project, credentials, monkeypatch):
             "metadata": {"current-snapshot-id": 1},
         }).encode())
 
-    def load(self, con, table, params, **_kwargs):
-        con.execute("CREATE SCHEMA IF NOT EXISTS source")
-        con.execute("CREATE OR REPLACE VIEW source.events AS SELECT 1 AS id")
-        self._iceberg_result_metadata = {"iceberg_snapshot_id": "1", "iceberg_table_ref": table}
-        return 1
-
     monkeypatch.setattr(urllib.request, "urlopen", answer)
     with monkeypatch.context() as before:
-        before.setattr(SourceExecutor, "_load_iceberg", load)
-        assert invoke("run").exit_code == 0
+        before.setattr(SourceExecutor, "_load_iceberg", _load_events)
+        result = invoke("run")
+        assert result.exit_code == 0, result.output
         summary = _dag_runner(project).run(full=True)
         assert summary.failed_nodes == 0
     sent.clear()
@@ -659,6 +661,31 @@ def test_other_runs_use_a_catalog_of_your_own_as_before(requests_sent, project, 
     assert len(requests_sent) == 3
     assert _statuses(summary)["source.events"] == "cached"
     assert _statuses(summary)["transform.daily"] == "success"
+
+
+@pytest.mark.parametrize("command", [False, True])
+@pytest.mark.parametrize("options", [{}, {"continue_on_error": True}])
+def test_an_edited_step_runs_once_its_source_may_be_read(
+    requests_sent, project, monkeypatch, options, command
+):
+    monkeypatch.setenv("ATLAS_API_URL", ATLAS)
+    _edit_daily(project)
+    if command:
+        assert invoke("run", *(["--continue-on-error"] if options else [])).exit_code == 1
+    else:
+        assert _dag_runner(project).run(**options).failed_nodes >= 1
+
+    monkeypatch.setenv("SEEKNAL_OWN_ICEBERG_CATALOGS", CATALOG)
+    monkeypatch.setattr(SourceExecutor, "_load_iceberg", _load_events)
+    if command:
+        result = invoke("run")
+        assert result.exit_code == 0, result.output
+    else:
+        assert _dag_runner(project).run().failed_nodes == 0
+
+    with duckdb.connect() as con:
+        rows = con.execute(f"SELECT * FROM '{stored(project, 'transform_daily')}'").fetchall()
+    assert rows == [(2,)]
 
 
 @pytest.mark.parametrize("refused", [False, True])
