@@ -111,7 +111,10 @@ Do not list the Atlas catalog: listing a catalog exempts every warehouse on it.
 If you no longer use Atlas, delete the saved config file that `seeknal auth config show`
 names and run `seeknal auth logout`.
 `seeknal env apply` works the same way. `seeknal dry-run` shows no preview of such a
-source, and other runs of a source (heartbeat, Prefect flows) fail on it.
+source. Other runs (heartbeat, Prefect flows, `seeknal env promote --rematerialize`) fail
+on it and on every step that reads a stored copy of it. Seeknal does not ask the catalog
+of such a source whether it has new data, so `seeknal run` and heartbeat refuse it also in
+a project that has not changed.
 
 ## Request access · annotate
 

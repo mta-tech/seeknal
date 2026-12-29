@@ -18,8 +18,10 @@ import json
 import os
 import shlex
 import tempfile
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlparse, urlsplit
 
 #: Default config location (override with ``SEEKNAL_ATLAS_CONFIG_PATH``).
@@ -193,6 +195,23 @@ def is_own_iceberg_catalog(catalog: str) -> bool:
         if host and own_host == host and (own_port is None or own_port == port):
             return True
     return False
+
+
+def iceberg_source_catalog(config: Mapping[str, Any]) -> str | None:
+    """The catalog address of an Iceberg source's config, ``""`` when none is set, and
+    ``None`` when the source is not an Iceberg source.
+
+    The address is ``params.catalog_uri``, which includes the profile's
+    ``source_defaults``, else ``LAKEKEEPER_URI``/``LAKEKEEPER_URL``.
+    """
+
+    from seeknal.utils.lakekeeper import lakekeeper_uri_from_env
+
+    if str(config.get("source", "")).strip().lower() != "iceberg":
+        return None
+    params = config.get("params")
+    catalog = params.get("catalog_uri") if isinstance(params, dict) else None
+    return str(catalog or lakekeeper_uri_from_env() or "").strip()
 
 
 def save_atlas_config(config: AtlasConfig) -> Path:

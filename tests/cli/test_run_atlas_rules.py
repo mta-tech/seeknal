@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import urllib.request
@@ -511,3 +512,163 @@ def test_the_message_does_not_name_the_file_when_a_variable_sets_the_address(rul
     saved.write_text(json.dumps({"portal_url": ATLAS}))
 
     assert str(saved) not in refusal_wording()[1]
+
+
+# -- a project that ran before the Atlas address was set ------------------------------
+
+
+@pytest.fixture
+def requests_sent(rules_off, project, credentials, monkeypatch):
+    """A project with an Iceberg source and no Atlas address yet; records every request."""
+    monkeypatch.delenv("ATLAS_API_URL")
+    add_atlas_table(project, CATALOG)
+    sent: list[str] = []
+
+    def answer(request, *_args, **_kwargs):
+        sent.append(request.full_url)
+        return io.BytesIO(json.dumps({
+            "access_token": "t",
+            "overrides": {"prefix": "w"},
+            "metadata": {"current-snapshot-id": 1},
+        }).encode())
+
+    def load(self, con, table, params, **_kwargs):
+        con.execute("CREATE SCHEMA IF NOT EXISTS source")
+        con.execute("CREATE OR REPLACE VIEW source.events AS SELECT 1 AS id")
+        self._iceberg_result_metadata = {"iceberg_snapshot_id": "1", "iceberg_table_ref": table}
+        return 1
+
+    monkeypatch.setattr(urllib.request, "urlopen", answer)
+    with monkeypatch.context() as before:
+        before.setattr(SourceExecutor, "_load_iceberg", load)
+        assert invoke("run").exit_code == 0
+        summary = _dag_runner(project).run(full=True)
+        assert summary.failed_nodes == 0
+    sent.clear()
+    return sent
+
+
+def _dag_runner(project: Path):
+    from seeknal.workflow.dag import DAGBuilder
+    from seeknal.workflow.executors.base import ExecutionContext
+    from seeknal.workflow.manifest_builder import build_manifest_from_dag
+    from seeknal.workflow.runner import DAGRunner
+
+    builder = DAGBuilder(project_path=project)
+    builder.build()
+    target = project / "target"
+    context = ExecutionContext(project_name="shop", workspace_path=project, target_path=target)
+    return DAGRunner(
+        build_manifest_from_dag(builder, "shop"), target_path=target, exec_context=context
+    )
+
+
+def _edit_daily(project: Path) -> None:
+    write(project / "seeknal" / "transforms" / "daily.yml",
+          "kind: transform\nname: daily\ninputs:\n  - ref: source.events\n"
+          "transform: |\n  SELECT COUNT(*) + 1 AS n FROM source.events\n")
+
+
+def test_without_an_address_change_detection_asks_the_catalog(requests_sent, project):
+    result = invoke("run")
+
+    assert "No changes detected" in result.output
+    assert len(requests_sent) == 3
+
+
+@pytest.mark.parametrize("edited", [False, True])
+@pytest.mark.parametrize("flags", [[], ["--parallel"], ["--dry-run"], ["--show-plan"]])
+def test_a_later_run_refuses_the_source_without_any_request(
+    requests_sent, project, monkeypatch, flags, edited
+):
+    monkeypatch.setenv("ATLAS_API_URL", ATLAS)
+    if edited:
+        _edit_daily(project)
+
+    result = invoke("run", *flags)
+
+    assert requests_sent == []
+    assert "No changes detected" not in result.output
+    if flags != ["--show-plan"]:
+        assert result.exit_code == 1, result.output
+        assert "source.events reads the Iceberg table" in " ".join(result.output.split())
+
+
+def _statuses(summary) -> dict[str, str]:
+    return {r.node_id: r.status.value for r in summary.results}
+
+
+@pytest.mark.parametrize("edited", [False, True])
+@pytest.mark.parametrize(
+    "options",
+    [{}, {"continue_on_error": True}, {"nodes": ["daily"]}, {"node_types": ["transform"]}],
+)
+def test_other_runs_do_not_use_the_stored_copy(
+    requests_sent, project, monkeypatch, options, edited
+):
+    monkeypatch.setenv("ATLAS_API_URL", ATLAS)
+    if edited:
+        _edit_daily(project)
+    daily = stored(project, "transform_daily")
+    before = daily.read_bytes()
+
+    summary = _dag_runner(project).run(**options)
+
+    assert requests_sent == []
+    assert summary.failed_nodes >= 1
+    assert _statuses(summary).get("transform.daily") != "success"
+    assert daily.read_bytes() == before
+    messages = [r.error_message for r in summary.results if r.error_message]
+    assert all("may be an Atlas table" in message for message in messages)
+    assert "--own-iceberg-catalog" in messages[0]
+
+
+def test_a_step_run_on_its_own_does_not_use_the_stored_copy(requests_sent, project, monkeypatch):
+    """As Prefect tasks and `seeknal env promote --rematerialize` do."""
+    from seeknal.workflow.runner import ExecutionStatus
+
+    monkeypatch.setenv("ATLAS_API_URL", ATLAS)
+    runner = _dag_runner(project)
+
+    refused = runner._execute_node("transform.daily")
+    other = runner._execute_node("transform.totals")
+
+    assert refused.status == ExecutionStatus.FAILED
+    assert "transform.daily does not use its stored copy" in refused.error_message
+    assert other.status == ExecutionStatus.SUCCESS
+
+
+def test_other_runs_use_a_catalog_of_your_own_as_before(requests_sent, project, monkeypatch):
+    monkeypatch.setenv("ATLAS_API_URL", ATLAS)
+    monkeypatch.setenv("SEEKNAL_OWN_ICEBERG_CATALOGS", CATALOG)
+    _edit_daily(project)
+
+    summary = _dag_runner(project).run()
+
+    assert len(requests_sent) == 3
+    assert _statuses(summary)["source.events"] == "cached"
+    assert _statuses(summary)["transform.daily"] == "success"
+
+
+@pytest.mark.parametrize("refused", [False, True])
+def test_a_heartbeat_does_not_export_the_stored_copy(
+    requests_sent, project, monkeypatch, refused
+):
+    from seeknal.heartbeat.runner import HeartbeatRunner
+
+    write(project / "seeknal" / "exposures" / "report.yml",
+          "kind: exposure\nname: report\ntype: file\ndepends_on:\n  - ref: transform.daily\n"
+          "params:\n  path: out.csv\n  format: csv\n")
+    if refused:
+        monkeypatch.setenv("ATLAS_API_URL", ATLAS)
+    heartbeat = HeartbeatRunner.__new__(HeartbeatRunner)
+    heartbeat._project_root = project
+    heartbeat._config = SimpleNamespace(profile_path=None, project_name="shop")
+    errors: list[str] = []
+
+    (exposure,) = heartbeat._run_exposures(errors)
+
+    assert (exposure.status == "failed") is refused, errors
+    assert bool(list(project.rglob("out.csv"))) is not refused
+    if refused:
+        assert "may be an Atlas table" in exposure.error

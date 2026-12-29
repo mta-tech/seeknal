@@ -118,6 +118,34 @@ def flush_governed_lineage() -> None:
             logger.warning("Failed to flush lineage emitter: %s", exc)
 
 
+def refused_reads(manifest: Any) -> Dict[str, str]:
+    """Why a local run may not run some nodes: node ID -> message.
+
+    These are the Iceberg sources that ``seeknal run`` refuses and every node that reads
+    one, directly or later. Their stored results do not count as readable copies.
+    """
+    from seeknal.integrations.atlas_config import iceberg_source_catalog, refusal_wording
+    from seeknal.integrations.atlas_governance import local_read_refused
+
+    refused: Dict[str, str] = {}
+    for source_id, source in manifest.nodes.items():
+        if source.node_type != NodeType.SOURCE:
+            continue
+        catalog = iceberg_source_catalog(source.config or {})
+        if catalog is None or not local_read_refused(catalog):
+            continue
+        reason, way_out = refusal_wording()
+        may_be = f"{source_id} may be an Atlas table, which a local run cannot read {reason}"
+        refused[source_id] = f"{may_be}. {way_out}"
+        todo = [source_id]
+        while todo:
+            for node_id in manifest.get_downstream_nodes(todo.pop()):
+                if node_id not in refused:
+                    refused[node_id] = f"{may_be}, so {node_id} does not use its stored copy. {way_out}"
+                    todo.append(node_id)
+    return refused
+
+
 class DAGRunner:
     """
     Main orchestrator for DAG execution.
@@ -665,6 +693,15 @@ class DAGRunner:
                 status=ExecutionStatus.SUCCESS,
                 duration=0.0,
                 metadata={"dry_run": True},
+            )
+
+        if getattr(self, "_refused_reads", None) is None:
+            self._refused_reads = refused_reads(self.manifest)
+        if node_id in self._refused_reads:
+            return NodeResult(
+                node_id=node_id,
+                status=ExecutionStatus.FAILED,
+                error_message=self._refused_reads[node_id],
             )
 
         try:

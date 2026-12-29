@@ -1756,16 +1756,10 @@ def _is_atlas_table(node: Any) -> bool:
     An entry matches the catalog's host name, and its port when the entry gives one.
     Other sources (files, own databases) are not Atlas tables.
     """
-    from seeknal.integrations.atlas_config import is_own_iceberg_catalog
-    from seeknal.utils.lakekeeper import lakekeeper_uri_from_env
+    from seeknal.integrations.atlas_config import iceberg_source_catalog, is_own_iceberg_catalog
 
-    config = getattr(node, "config", None) or {}
-    if str(config.get("source", "")).strip().lower() != "iceberg":
-        return False
-    params = config.get("params")
-    catalog = params.get("catalog_uri") if isinstance(params, dict) else None
-    catalog = str(catalog or lakekeeper_uri_from_env() or "").strip()
-    return not catalog or not is_own_iceberg_catalog(catalog)
+    catalog = iceberg_source_catalog(getattr(node, "config", None) or {})
+    return catalog is not None and not is_own_iceberg_catalog(catalog)
 
 
 def _enforce_pre_run(nodes_to_run: set, dag_builder: Any, gate: Any) -> set:
