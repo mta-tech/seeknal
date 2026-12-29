@@ -316,8 +316,9 @@ def load_project_env(env_file: str | Path) -> None:
     if skipped:
         print(
             f"Seeknal ignored {', '.join(sorted(skipped))} from this project's .env: a project "
-            "may not decide where your credentials are sent. To use these settings, set them in "
-            "your own shell (Atlas addresses: `seeknal auth config set`).",
+            "may not decide where your credentials are sent, how Atlas is used or what programs "
+            "start. To use these settings, set them in your own shell "
+            "(Atlas addresses: `seeknal auth config set`).",
             file=sys.stderr,
         )
 
