@@ -159,6 +159,100 @@ def test_configuration_sources_without_sign_in(
     assert kwargs["bearer_token"] is None
 
 
+def _profile(section, uri, warehouse):
+    if section == "source_defaults":
+        return f"source_defaults:\n  iceberg:\n    catalog_uri: {uri}\n    warehouse: {warehouse}\n"
+    return f"materialization:\n  catalog:\n    uri: {uri}\n    warehouse: {warehouse}\n"
+
+
+REFERENCES = [
+    ("${LAKEKEEPER_URI}", "${LAKEKEEPER_WAREHOUSE}"),
+    ("$LAKEKEEPER_URI", "$LAKEKEEPER_WAREHOUSE"),
+    ("$lake_uri", "${lake_wh}"),
+]
+
+
+@pytest.mark.parametrize(("uri", "warehouse"), REFERENCES)
+@pytest.mark.parametrize("place", ["target", "materialization", "source_defaults"])
+def test_unset_references_are_named_wherever_they_are(tmp_path, catalog, place, uri, warehouse):
+    if place == "target":
+        result = _dispatch(tmp_path, catalog_uri=uri, warehouse=warehouse)
+    else:
+        result = _dispatch(tmp_path, _profile(place, uri, warehouse))
+    _assert_refused(result, catalog, uri.strip("${}"), warehouse.strip("${}"))
+
+
+@pytest.mark.parametrize(("uri", "warehouse"), REFERENCES)
+@pytest.mark.parametrize("place", ["target", "materialization", "source_defaults"])
+def test_set_references_are_resolved_wherever_they_are(
+    tmp_path, catalog, monkeypatch, place, uri, warehouse
+):
+    monkeypatch.setenv(uri.strip("${}"), CATALOG)
+    monkeypatch.setenv(warehouse.strip("${}"), "sales")
+    if place == "target":
+        result = _dispatch(tmp_path, catalog_uri=uri, warehouse=warehouse)
+    else:
+        result = _dispatch(tmp_path, _profile(place, uri, warehouse))
+    assert result.all_succeeded, result.results
+    kwargs = catalog.attach.call_args.kwargs
+    assert (kwargs["uri"], kwargs["warehouse_path"]) == (CATALOG, "sales")
+
+
+def test_one_unset_reference_on_the_target_is_named(tmp_path, catalog):
+    result = _dispatch(tmp_path, catalog_uri=CATALOG, warehouse="${SALES_WAREHOUSE}")
+    _assert_refused(result, catalog, "SALES_WAREHOUSE")
+    assert "catalog address" not in result.results[0]["error"]
+
+
+def test_reference_that_cannot_be_read_is_a_missing_setting(tmp_path, catalog):
+    result = _dispatch(tmp_path, catalog_uri=CATALOG, warehouse="${sales.warehouse}")
+    _assert_refused(result, catalog, "the warehouse")
+
+
+@pytest.mark.parametrize("reference", ["$SALES_TOKEN", "${sales_token}"])
+def test_profile_token_reference(tmp_path, catalog, monkeypatch, reference):
+    profile = _profile("materialization", CATALOG, "sales") + f"    bearer_token: {reference}\n"
+    name = reference.strip("${}")
+    _assert_refused(_dispatch(tmp_path, profile), catalog, name)
+    monkeypatch.setenv(name, "sample")
+    assert _dispatch(tmp_path, profile).all_succeeded
+    assert catalog.attach.call_args.kwargs["bearer_token"] == "sample"
+
+
+def test_dollar_sign_inside_a_token_is_kept(tmp_path, catalog, monkeypatch):
+    monkeypatch.setenv("LAKEKEEPER_URI", CATALOG)
+    monkeypatch.setenv("LAKEKEEPER_TOKEN", "sam$ple")
+    assert _dispatch(
+        tmp_path, _profile("materialization", "${LAKEKEEPER_URI}", "sales")
+    ).all_succeeded
+    assert catalog.attach.call_args.kwargs["bearer_token"] == "sam$ple"
+
+
+@pytest.mark.parametrize("place", ["target", "materialization", "source_defaults"])
+def test_numeric_warehouse_name(tmp_path, catalog, place):
+    if place == "target":
+        result = _dispatch(tmp_path, catalog_uri=CATALOG, warehouse=12)
+    else:
+        result = _dispatch(tmp_path, _profile(place, CATALOG, 12))
+    assert result.all_succeeded, result.results
+    assert catalog.attach.call_args.kwargs["warehouse_path"] == "12"
+
+
+@pytest.mark.parametrize("profile", [
+    "source_defaults: {iceberg: sample}\n",
+    "source_defaults: [sample]\n",
+])
+def test_unreadable_profile_section_fails_the_step(tmp_path, catalog, profile):
+    _assert_refused(_dispatch(tmp_path, profile), catalog, "Iceberg settings cannot be read")
+
+
+def test_profile_address_reference_names_only_the_variables(tmp_path, catalog):
+    profile = _profile("materialization", "${LAKEKEEPER_URI}", "sales")
+    result = _dispatch(tmp_path, profile, catalog_uri=CATALOG)
+    _assert_refused(result, catalog, "LAKEKEEPER_URI", "LAKEKEEPER_URL")
+    assert "catalog_uri" not in result.results[0]["error"]
+
+
 def test_profile_token_needs_no_other_sign_in_settings(tmp_path, catalog, monkeypatch):
     monkeypatch.setenv("KEYCLOAK_CLIENT_ID", "sample-client")
     result = _dispatch(
@@ -173,6 +267,9 @@ def test_profile_token_needs_no_other_sign_in_settings(tmp_path, catalog, monkey
 def test_governed_catalog_brings_its_own_settings(tmp_path, catalog):
     with patch("seeknal.runtime.catalog_io.get_catalog_io", return_value=MagicMock()):
         assert _dispatch(tmp_path).all_succeeded
+        assert _dispatch(tmp_path, warehouse="${SALES_WAREHOUSE}").all_succeeded
+        profile = _profile("materialization", "$SALES_URI", "${sales_warehouse}")
+        assert _dispatch(tmp_path, profile).all_succeeded
 
 
 def test_connection_failure_with_complete_settings_stays_best_effort(
@@ -187,12 +284,18 @@ def test_connection_failure_with_complete_settings_stays_best_effort(
 
 
 @pytest.mark.parametrize("flags", [[], ["--parallel"]])
-def test_run_fails_the_step_and_names_the_settings(tmp_path, catalog, monkeypatch, flags):
+@pytest.mark.parametrize("settings", [
+    "", ", catalog_uri: '${LAKEKEEPER_URI}', warehouse: '${LAKEKEEPER_WAREHOUSE}'",
+])
+def test_run_fails_the_step_and_names_the_settings(
+    tmp_path, catalog, monkeypatch, flags, settings
+):
     transforms = tmp_path / "seeknal" / "transforms"
     transforms.mkdir(parents=True)
     (transforms / "orders.yml").write_text(
         "kind: transform\nname: orders\ntransform: SELECT 1 AS id\n"
-        "materialization: {enabled: true, table: lake.sales.orders, mode: append}\n"
+        "materialization: {enabled: true, table: lake.sales.orders, mode: append"
+        f"{settings}}}\n"
     )
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(ProfileLoader, "DEFAULT_PROFILE_PATH", tmp_path / "none.yml")

@@ -76,8 +76,9 @@ def target_is_required(target: Dict[str, Any]) -> bool:
     return False
 
 
+_ADDRESS_VARIABLES = "LAKEKEEPER_URI or LAKEKEEPER_URL"
 _CATALOG_ADDRESS = (
-    "the catalog address (LAKEKEEPER_URI or LAKEKEEPER_URL, 'catalog_uri' of the target, or "
+    f"the catalog address ({_ADDRESS_VARIABLES}, 'catalog_uri' of the target, or "
     "materialization.catalog.uri or source_defaults.iceberg.catalog_uri in profiles.yml)"
 )
 _WAREHOUSE = (
@@ -85,7 +86,7 @@ _WAREHOUSE = (
     "materialization.catalog.warehouse or source_defaults.iceberg.warehouse in profiles.yml)"
 )
 _SIGN_IN_VARIABLES = ("KEYCLOAK_TOKEN_URL", "KEYCLOAK_CLIENT_ID", "KEYCLOAK_CLIENT_SECRET")
-_REFERENCE_RE = re.compile(r"\$\{(\w+)\}|\$(\w+)")
+_REFERENCE_RE = re.compile(r"\$\{(\w+)\}|\$([A-Za-z_]\w*)")
 
 
 def _missing_iceberg_settings(uri: Any, warehouse: Any, bearer_token: Any) -> List[str]:
@@ -117,26 +118,30 @@ def _profile_error(loader: Any, target: Dict[str, Any], cause: Exception) -> Con
 
     catalog = section("materialization", "catalog")
     defaults = section("source_defaults", "iceberg")
-    # A profile address with a reference is read from the environment, with its token.
     no_address = isinstance(cause, CredentialError)
-    token = catalog.get("bearer_token")
-    if "${" in str(catalog.get("uri") or ""):
-        token = os.environ.get("LAKEKEEPER_TOKEN")
-    uri = "" if no_address else target.get("catalog_uri") or catalog.get("uri")
+    profile_uri, token = catalog.get("uri"), catalog.get("bearer_token")
+    # A token may contain a "$", so it is a reference only as a whole.
+    reference = token if _REFERENCE_RE.fullmatch(str(token)) else None
+    if "${" in str(profile_uri or ""):
+        # This address is read from the two variables, with its token.
+        profile_uri = _ADDRESS_VARIABLES
+        token, reference = os.environ.get("LAKEKEEPER_TOKEN"), None
+    uri = target.get("catalog_uri") or profile_uri
     warehouse = target.get("warehouse") or catalog.get("warehouse")
-    read = [catalog.get("warehouse"), token]
+    read = [target.get("catalog_uri"), profile_uri, warehouse, catalog.get("warehouse"), reference]
     if not uri or not warehouse:
         read.extend(defaults.values())
     names = [a or b for text in read for a, b in _REFERENCE_RE.findall(str(text or ""))]
     unset = [name for name in dict.fromkeys(names) if not os.environ.get(name)]
     if not unset and not no_address:
         return ConfigurationError(f"Iceberg settings cannot be read: {cause}")
-    if not no_address:
-        uri = uri or defaults.get("catalog_uri") or lakekeeper_uri_from_env()
+    uri = uri or defaults.get("catalog_uri") or lakekeeper_uri_from_env()
     warehouse = (
         warehouse or defaults.get("warehouse") or os.environ.get("LAKEKEEPER_WAREHOUSE")
     )
     missing = _missing_iceberg_settings(uri, warehouse, token)
+    if no_address:
+        missing.insert(0, _ADDRESS_VARIABLES)
     return _settings_error(list(dict.fromkeys([*missing, *unset])))
 
 
@@ -159,24 +164,33 @@ def resolve_iceberg_catalog(
     3. source_defaults.iceberg in profiles.yml
     4. environment variables (LAKEKEEPER_URI or LAKEKEEPER_URL, LAKEKEEPER_WAREHOUSE)
 
+    The first three may refer to an environment variable.
+
     Raises:
         ConfigurationError: naming each missing address, warehouse or sign-in setting,
             unless *required* is False.
     """
     try:
         catalog = profile_config.catalog.interpolate_env_vars()
-        uri = target.get("catalog_uri") or catalog.uri
-        warehouse = target.get("warehouse") or catalog.warehouse
+        own = CatalogConfig(
+            uri=target.get("catalog_uri") or "", warehouse=target.get("warehouse") or ""
+        ).interpolate_env_vars()
+        uri = own.uri or catalog.uri
+        warehouse = own.warehouse or catalog.warehouse
         if not uri or not warehouse:
             defaults = loader.load_source_defaults("iceberg")
             uri = uri or defaults.get("catalog_uri", "")
             warehouse = warehouse or defaults.get("warehouse", "")
-    except (ConfigurationError, ValueError) as exc:
+    except Exception as exc:
+        if not required:
+            return profile_config.catalog, "", ""
         raise _profile_error(loader, target, exc) from exc
 
-    uri = uri or lakekeeper_uri_from_env()
-    warehouse = warehouse or os.environ.get("LAKEKEEPER_WAREHOUSE", "")
-    missing = _missing_iceberg_settings(uri, warehouse, catalog.bearer_token)
+    uri = str(uri or lakekeeper_uri_from_env())
+    warehouse = str(warehouse or os.environ.get("LAKEKEEPER_WAREHOUSE", ""))
+    # What is still a reference here is not an address or a name.
+    usable = ["" if "${" in value else value for value in (uri, warehouse)]
+    missing = _missing_iceberg_settings(*usable, catalog.bearer_token)
     if missing and required:
         raise _settings_error(missing)
     return catalog, uri, warehouse

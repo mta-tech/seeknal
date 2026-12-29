@@ -222,6 +222,12 @@ Before it opens a connection, `seeknal run` checks that each Iceberg target has:
 If a setting is missing, the node fails in every write mode, the error names each
 missing setting, and the run exits non-zero. There are no built-in values.
 
+A setting may refer to an environment variable as `${NAME}`, `${NAME:default}` or
+`$NAME`, on the target and in `profiles.yml`. A reference to an unset variable
+counts as a missing setting, and the error names the variable. When
+`materialization.catalog.uri` contains a `${...}` reference, the address is read from
+`LAKEKEEPER_URI` or `LAKEKEEPER_URL`.
+
 `AWS_ENDPOINT_URL` is optional. Without it, Seeknal leaves DuckDB's S3 settings alone.
 
 `IcebergMaterializationHelper` in Python reads the same settings.
