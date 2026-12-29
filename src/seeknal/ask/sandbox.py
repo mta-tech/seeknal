@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from seeknal.ask.egress import atlas_rows_allowed
+from seeknal.integrations.atlas_config import withhold_atlas
 
 
 def _find_seeknal_src() -> str:
@@ -44,6 +45,8 @@ def _strip_sensitive_env():
     """Remove secrets that imports/config loaders may have introduced."""
     for key in list(os.environ.keys()):
         key_lower = key.lower()
+        if key == "SEEKNAL_CREDENTIALS_PATH":  # set only to leave the login out
+            continue
         if any(
             marker in key_lower
             for marker in ("api_key", "secret", "token", "password", "credential")
@@ -333,7 +336,7 @@ def execute_in_sandbox(
             capture_output=True,
             text=True,
             timeout=timeout,
-            env=_get_sandbox_env(),
+            env=_get_code_env(runner_dir),
         )
     except subprocess.TimeoutExpired:
         return f"Execution timed out after {timeout} seconds."
@@ -409,6 +412,14 @@ def _get_sandbox_env() -> dict[str, str]:
     return env
 
 
+def _get_code_env(folder: Path) -> dict[str, str]:
+    """The sandbox environment, without Atlas when its rows may not reach the model."""
+    env = _get_sandbox_env()
+    if not atlas_rows_allowed():
+        withhold_atlas(env, folder)
+    return env
+
+
 # ---------------------------------------------------------------------------
 # Async variant with auto-background support
 # ---------------------------------------------------------------------------
@@ -455,7 +466,7 @@ async def async_execute_in_sandbox(
     runner_path.write_text(script_content, encoding="utf-8")
 
     cmd = [sys.executable, str(runner_path)]
-    env = _get_sandbox_env()
+    env = _get_code_env(runner_dir)
 
     # Use auto-background if registry is available
     if registry is not None:

@@ -11,6 +11,8 @@ from pathlib import Path
 from typing import Any
 
 from seeknal.ask.agents.tools._context import get_tool_context
+from seeknal.ask.egress import atlas_rows_allowed
+from seeknal.integrations.atlas_config import withhold_atlas
 
 
 def _find_seeknal_src() -> str:
@@ -223,6 +225,9 @@ async def execute_uv_script(code: str, deps: list[str] | None = None) -> str:
             )
         )
 
+        env = os.environ.copy()
+        if not atlas_rows_allowed():
+            withhold_atlas(env, script_path.parent)
         try:
             result = subprocess.run(
                 ["uv", "run", str(script_path)],
@@ -230,7 +235,7 @@ async def execute_uv_script(code: str, deps: list[str] | None = None) -> str:
                 capture_output=True,
                 text=True,
                 timeout=120,
-                env=os.environ.copy(),
+                env=env,
             )
         except subprocess.TimeoutExpired:
             return "Execution timed out after 120 seconds."

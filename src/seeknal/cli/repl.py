@@ -138,7 +138,11 @@ class REPL:
             attach_atlas_catalog = governance_enabled()
         self.attach_atlas_catalog = attach_atlas_catalog
         # False for an Ask whose model may not receive values from Atlas tables.
-        self.atlas_rows = atlas_rows
+        from seeknal.integrations.atlas_config import atlas_withheld
+
+        self.atlas_rows = atlas_rows and not atlas_withheld()
+        #: Names of the catalogs left out because of ``atlas_rows``.
+        self.not_attached: set[str] = set()
         self._registered_parquets: int = 0
         self._registered_pg: int = 0
         self._registered_iceberg: int = 0
